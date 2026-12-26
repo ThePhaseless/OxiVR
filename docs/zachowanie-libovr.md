@@ -262,11 +262,20 @@ loose thread synchronisation, strongest first:
   pair is derived: [U].
 - FOV tangents are multiplied by two service settings (ClientFovTanAngleMultiplierX/Y) when non-zero.
 
-**Trackers for a headset presented as CV1** [O] 180058c20, 180058c90, 180155bd0, 180155560
+**Trackers for a headset presented as CV1** [O] 180058c20, 180058c90, 18005a7c0, 180155bd0, 180155560
 - ovr_GetTrackerCount = **always 3**
-- ovr_GetTrackerDesc(0..3): FrustumHFov 1.7453293 (100 deg), VFov 1.2217306 (70 deg), near 0.4 m, far 2.5 m
-- ovr_GetTrackerPose(any index): flags 0x24 (connected + pose tracked), the same synthetic level pose for every index,
-  sqrt(2) m from the tracking origin. [direction: I, medium]
+- ovr_GetTrackerDesc(0..3): FrustumHFov 1.7453293 (100 deg), VFov 1.2217306 (70 deg), near 0.4 m, far 2.5 m.
+  Index 4 and above: all zero.
+- ovr_GetTrackerPose(any index): flags 0x24 (connected + pose tracked). Real sensors are ignored. The pose is synthetic,
+  level and sqrt(2) m from the tracking origin, and it **depends on the index** (18005a7c0 passes it on to 180155560):
+
+| Index | Yaw | Position (x, y, z) | Orientation (x, y, z, w) |
+|---|---|---|---|
+| 0 | 45 deg | (-1, 0, -1) | (0, 0.382683, 0, 0.923880) |
+| 1 | -45 deg | (1, 0, -1) | (0, -0.382683, 0, 0.923880) |
+| every other value | 135 deg | (-1, 0, 1) | (0, 0.923880, 0, 0.382683) |
+
+- The height of these poses in floor-level origin: [U].
 - sensor serial "Fake"
 - otherwise: count of really connected sensors; Quest and Rift S normally 0.
 
@@ -390,3 +399,89 @@ ovr_GenHapticsFromAudioData, ovr_ReleaseAudioChannelData, ovr_ReleaseHapticsClip
 - real numbers from frame pacing (start offset, jitter, behaviour when the app is not visible)
 - head pose on tracking loss; what a zero-size viewport shows; 2.5 s vibration limit
 - which candidate it was in Dance Central VR and AirMech (needs the games)
+
+## 9. Textures, render description, device poses, trace messages
+
+Read in the code of IMPL, not measured on a running system.
+
+**Texture descriptions, D3D11** [O] 1801b2970, 1801ac910
+- Formats 1-3 (B5G6R5, B5G5R5A1, B4G4R4A4) -> -1005. More than 8 samples -> -1005. 2D array size outside 1..=2048 -> -1005.
+- Bind flags RenderTarget and DepthStencil together -> -1005. DepthStencil with a format that is not a depth format -> -3000.
+- AllowGenerateMips without RenderTarget -> -1005. AutoGenerateMips with DepthStencil -> -1005.
+- DX_Typeless with R11G11B10 -> -1005.
+- The mip count is passed to CreateTexture2D unchanged, so 0 means a full mip chain. No check for a sample count below 1 or
+  a negative mip count was found.
+- A failed CreateTexture2D -> -3000.
+- Every texture can be bound as a shader resource. Render target, unordered access and depth-stencil are added only when
+  asked for.
+- With bind flag DepthStencil the texture is **always typeless**, with or without DX_Typeless, so a depth view with a NULL
+  description fails:
+
+| LibOVR format | Texture (DXGI) |
+|---|---|
+| D16_UNORM | R16_TYPELESS (53) |
+| D24_UNORM_S8_UINT | R24G8_TYPELESS (44) |
+| D32_FLOAT | R32_TYPELESS (39) |
+| D32_FLOAT_S8X24_UINT | R32G8X24_TYPELESS (19) |
+
+**ovr_GetTextureSwapChainBufferDX** [O] 18005e030 -> 18019b0a0. Checks, in order:
+1. NULL output -> -1005
+2. the output is set to NULL
+3. NULL chain -> -1005
+4. bad session -> -1002
+5. no compositor object yet -> -1004
+6. index -1 is replaced by the current index; any other index outside 0..length-1 -> -1005
+7. QueryInterface with the game's IID; a failure -> -1005
+
+**Length, current index, description, commit, destroy** [O] 180061ba0, 180061dc0, 180062080, 180062240, 180062490
+
+| Export | Checks, in order |
+|---|---|
+| ovr_GetTextureSwapChainLength | NULL output -> -1005; output = 0; NULL chain -> -1005; bad session -> -1002 |
+| ovr_GetTextureSwapChainCurrentIndex | as above, then no compositor object -> -1004 |
+| ovr_GetTextureSwapChainDesc | NULL output -> -1005; NULL chain -> -1005; bad session -> -1002. The output is written only on success. |
+| ovr_CommitTextureSwapChain | NULL chain -> -1005; bad session -> -1002; no compositor object -> -1004 |
+| ovr_DestroyTextureSwapChain | NULL chain or bad session: nothing happens |
+
+The chain handle is a pointer that the runtime follows. A handle that was already destroyed is not detected.
+
+**Render description** [O] 180150d50, 180283bc0, 1800636a0
+- The eye number is copied to the result as it is. 0 means the left eye, **every other value the right eye**.
+- Viewport: the stored size of that eye, y = 0, x = 0 for the left eye and the left eye's width for the right eye. It does not
+  depend on the FOV that the game passes.
+- PixelsPerTanAngleAtCenter: **one pair for both eyes**.
+- Bad session -> all-zero struct.
+
+**Velocities** [O] 180158cc0, 1801592b0
+- Linear velocity and linear acceleration are turned into the axes of the tracking origin.
+- **Angular velocity and angular acceleration stay along the axes of the device itself.** Prediction therefore multiplies the
+  turn on the right side of the orientation.
+
+**ovr_GetDevicePoses** [O] 18005a370 -> 1801705c0 -> 180154e10
+- Bad session -> -1002, then NULL output -> -1005, then a count outside 1..=7 -> -1005. A count of 0 is an error too. The
+  type list is read without a NULL check.
+- All outputs are first filled with the identity pose and zero velocities. Then each device is handled alone:
+
+| Device | Pose | Result |
+|---|---|---|
+| connected | its pose | 0 |
+| not connected (also the objects 0x10 to 0x80) | identity | 1002 (DeviceUnavailable, a success code) |
+| unknown type | identity | -1005 |
+
+- Result of the call: the last error; without an error the first success code that is not 0; else 0.
+- No input focus, for apps without ovrInit_FocusAware/Invisible: the hands stay identity and count as 0, not 1002. The head also
+  stays identity when a value pushed by the service says so. The normal content of that value: [U].
+
+**Enabled caps and tracking origin** [O] 1801709b0, 180059f70
+- ovr_SetEnabledCaps keeps only `caps & 0x3400`.
+- ovr_SetTrackingOriginType: an origin above 1 -> -1005.
+
+**ovr_TraceMessage** [O] 180066e90, 180072b70
+- NULL, or a text of 1024 bytes or more -> -1. Otherwise the length of the text in bytes.
+- The text goes only to Windows event tracing. It does **not** reach the log callback, although the public header says so.
+
+**Log callback of ovr_Initialize** [O] 180057290, 18013a7c0
+- It receives the runtime's own log lines.
+
+**NULL layer list with a count above 0** [O] 180062b00, 180171f00
+- There is no check. The first entry is read through the NULL pointer, so the game crashes.

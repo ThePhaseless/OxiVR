@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# No RUSTFLAGS and no RUSTUP_TOOLCHAIN here: they would replace .cargo/config.toml and
+# rust-toolchain.toml.
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Without an argument it installs what rust-toolchain.toml names.
+      - run: rustup toolchain install
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - run: cargo build --workspace
+      - name: Check the software graphics adapter
+        run: ./target/debug/oxivr-testgame.exe --probe-gpu
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+      # Up to the package, nothing needs XRMimic.
+      - run: ./ci/setup-windows.ps1 -Target target/debug
+      - name: Library swap tests
+        run: 'cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 swap::'
+      - name: Package for the test with a headset
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oxivr
+          if-no-files-found: error
+          path: |
+            target/debug/oxivr.dll
+            target/debug/openxr_loader.dll
+            target/debug/oxivr-launch.exe
+            target/debug/oxivr-testgame.exe
+
+      - name: Restore XRMimic
+        id: xrmimic
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: xrmimic-dist
+          key: xrmimic-windows-2022-${{ hashFiles('ci/xrmimic.json', 'ci/build-xrmimic.ps1') }}
+      # Fails while ci/xrmimic.json names no version. The job is then red on purpose, so that a
+      # missing end-to-end run does not look like a passed one.
+      - name: Build XRMimic
+        if: steps.xrmimic.outputs.cache-hit != 'true'
+        run: ./ci/build-xrmimic.ps1 -Out xrmimic-dist
+      # At once, so a failed test does not cost the next run a new build.
+      - name: Save XRMimic
+        if: steps.xrmimic.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: xrmimic-dist
+          key: ${{ steps.xrmimic.outputs.cache-primary-key }}
+      - run: ./ci/setup-windows.ps1 -Target target/debug -XRMimic xrmimic-dist
+      - name: OpenXR tests
+        run: 'cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 xr::'
+
+      # Beside the reports, because one artifact cannot hold files of two drives.
+      - name: Collect the logs of OxiVR
+        if: always()
+        run: |
+          $logs = "$env:LOCALAPPDATA/OxiVR/logs"
+          if (Test-Path $logs) { Copy-Item -Recurse $logs (New-Item -ItemType Directory -Force target/debug/e2e/runs) }
+      - name: Reports, traces, logs and pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e
+          if-no-files-found: ignore
+          path: target/debug/e2e/runs

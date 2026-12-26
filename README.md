@@ -1,0 +1,122 @@
+# OxiVR
+
+OxiVR uruchamia gry z biblioteki Oculusa na PC na goglach innych firm. Podstawia grze własną bibliotekę LibOVR, która rozmawia z goglami przez OpenXR. Pełny opis jest w [docs/opis.md](docs/opis.md).
+
+## Stan
+
+Trwa etap 1 z 8. Ten etap obsługuje tylko naszą grę testową: Direct3D 11, obraz obu oczu, pozycję głowy i dłoni. Nie ma jeszcze przycisków, wibracji, dźwięku ani instalatora, więc prawdziwe gry nie zadziałają.
+
+Kod etapu 1 jest napisany, ale nie był jeszcze uruchomiony na Windowsie. Etap skończy się, gdy zadanie `windows` w GitHub Actions przejdzie. Do tego potrzebna jest wersja XRMimic, która spełnia [ci/XRMIMIC.md](ci/XRMIMIC.md).
+
+| Część | Zadanie |
+|---|---|
+| `crates/oxivr-core` | Typy i reguły LibOVR bez kodu Windows |
+| `crates/oxivr` | `oxivr.dll`, czyli biblioteka podstawiana grze |
+| `crates/oxivr-launch` | `oxivr-launch.exe`, który uruchamia grę z tą biblioteką |
+| `crates/oxivr-testgame` | Gra testowa i testy całości |
+
+## Budowanie
+
+Wersję Rusta ustala `rust-toolchain.toml`. Zmienna `RUSTUP_TOOLCHAIN` jest ważniejsza niż ten plik, więc usuń ją, jeśli wskazuje inną wersję. Zmienna `RUSTFLAGS` wyłączyłaby ustawienia z `.cargo/config.toml`, więc też nie może być ustawiona.
+
+Na Windowsie potrzebne są narzędzia C++ z Visual Studio 2022:
+
+```powershell
+cargo build --workspace
+```
+
+Obok `oxivr.dll` musi leżeć `openxr_loader.dll`. Pobiera go skrypt dla PowerShell 7, który z tym parametrem nie zmienia rejestru:
+
+```powershell
+./ci/setup-windows.ps1 -Target target/debug -DownloadOnly
+```
+
+Na Linuksie potrzebny jest mingw-w64. Taka wersja służy tylko do sprawdzenia, czy kod się buduje. Pliki dla graczy powstają na Windowsie.
+
+```bash
+rustup target add x86_64-pc-windows-gnu && cargo build --workspace --target x86_64-pc-windows-gnu
+```
+
+## Sprawdzanie
+
+Na Linuksie i Windowsie, bez gogli i bez OpenXR:
+
+```bash
+cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+```
+
+Kod dla Windowsa sprawdzany na Linuksie:
+
+```bash
+cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings && cargo test --workspace --no-run --target x86_64-pc-windows-gnu
+```
+
+Czy biblioteka ma wszystkie 129 funkcji oryginału (po zbudowaniu na Linuksie):
+
+```bash
+bash ci/check-exports.sh target/x86_64-pc-windows-gnu/debug/oxivr.dll
+```
+
+Testy całości uruchamia zadanie `windows` w `.github/workflows/ci.yml`. Testy `swap::` sprawdzają podmianę biblioteki i nie potrzebują OpenXR. Testy `xr::` działają na XRMimic, czyli udawanych goglach. Pełny `ci/setup-windows.ps1` zmienia rejestr komputera, dlatego poza GitHub Actions odmawia pracy.
+
+## Wersja XRMimic
+
+`ci/xrmimic.json` to jedyne miejsce, które wskazuje wersję XRMimic. Dopóki pola są puste, zadanie `windows` celowo kończy się błędem przed testami `xr::`.
+
+1. Znajdź wersję, która spełnia wymagania z [ci/XRMIMIC.md](ci/XRMIMIC.md). Do pierwszego uruchomienia wystarczy R1. Bez R2–R6 nie przejdą tylko testy wymienione w tamtej tabeli.
+2. Wpisz w `repository` adres repozytorium, a w `commit` pełny, 40-znakowy skrót zapisany małymi literami.
+3. Sprawdź, czy ta wersja się buduje:
+
+```powershell
+./ci/build-xrmimic.ps1 -Out xrmimic-dist
+```
+
+XRMimic służy tylko do testów i nie trafia do paczki dla graczy.
+
+## Próba na goglach
+
+Potrzebne są Windows 11, dowolne gogle i SteamVR ustawiony jako środowisko OpenXR.
+
+1. Pobierz z GitHub Actions paczkę `oxivr`, rozpakuj ją i uruchom SteamVR. Polecenia wpisuj w PowerShellu w folderze paczki, bez uprawnień administratora.
+2. Jeśli nie masz aplikacji Mety, ustaw w tym samym oknie zmienną poniżej i usuń z dalszych poleceń `--check-signature`. Podmiana nie potrzebuje pliku Mety.
+
+```powershell
+$env:LIBOVR_DLL_DIR = "$PWD"
+```
+
+3. Uruchom test główny:
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --auto --suite core --minor 64 --check-signature --report core.json
+```
+
+4. Uruchom test gry, która czeka na widoczność. Kończy się sam po 10 sekundach, więc `"ended_by": "time_limit"` w raporcie jest tu poprawne.
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --auto --suite visible-gated --minor 64 --check-signature --report visible.json
+```
+
+5. Uruchom scenę. Kończy ją Ctrl+C.
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --scene
+```
+
+W scenie sprawdź, czy:
+
+- podłoga stoi w miejscu, gdy ruszasz głową;
+- kostki idą za dłońmi;
+- każde oko widzi w rogu inny znak;
+- obraz i dłonie wracają po otwarciu menu SteamVR i po zdjęciu gogli na minutę.
+
+W raportach żaden test nie może mieć wyniku `fail`. Wynik `needs_human` przy formacie tekstury jest dozwolony: SteamVR nie podaje tego formatu. Porównaj też `refresh_rate` z raportu `core.json` z odświeżaniem w ustawieniach SteamVR.
+
+Odeślij `core.json`, `visible.json`, folder `%LOCALAPPDATA%\OxiVR\logs` i opis tego, co było widać w scenie.
+
+## Dokumenty
+
+- [docs/opis.md](docs/opis.md): co program ma robić
+- [docs/plan-etap-1.md](docs/plan-etap-1.md): etapy do wersji 1.0 i plan pierwszego (po angielsku)
+- [docs/zachowanie-libovr.md](docs/zachowanie-libovr.md): jak działa biblioteka Mety (po angielsku)
+- [docs/roznice-oxivr.md](docs/roznice-oxivr.md): czym OxiVR się od niej różni
+- [docs/bledy-revived.md](docs/bledy-revived.md): 178 błędów Revived, których OxiVR ma nie powtórzyć

@@ -1,0 +1,4 @@
+# Static C runtime, so the DLL also loads on a PC without the VC++ runtime.
+# A RUSTFLAGS variable replaces this setting, so do not set one.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

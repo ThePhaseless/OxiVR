@@ -1,0 +1,619 @@
+//! What the loader built into a game does, and a thin layer over the calls a game makes.
+
+use std::ffi::{CStr, CString, c_void};
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicI64, AtomicPtr, Ordering};
+
+use oxivr_core::abi::*;
+use serde_json::json;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND};
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::Security::WinTrust::{
+    WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+    WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_UI_NONE, WinVerifyTrust,
+};
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY, RegGetValueW,
+};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::core::{GUID, HSTRING, Interface, PCSTR, PCWSTR, w};
+
+use crate::d3d11::{GREEN, Gpu, RED, WHITE};
+use crate::math;
+use crate::report::Report;
+
+/// The one library file name a 64-bit game asks for.
+pub const FILE_NAME: &str = "LibOVRRT64_1.dll";
+
+/// `ovr_RecenterTrackingOrigin`; it has no type in `abi`, because milestone 1 does not support it.
+type FnRecenterTrackingOrigin = unsafe extern "C" fn(Session) -> OvrResult;
+
+macro_rules! api {
+    ($($field:ident: $function:ident = $name:literal,)*) => {
+        /// The functions this game calls.
+        pub struct Api { $(pub $field: $function,)* }
+
+        impl Api {
+            unsafe fn load(module: HMODULE) -> Result<Self, String> {
+                Ok(Self {
+                    $($field: {
+                        let name = PCSTR(concat!($name, "\0").as_ptr());
+                        let address = unsafe { GetProcAddress(module, name) }.ok_or($name)?;
+                        // `abi` holds the signature that belongs to this name.
+                        unsafe {
+                            std::mem::transmute::<unsafe extern "system" fn() -> isize, $function>(
+                                address,
+                            )
+                        }
+                    },)*
+                })
+            }
+        }
+    };
+}
+
+api! {
+    initialize: FnInitialize = "ovr_Initialize",
+    shutdown: FnShutdown = "ovr_Shutdown",
+    get_version_string: FnGetVersionString = "ovr_GetVersionString",
+    get_last_error_info: FnGetLastErrorInfo = "ovr_GetLastErrorInfo",
+    trace_message: FnTraceMessage = "ovr_TraceMessage",
+    detect: FnDetect = "ovr_Detect",
+    create: FnCreate = "ovr_Create",
+    destroy: FnDestroy = "ovr_Destroy",
+    get_hmd_desc: FnGetHmdDesc = "ovr_GetHmdDesc",
+    get_session_status: FnGetSessionStatus = "ovr_GetSessionStatus",
+    get_tracker_count: FnGetTrackerCount = "ovr_GetTrackerCount",
+    get_tracker_desc: FnGetTrackerDesc = "ovr_GetTrackerDesc",
+    get_tracker_pose: FnGetTrackerPose = "ovr_GetTrackerPose",
+    get_tracking_caps: FnGetTrackingCaps = "ovr_GetTrackingCaps",
+    configure_tracking: FnConfigureTracking = "ovr_ConfigureTracking",
+    get_enabled_caps: FnGetEnabledCaps = "ovr_GetEnabledCaps",
+    set_enabled_caps: FnSetEnabledCaps = "ovr_SetEnabledCaps",
+    get_tracking_origin_type: FnGetTrackingOriginType = "ovr_GetTrackingOriginType",
+    set_tracking_origin_type: FnSetTrackingOriginType = "ovr_SetTrackingOriginType",
+    recenter_tracking_origin: FnRecenterTrackingOrigin = "ovr_RecenterTrackingOrigin",
+    get_tracking_state: FnGetTrackingState = "ovr_GetTrackingState",
+    get_device_poses: FnGetDevicePoses = "ovr_GetDevicePoses",
+    get_connected_controller_types: FnGetConnectedControllerTypes =
+        "ovr_GetConnectedControllerTypes",
+    get_fov_texture_size: FnGetFovTextureSize = "ovr_GetFovTextureSize",
+    get_render_desc: FnGetRenderDesc = "ovr_GetRenderDesc",
+    get_render_desc2: FnGetRenderDesc2 = "ovr_GetRenderDesc2",
+    get_time_in_seconds: FnGetTimeInSeconds = "ovr_GetTimeInSeconds",
+    create_chain: FnCreateTextureSwapChainDX = "ovr_CreateTextureSwapChainDX",
+    get_chain_buffer: FnGetTextureSwapChainBufferDX = "ovr_GetTextureSwapChainBufferDX",
+    get_chain_length: FnGetTextureSwapChainLength = "ovr_GetTextureSwapChainLength",
+    get_chain_index: FnGetTextureSwapChainCurrentIndex = "ovr_GetTextureSwapChainCurrentIndex",
+    get_chain_desc: FnGetTextureSwapChainDesc = "ovr_GetTextureSwapChainDesc",
+    commit_chain: FnCommitTextureSwapChain = "ovr_CommitTextureSwapChain",
+    destroy_chain: FnDestroyTextureSwapChain = "ovr_DestroyTextureSwapChain",
+    wait_to_begin_frame: FnWaitToBeginFrame = "ovr_WaitToBeginFrame",
+    begin_frame: FnBeginFrame = "ovr_BeginFrame",
+    end_frame: FnEndFrame = "ovr_EndFrame",
+    submit_frame: FnSubmitFrame = "ovr_SubmitFrame",
+    submit_frame2: FnSubmitFrame2 = "ovr_SubmitFrame2",
+    get_predicted_display_time: FnGetPredictedDisplayTime = "ovr_GetPredictedDisplayTime",
+    get_perf_stats: FnGetPerfStats = "ovr_GetPerfStats",
+}
+
+impl Api {
+    pub fn last_error(&self) -> (OvrResult, String) {
+        let mut info = ErrorInfo::default();
+        unsafe { (self.get_last_error_info)(&mut info) };
+        let length = info.text.iter().position(|&c| c == 0);
+        let text = &info.text[..length.unwrap_or(info.text.len())];
+        (info.result, String::from_utf8_lossy(text).into_owned())
+    }
+
+    /// Turns an error code into a text with the library's own explanation.
+    pub fn ok(&self, call: &str, result: OvrResult) -> Result<(), String> {
+        if result < 0 {
+            let (code, text) = self.last_error();
+            return Err(format!(
+                "{call} returned {result} (last error {code}: {text})"
+            ));
+        }
+        Ok(())
+    }
+
+    /// `ovr_GetTimeInSeconds`
+    pub fn now(&self) -> f64 {
+        unsafe { (self.get_time_in_seconds)() }
+    }
+
+    pub fn initialize_with(&self, flags: u32, minor: u32) -> OvrResult {
+        let params = InitParams {
+            flags,
+            requested_minor: minor,
+            ..Default::default()
+        };
+        unsafe { (self.initialize)(&params) }
+    }
+
+    fn create_session(&self) -> Result<(Session, GraphicsLuid), String> {
+        let (mut session, mut luid) = (null_mut(), GraphicsLuid::default());
+        self.ok("ovr_Create", unsafe {
+            (self.create)(&mut session, &mut luid)
+        })?;
+        Ok((session, luid))
+    }
+}
+
+pub struct Library {
+    pub api: &'static Api,
+    pub module: HMODULE,
+    /// The path the game asked for, not the file it got.
+    pub asked: PathBuf,
+}
+
+/// Finds and loads the library like the loader inside a game. `None`: the report says why.
+pub fn open(check_signature: bool, report: &mut Report) -> Option<Library> {
+    report.group = "library";
+    match load(check_signature, report) {
+        Ok(library) => {
+            report.equal("loads with all functions", SUCCESS, SUCCESS);
+            Some(library)
+        }
+        Err((code, text)) => {
+            report.check(
+                "loads with all functions",
+                false,
+                "0",
+                format!("{code}: {text}"),
+            );
+            None
+        }
+    }
+}
+
+fn load(check_signature: bool, report: &mut Report) -> Result<Library, (OvrResult, String)> {
+    let asked = folder()
+        .map_err(|text| (ERROR_LIB_LOAD, text))?
+        .join(FILE_NAME);
+    if check_signature {
+        report.equal("signature of the asked file", 0, signature(&asked));
+    }
+    let module = unsafe { LoadLibraryW(&HSTRING::from(asked.as_path())) }
+        .map_err(|e| (ERROR_LIB_LOAD, format!("{}: {e}", asked.display())))?;
+    let path = module_path(module);
+    report.set("library", json!({ "path": path, "version": null }));
+
+    let missing: Vec<&str> = include_str!("../../../docs/eksporty-libovr.txt")
+        .lines()
+        .filter(|name| {
+            let name = CString::new(*name).unwrap_or_default();
+            unsafe { GetProcAddress(module, PCSTR(name.as_ptr().cast())) }.is_none()
+        })
+        .collect();
+    if let Some(first) = missing.first() {
+        let text = format!("{path} lacks {} functions, first {first}", missing.len());
+        return Err((ERROR_LIB_SYMBOLS, text));
+    }
+    let api = unsafe { Api::load(module) }.map_err(|name| (ERROR_LIB_SYMBOLS, name))?;
+    // The library stays loaded until the process ends.
+    let api: &'static Api = Box::leak(Box::new(api));
+    let version = unsafe { CStr::from_ptr((api.get_version_string)()) }.to_string_lossy();
+    report.set("library", json!({ "path": path, "version": version }));
+    Ok(Library { api, module, asked })
+}
+
+/// `LIBOVR_DLL_DIR`, which an elevated process ignores, or the folder of the Meta software.
+fn folder() -> Result<PathBuf, String> {
+    let elevated = is_elevated().map_err(|e| format!("cannot read the process token: {e}"))?;
+    if !elevated && let Some(folder) = std::env::var_os("LIBOVR_DLL_DIR") {
+        return Ok(folder.into());
+    }
+    let mut value = [0u16; 1024];
+    let mut bytes = size_of_val(&value) as u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("Software\\Oculus VR, LLC\\Oculus"),
+            w!("Base"),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY,
+            None,
+            Some(value.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    }
+    .ok()
+    .map_err(|e| format!("registry value Base of the Oculus software: {e}"))?;
+    let base = unsafe { PCWSTR(value.as_ptr()).to_hstring() };
+    Ok(PathBuf::from(base.to_os_string()).join("Support\\oculus-runtime"))
+}
+
+fn is_elevated() -> windows::core::Result<bool> {
+    let mut token = HANDLE::default();
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut size = 0;
+    unsafe {
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+        let read = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        );
+        CloseHandle(token)?;
+        read?;
+    }
+    Ok(elevation.TokenIsElevated != 0)
+}
+
+/// 0 when Windows trusts the signature inside the file.
+fn signature(path: &Path) -> i32 {
+    let path = HSTRING::from(path);
+    let mut file = WINTRUST_FILE_INFO {
+        cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(path.as_ptr()),
+        ..Default::default()
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 { pFile: &mut file },
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    unsafe { WinVerifyTrust(HWND::default(), &mut action, (&raw mut data).cast()) }
+}
+
+fn module_path(module: HMODULE) -> String {
+    // The longest path that Windows knows.
+    let mut path = vec![0u16; 32768];
+    let length = unsafe { GetModuleFileNameW(Some(module), &mut path) };
+    String::from_utf16_lossy(&path[..length as usize])
+}
+
+pub fn guid(iid: &GUID) -> Guid {
+    Guid {
+        data1: iid.data1,
+        data2: iid.data2,
+        data3: iid.data3,
+        data4: iid.data4,
+    }
+}
+
+/// An initialised library with one session and the game's own device on the headset's adapter.
+/// Dropping it destroys the session and shuts the library down.
+pub struct Game {
+    pub api: &'static Api,
+    pub gpu: Gpu,
+    pub hmd: HmdDesc,
+    pub minor: u32,
+    /// Atomic, because a check destroys the session while another thread uses it.
+    session: AtomicPtr<c_void>,
+    /// Last frame index that [`Game::begin_next`] used.
+    index: AtomicI64,
+}
+
+impl Game {
+    pub fn start(api: &'static Api, minor: u32) -> Result<Self, String> {
+        api.ok(
+            "ovr_Initialize",
+            api.initialize_with(INIT_REQUEST_VERSION, minor),
+        )?;
+        let made = api
+            .create_session()
+            .and_then(|(session, luid)| Ok((session, Gpu::new(luid)?)));
+        match made {
+            Ok((session, gpu)) => Ok(Self {
+                api,
+                gpu,
+                hmd: unsafe { (api.get_hmd_desc)(session) },
+                minor,
+                session: AtomicPtr::new(session),
+                index: AtomicI64::new(0),
+            }),
+            Err(text) => {
+                unsafe { (api.shutdown)() };
+                Err(text)
+            }
+        }
+    }
+
+    pub fn session(&self) -> Session {
+        self.session.load(Ordering::SeqCst)
+    }
+
+    pub fn destroy(&self) {
+        let session = self.session.swap(null_mut(), Ordering::SeqCst);
+        if !session.is_null() {
+            unsafe { (self.api.destroy)(session) };
+        }
+    }
+
+    /// `ovr_Shutdown` while the session lives.
+    pub fn shutdown(&self) {
+        self.session.store(null_mut(), Ordering::SeqCst);
+        unsafe { (self.api.shutdown)() };
+    }
+
+    /// Makes a new session after [`Game::destroy`], with the same device.
+    pub fn recreate(&self) -> Result<(), String> {
+        let (session, _) = self.api.create_session()?;
+        self.session.store(session, Ordering::SeqCst);
+        self.index.store(0, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub fn status(&self) -> (OvrResult, SessionStatus) {
+        let mut status = SessionStatus::default();
+        let result = unsafe { (self.api.get_session_status)(self.session(), &mut status) };
+        (result, status)
+    }
+
+    pub fn tracking(&self, time: f64) -> TrackingState {
+        unsafe { (self.api.get_tracking_state)(self.session(), time, 0) }
+    }
+
+    pub fn set_origin(&self, origin: i32) -> OvrResult {
+        unsafe { (self.api.set_tracking_origin_type)(self.session(), origin) }
+    }
+
+    pub fn render_desc(&self, eye: usize) -> EyeRenderDesc {
+        let fov = self.hmd.default_eye_fov[eye];
+        unsafe { (self.api.get_render_desc2)(self.session(), eye as i32, fov) }
+    }
+
+    /// Where to draw each eye from: the head pose times the eye's pose on the head.
+    pub fn eye_poses(&self, head: Posef) -> [Posef; 2] {
+        [0, 1].map(|eye| math::compose(head, self.render_desc(eye).hmd_to_eye_pose))
+    }
+
+    pub fn predicted(&self, index: i64) -> f64 {
+        unsafe { (self.api.get_predicted_display_time)(self.session(), index) }
+    }
+
+    pub fn wait(&self, index: i64) -> OvrResult {
+        unsafe { (self.api.wait_to_begin_frame)(self.session(), index) }
+    }
+
+    pub fn begin(&self, index: i64) -> OvrResult {
+        unsafe { (self.api.begin_frame)(self.session(), index) }
+    }
+
+    pub fn end(&self, index: i64, layers: &[&Layer]) -> OvrResult {
+        let list: Vec<_> = layers.iter().map(|layer| layer.header()).collect();
+        let count = list.len() as u32;
+        unsafe { (self.api.end_frame)(self.session(), index, null(), list.as_ptr(), count) }
+    }
+
+    pub fn submit2(&self, index: i64, layer: &Layer) -> OvrResult {
+        let scale = ViewScaleDesc {
+            poses: [0, 1].map(|eye| self.render_desc(eye).hmd_to_eye_pose),
+            scale: 1.0,
+        };
+        let list = [layer.header()];
+        unsafe { (self.api.submit_frame2)(self.session(), index, &scale, list.as_ptr(), 1) }
+    }
+
+    /// Waits for and begins the next frame, and returns its index.
+    pub fn begin_next(&self) -> Result<i64, String> {
+        let index = self.index.fetch_add(1, Ordering::SeqCst) + 1;
+        self.api.ok("ovr_WaitToBeginFrame", self.wait(index))?;
+        self.api.ok("ovr_BeginFrame", self.begin(index))?;
+        Ok(index)
+    }
+
+    /// One whole frame. Returns the result of `ovr_EndFrame`.
+    pub fn frame(&self, layers: &[&Layer]) -> Result<OvrResult, String> {
+        let index = self.begin_next()?;
+        Ok(self.end(index, layers))
+    }
+
+    /// The raw call, for descriptions and devices that must fail.
+    pub fn try_chain(
+        &self,
+        gpu: &Gpu,
+        desc: &TextureSwapChainDesc,
+    ) -> Result<Chain<'_>, OvrResult> {
+        let mut handle = null_mut();
+        let result = unsafe {
+            (self.api.create_chain)(self.session(), gpu.device.as_raw(), desc, &mut handle)
+        };
+        if result < 0 {
+            return Err(result);
+        }
+        Ok(Chain {
+            game: self,
+            handle: handle as usize,
+            size: Sizei {
+                w: desc.width,
+                h: desc.height,
+            },
+        })
+    }
+
+    pub fn chain(&self, desc: &TextureSwapChainDesc) -> Result<Chain<'_>, String> {
+        self.try_chain(&self.gpu, desc).map_err(|result| {
+            let (_, text) = self.api.last_error();
+            format!("ovr_CreateTextureSwapChainDX returned {result} for {desc:?}: {text}")
+        })
+    }
+}
+
+impl Drop for Game {
+    fn drop(&mut self) {
+        self.destroy();
+        unsafe { (self.api.shutdown)() };
+    }
+}
+
+/// A 2D texture with one level, one sample and one slice.
+pub fn plain(format: i32, bind_flags: u32, size: Sizei) -> TextureSwapChainDesc {
+    TextureSwapChainDesc {
+        texture_type: TEXTURE_2D,
+        format,
+        array_size: 1,
+        width: size.w,
+        height: size.h,
+        mips: 1,
+        samples: 1,
+        bind_flags,
+        ..Default::default()
+    }
+}
+
+/// The colour texture of every check that needs just some texture.
+pub fn color(size: Sizei) -> TextureSwapChainDesc {
+    plain(FORMAT_R8G8B8A8_UNORM_SRGB, TEXTURE_BIND_RENDER_TARGET, size)
+}
+
+/// A texture swapchain that is destroyed when it is dropped.
+pub struct Chain<'a> {
+    game: &'a Game,
+    /// The address, so that threads can share it. It is never followed.
+    handle: usize,
+    pub size: Sizei,
+}
+
+impl Chain<'_> {
+    pub fn handle(&self) -> SwapChain {
+        self.handle as SwapChain
+    }
+
+    pub fn texture(&self, index: i32) -> Result<ID3D11Texture2D, String> {
+        let api = self.game.api;
+        let mut buffer = null_mut();
+        api.ok("ovr_GetTextureSwapChainBufferDX", unsafe {
+            (api.get_chain_buffer)(
+                self.game.session(),
+                self.handle(),
+                index,
+                guid(&ID3D11Texture2D::IID),
+                &mut buffer,
+            )
+        })?;
+        if buffer.is_null() {
+            return Err("ovr_GetTextureSwapChainBufferDX succeeded without a texture".into());
+        }
+        // The call gave us one reference.
+        Ok(unsafe { ID3D11Texture2D::from_raw(buffer) })
+    }
+
+    pub fn current_index(&self) -> Result<i32, String> {
+        let api = self.game.api;
+        let mut index = -1;
+        let result =
+            unsafe { (api.get_chain_index)(self.game.session(), self.handle(), &mut index) };
+        api.ok("ovr_GetTextureSwapChainCurrentIndex", result)?;
+        Ok(index)
+    }
+
+    pub fn commit(&self) -> OvrResult {
+        unsafe { (self.game.api.commit_chain)(self.game.session(), self.handle()) }
+    }
+
+    /// Fills the current texture, draws the square when there is one, and commits.
+    pub fn paint(&self, color: [f32; 4], square: Option<[i32; 4]>) -> Result<(), String> {
+        let gpu = &self.game.gpu;
+        // Index -1 means the current texture; some games use it.
+        let view = gpu.target_view(&self.texture(-1)?)?;
+        gpu.fill(&view, color, None);
+        if square.is_some() {
+            gpu.fill(&view, WHITE, square);
+        }
+        self.game
+            .api
+            .ok("ovr_CommitTextureSwapChain", self.commit())
+    }
+
+    /// A layer that shows this texture to both eyes.
+    pub fn body(&self) -> EyeFovBody {
+        let viewport = Recti {
+            size: self.size,
+            ..Default::default()
+        };
+        EyeFovBody {
+            color: [self.handle(); 2],
+            viewport: [viewport; 2],
+            fov: self.game.hmd.default_eye_fov,
+            render_pose: [Posef::IDENTITY; 2],
+            sample_time: self.game.api.now(),
+        }
+    }
+
+    pub fn layer(&self) -> Layer {
+        Layer::new(self.game.minor, LAYER_EYE_FOV, self.body())
+    }
+}
+
+impl Drop for Chain<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.game.api.destroy_chain)(self.game.session(), self.handle()) };
+    }
+}
+
+/// One texture per eye and the picture that the drivers look for: the left eye is red, the right
+/// eye green, each with a white square 0.3 to the right and 0.2 above the view direction.
+pub struct Eyes<'a> {
+    pub chains: [Chain<'a>; 2],
+    fov: [FovPort; 2],
+}
+
+impl<'a> Eyes<'a> {
+    pub fn new(game: &'a Game) -> Result<Self, String> {
+        let fov = game.hmd.default_eye_fov;
+        let chain = |eye: usize| {
+            let size = unsafe {
+                (game.api.get_fov_texture_size)(game.session(), eye as i32, fov[eye], 1.0)
+            };
+            game.chain(&color(size))
+        };
+        Ok(Self {
+            chains: [chain(0)?, chain(1)?],
+            fov,
+        })
+    }
+
+    pub fn draw(&self) -> Result<(), String> {
+        for (eye, color) in [RED, GREEN].into_iter().enumerate() {
+            let chain = &self.chains[eye];
+            let square = math::square(self.fov[eye], chain.size, [0.3, 0.2]);
+            chain.paint(color, Some(square))?;
+        }
+        Ok(())
+    }
+
+    pub fn layer(&self, render_pose: [Posef; 2]) -> Layer {
+        let [left, right] = &self.chains;
+        let body = EyeFovBody {
+            color: [left.handle(), right.handle()],
+            viewport: [left.body().viewport[0], right.body().viewport[1]],
+            render_pose,
+            ..left.body()
+        };
+        Layer::new(left.game.minor, LAYER_EYE_FOV, body)
+    }
+}
+
+/// A layer in memory as the SDK version of the game lays it out. The size is the largest one,
+/// `ovrLayerEyeFovDepth`.
+pub struct Layer(std::mem::MaybeUninit<[u64; 39]>);
+
+impl Layer {
+    pub fn new<B: Copy>(minor: u32, layer_type: i32, body: B) -> Self {
+        // SDKs before 1.25 have no reserved bytes in the header.
+        let offset = if minor < 25 { 8 } else { 136 };
+        let mut memory = std::mem::MaybeUninit::<[u64; 39]>::zeroed();
+        const { assert!(136 + size_of::<B>() <= 312 && align_of::<B>() <= 8) };
+        let start = memory.as_mut_ptr().cast::<u8>();
+        unsafe {
+            start.cast::<i32>().write(layer_type);
+            start.add(offset).cast::<B>().write(body);
+        }
+        Self(memory)
+    }
+
+    pub fn header(&self) -> *const LayerHeader {
+        self.0.as_ptr().cast()
+    }
+}
