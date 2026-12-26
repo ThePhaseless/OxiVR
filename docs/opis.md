@@ -1,0 +1,162 @@
+# OxiVR: opis projektu
+
+Stan: zatwierdzony 26 grudnia 2026. To opis tego, co program ma robić. Plan prac powstanie osobno.
+
+## Cel
+
+OxiVR uruchamia gry z biblioteki Oculusa na PC na goglach innych firm. Gracz instaluje program, widzi swoje gry w bibliotece SteamVR i je włącza.
+
+Powstaje od zera, bo przegląd kodu Revived znalazł 178 błędów, z czego większość to zła logika i niezgodność z oryginalnym oprogramowaniem Mety. Nie ma tam testów, które by je wyłapały.
+
+## Zasady
+
+1. **Jedno zachowanie dla wszystkich gier.** Program nie sprawdza nazwy gry ani pliku. Dzięki temu poprawka dla jednej gry pomaga też tym, których problemów nie znamy.
+2. **Wzorcem jest oprogramowanie Mety.** Gdy gra się psuje, szukamy różnicy między OxiVR a oryginałem i usuwamy ją dla wszystkich. Zachowanie oryginału ustalamy z publicznej dokumentacji i z analizy jego biblioteki, a pomiar na goglach Mety jest dodatkowym potwierdzeniem. Brak pomiaru nie wstrzymuje prac. Punktem odniesienia jest biblioteka Mety w wersji 210; ustalone reguły są w [zachowanie-libovr.md](zachowanie-libovr.md).
+3. **Usuwamy przyczyny.** Sztuczne przerwy, zgadywane opóźnienia i ukrywanie błędów są niedozwolone. Nieznana przyczyna trafia na listę otwartych problemów.
+4. **SteamVR traktujemy tak samo.** Nie sprawdzamy jego nazwy ani wersji, żeby włączyć obejście. Pytamy, co potrafi, i używamy sposobu, który działa zawsze.
+5. **Błąd zostawia ślad.** Gracz widzi, co się nie udało, a dziennik mówi dlaczego.
+
+## Co widzi gracz
+
+- Program sam znajduje gry we wszystkich bibliotekach Oculusa, także na innych dyskach.
+- Gry są w bibliotece SteamVR z nazwą i okładką oraz w oknie na pulpicie.
+- Grę spoza biblioteki dodaje się przez wskazanie pliku `.exe`.
+- Jedno uruchomienie daje jedną kopię gry, także po podwójnym kliknięciu.
+- Gra przeniesiona, usunięta lub zaktualizowana jest zauważana bez pomocy gracza.
+- Odinstalowanie cofa wszystkie zmiany w systemie. Gry działają potem tak jak przed instalacją.
+
+Okno na pulpicie pokazuje listę gier, przycisk dodania gry, stan (czy SteamVR i oprogramowanie Mety są gotowe) i dziennik. Własnej zakładki w goglach nie ma, bo tę rolę pełni biblioteka SteamVR.
+
+## Jak to działa
+
+Gra woła funkcje LibOVR, biblioteki Oculusa. OxiVR podstawia własną bibliotekę o tych samych funkcjach i tłumaczy wywołania na OpenXR, wspólny standard gogli VR. SteamVR jest środowiskiem OpenXR, które wysyła obraz do gogli.
+
+Podmiana dzieje się w pamięci przy starcie gry. Pliki gry i Mety zostają nietknięte. Samo wskazanie grze innego folderu nie wystarczy: w sprawdzonych wersjach SDK od 1.3 do 1.55 kod wbudowany w gry sprawdza podpis pliku Mety przed wczytaniem biblioteki, a w SDK 1.64 już nie. Plik Mety pozostaje oryginalny, więc to sprawdzenie przechodzi, a gra dostaje potem bibliotekę OxiVR.
+
+OpenVR służy tylko do wpisania gier do biblioteki SteamVR. Biblioteka działająca w grze używa wyłącznie OpenXR. Gry z biblioteki Oculusa, które nie używają LibOVR, są na liście i uruchamiają się zwyczajnie, bez podmiany.
+
+| Część | Zadanie |
+|---|---|
+| Biblioteka | Udaje LibOVR i rozmawia z OpenXR |
+| Program startowy | Uruchamia grę z naszą biblioteką |
+| Okno i lista gier | Znajduje gry, wpisuje je do SteamVR, pokazuje błędy |
+| Migrator | Jednorazowo przejmuje dane z Revive lub Revived |
+| Gra testowa | Sprawdza bibliotekę i mierzy oryginał |
+
+## Zakres zgodności
+
+| Obszar | Co ma działać |
+|---|---|
+| Grafika | Direct3D 11, Direct3D 12, OpenGL, Vulkan |
+| Warstwy | Obraz oczu, głębia, płaskie panele, walec, sześcian, warstwy przypięte do głowy |
+| Podgląd | Obraz z gogli w oknie gry na monitorze |
+| Ruch | Głowa, ręce, trackery, przewidywanie pozycji, środek i granice pokoju |
+| Sterowanie | Kontrolery Touch, pad, wibracje stałe i z próbek |
+| Dźwięk | Wskazanie grze głośników i mikrofonu gogli |
+| Stan | Zdjęcie gogli, otwarte menu SteamVR, utrata połączenia, statystyki klatek |
+| Wersje API | SDK 1.3–1.64, bo stare gry już się nie zmieniają |
+
+Wobec gier OxiVR zawsze przedstawia się jako jeden konkretny zestaw: „Oculus Rift CV1” z kontrolerami Touch i trzema czujnikami. Oprogramowanie Mety tak samo przedstawia nowsze gogle grom zbudowanym z SDK do wersji 1.36. Nowszym grom podaje Rifta S lub Questa, a OxiVR upraszcza to i zawsze podaje CV1. Rozdzielczość, odświeżanie i kąty widzenia pochodzą z prawdziwych gogli. Gdy oczy mają różne kąty, oba dostają szersze pole w lustrzanym odbiciu, więc obraz nie jest przycięty.
+
+OpenXR nie daje wszystkiego, co miał Rift. Ustalone różnice:
+
+- Statystyki: pola znane z pomiaru w grze są prawdziwe, pozostałe mają neutralną wartość opisaną w dokumentacji OxiVR. Nie zmyślamy liczb.
+- Granice pokoju: prostokąt zamiast dokładnego kształtu. Samą granicę rysuje SteamVR, więc gra nie może jej włączyć ani wyłączyć.
+- Podgląd na monitorze: powstaje z warstw gry, bez menu SteamVR i granic pokoju.
+- Dźwięk: gdy SteamVR nie wskaże urządzeń gogli, gra dostaje domyślne głośniki i mikrofon Windows.
+
+Reguły przejęte z oryginału, które Revive łamał:
+
+- Od utworzenia pierwszej tekstury gogli zegar Windows działa z dokładnością 1 ms. To ustawienie systemu, a nie przerwa w działaniu gry.
+- Pytanie o stan gogli nigdy nie czeka. Grę wstrzymuje tylko czekanie na następną klatkę.
+- Gra jest widoczna od razu po połączeniu z VR.
+- Statystyki zaczynają się od najnowszej klatki, a każde pytanie zwraca tylko nowe. Błędny wskaźnik daje kod błędu zamiast zamknięcia gry.
+- Indeks klatki 0 oznacza następną klatkę. Poza tym numer od gry to tylko etykieta: może się powtórzyć, cofnąć lub przeskoczyć, więc nie zależy od niego żaden rozmiar, licznik ani czas czekania.
+- Opis ostatniego błędu jest osobny dla każdego wątku.
+
+Przykłady rozwiązań dla wszystkich gier zamiast dawnych wyjątków:
+
+| Znany problem | Rozwiązanie | Przyczyna |
+|---|---|---|
+| Ultrawings szuka słowa „Oculus” w nazwie gogli | Stała nazwa Rifta | znana |
+| Stormland źle liczy głębię przy różnych polach widzenia oczu | Zawsze pola lustrzane | znana |
+| Echo VR i Lone Echo pytają o obraz zbyt wcześnie | Pełne dane są gotowe, zanim gra dostanie sesję | znana |
+| Defense Grid 2 nie podaje rozmiaru obrazu | Brak rozmiaru oznacza całą teksturę | objaw znany, zachowanie oryginału do potwierdzenia |
+| Dance Central VR wyłącza się przy pytaniu o statystyki | Liczba statystyk pochodzi z naszej kolejki (0–5), nigdy z numeru klatki podanego przez grę | prawdopodobna: numer klatki cofa się po ekranie ładowania, a Revive liczy z niego ogromną liczbę i nadpisuje pamięć ([szczegóły](gra-dance-central.md)) |
+| AirMech: Command gubi synchronizację wątków | Rytm klatek i dokładność zegara zgodne z oryginałem | nieustalona, bo nie mamy tej gry; możliwy inny rytm klatek albo zegar Windows bez dokładności 1 ms |
+
+## Gra testowa
+
+To osobny program w tym samym repo. Używa wszystkich publicznych funkcji LibOVR, które obsługuje OxiVR.
+
+- Sale: obraz i warstwy, ruch, kontrolery i pad, wibracje, dźwięk, granice pokoju, sytuacje awaryjne. Każda pokazuje, co powinno się stać i co się stało.
+- Tryb automatyczny przechodzi testy bez gracza i zapisuje raport z trzema wynikami: działa, nie działa, wymaga oceny człowieka.
+- Tryb pomiaru działa na oprogramowaniu Mety. Zapisuje zwracane wartości, kolejność zdarzeń i czasy, a raport OxiVR jest z nimi porównywany.
+- Da się wybrać bibliotekę graficzną i wersję API, którą gra udaje.
+- Każdy błąd z [listy 178 błędów Revived](bledy-revived.md), który widać przez wywołania LibOVR, ma swój test. Błędy instalatora i okna mają testy przy tych częściach.
+
+Gra testowa nie zastąpi prób na prawdziwych grach.
+
+## Migrator
+
+Uruchamia się raz przy instalacji, gdy znajdzie Revive albo Revived. Najpierw pokazuje listę zmian i czeka na zgodę.
+
+- Przenosi ręcznie dodane gry i ścieżki.
+- Usuwa wpisy `hook.cmd` i stare pozycje w SteamVR, a dopiero potem proponuje odinstalowanie starej wersji.
+- Usuniętych wpisów Revive nie przywraca przy odinstalowaniu OxiVR. Mówi o tym przed zgodą.
+- Nie przenosi kolorów ani wyboru OpenXR/OpenVR, bo OxiVR nie ma takich ustawień.
+
+## Wymagania
+
+- Windows 11, 64 bity.
+- SteamVR 2.17 lub nowszy, ustawiony jako środowisko OpenXR.
+- Zainstalowana aplikacja Mety na PC i konto z kupionymi grami.
+- Gogle i kontrolery obsługiwane przez aktualny SteamVR.
+
+## Poza zakresem
+
+- Omijanie zabezpieczeń przed kopiowaniem, sprawdzania zakupu i ochrony przed oszustami. Gra, która blokuje podmianę biblioteki, trafia na listę nieobsługiwanych.
+- Gry 32-bitowe, OpenVR jako druga droga do gogli, Windows Mixed Reality, pilot Oculusa.
+- Gry na samodzielne gogle Quest i gry SteamVR.
+- Poprawianie gier, które psują się także na oprogramowaniu Mety.
+- Zgodność z plikami i parametrami Revive lub Revived poza migratorem.
+
+## Rozważone drogi
+
+| Droga | Zaleta | Wada |
+|---|---|---|
+| **Od zera w Rust, tylko OpenXR (wybrana)** | Jedna biblioteka do sprawdzenia, zwykły kod bez błędów pamięci | Na początku zadziała mniej gier niż w Revived |
+| Od zera, OpenXR i OpenVR | Zapasowa droga, gdy gra nie działa przez OpenXR | Prawie wszystko robi się i testuje dwa razy |
+| Naprawa Revived | Najszybszy efekt | Zostają dwie biblioteki, brak testów i wyjątki dla gier |
+
+Użytkownik wybrał pisanie od zera, brak wsparcia starego sprzętu i ustawień, brak wyjątków dla gier oraz nazwę OxiVR. Rust jest dopuszczony przez użytkownika i zaproponowany przez agenta. Agent zaproponował też brak zakładki w goglach, udawanie Rifta CV1 i pominięcie gier 32-bitowych.
+
+## Prawo
+
+- Repo nie zawiera kodu ani plików SDK Mety. Jego licencja pozwala na użycie z zatwierdzonym sprzętem i oprogramowaniem, chyba że dokumentacja dopuszcza więcej. Definicje funkcji i struktur piszemy sami.
+- Bibliotekę Mety analizujemy tylko w zakresie potrzebnym do zgodności. Do repo trafiają opisy zachowania własnymi słowami, bez kodu i plików Mety. Prawo UE pozwala na to pod warunkami z [art. 6 dyrektywy 2009/24/WE](https://eur-lex.europa.eu/legal-content/EN/TXT/PDF/?uri=CELEX:32009L0024). Przed publikacją warto to potwierdzić z prawnikiem.
+- Kod nie jest kopiowany z Revive. Gdyby jakiś fragment przeszedł, zostaje przy nim nota licencji MIT.
+
+## Kiedy uznajemy projekt za udany
+
+- Gra testowa przechodzi wszystkie testy automatyczne w każdej obsługiwanej bibliotece graficznej.
+- W wersji 1.0 gry z uzgodnionej listy działają co najmniej tak dobrze jak w Revived przez OpenVR. „Działa” znaczy: startuje, ma poprawny obraz w obu oczach, sterowanie i dźwięk oraz przechodzi 30 minut bez zamknięcia. Gra z nieznaną przyczyną błędu trafia na jawną listę i nie wstrzymuje wydania.
+- W kodzie nie ma warunku zależnego od nazwy gry, a przerwy czasowe wynikają tylko z API.
+- Po odinstalowaniu nie ma śladów OxiVR w systemie.
+
+## Ryzyka
+
+- Analiza biblioteki Mety dała reguły, ale nie wszystkie czasy. Tylko na prawdziwym sprzęcie da się sprawdzić chwilę zmiany widoczności gry, położenie głowy po utracie śledzenia, obraz o zerowym rozmiarze i limit wibracji 2,5 s. Przyczyna w Dance Central VR jest prawdopodobna, ale potwierdzi ją dopiero uruchomienie gry. Przyczyna w AirMech jest nieznana.
+- Obraz, wibracje i prawdziwe gry musi sprawdzić człowiek z Windows i goglami.
+- Nie wiadomo jeszcze, czy testy automatyczne dadzą się uruchamiać na GitHubie z udawanymi goglami.
+- Program antywirusowy może blokować podmianę biblioteki przy starcie gry.
+- Nie wiadomo, które dodatki OpenXR daje SteamVR. Od tego zależą głębia, dźwięk i statystyki. Granica 2.17 to przyjęte minimum, żeby nie wspierać starszych wydań.
+
+## Otwarte sprawy
+
+1. Lista prawdziwych gier do sprawdzenia i osoby, które je mają.
+2. Licencja OxiVR. Propozycja: MIT, jak w Revive.
+
+## Zostawione wykonawcy
+
+Podział kodu, biblioteki Rusta, wygląd okna, instalator, format dziennika i raportu, sposób podmiany biblioteki w pamięci, kolejność prac.
