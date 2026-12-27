@@ -31,12 +31,13 @@ use crate::d3d11::{GREEN, Gpu, at, texture_desc};
 use crate::libovr::{Api, Chain, Eyes, FILE_NAME, Game, Layer, Library, color, guid, plain};
 use crate::options::{Options, Suite};
 use crate::report::{self, Report};
+use crate::{picture, room, stencil};
 
 /// `Err` ends a group of checks early and counts as a failure.
-type Outcome = Result<(), String>;
+pub type Outcome = Result<(), String>;
 
 /// A group of checks; it makes and ends its own sessions for the given minor version.
-type Check = fn(&'static Api, u32, &mut Report) -> Outcome;
+pub type Check = fn(&'static Api, u32, &mut Report) -> Outcome;
 
 const SMALL: Sizei = Sizei { w: 256, h: 256 };
 
@@ -58,7 +59,7 @@ pub fn run(suite: Suite, options: &Options, library: &Library, report: &mut Repo
     match suite {
         Suite::Load => group("load", &mut |r| load(library, r)),
         Suite::Core => {
-            let checks: [(&str, Check); 15] = [
+            let checks: [(&str, Check); 17] = [
                 ("init", init),
                 ("errors", errors),
                 ("headset", headset),
@@ -68,8 +69,10 @@ pub fn run(suite: Suite, options: &Options, library: &Library, report: &mut Repo
                 ("status", status),
                 ("destroy", destroy_with_live_textures),
                 ("textures", textures),
+                ("second device", second_device),
                 ("buffer access", buffer_access),
                 ("layers", layers),
+                ("stencil", stencil::check),
                 ("device poses", device_poses),
                 ("frames", frames),
                 ("statistics", statistics),
@@ -79,6 +82,12 @@ pub fn run(suite: Suite, options: &Options, library: &Library, report: &mut Repo
                 group(name, &mut |r| check(api, minor, r));
             }
         }
+        Suite::Picture => {
+            for (name, check) in picture::GROUPS {
+                group(name, &mut |r| check(api, minor, r));
+            }
+        }
+        Suite::Room => group("room", &mut |r| room::check(api, minor, limit, r)),
         Suite::StaleIndex => group("stale-index", &mut |r| stale_index(api, minor, r)),
         Suite::VisibleGated => {
             group("visible-gated", &mut |r| {
@@ -249,6 +258,42 @@ fn errors(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
             "NULL trace message",
             -1,
             (api.trace_message)(LOG_INFO, null()),
+        );
+
+        let supported = |session, extension| {
+            let mut value = -1;
+            let result = (api.is_extension_supported)(session, extension, &mut value);
+            (result, value)
+        };
+        let octilinear = supported(game.session(), EXTENSION_OCTILINEAR);
+        r.equal("extension 0 is supported", (SUCCESS, 1), octilinear);
+        let no_output = (api.is_extension_supported)(no_session, 1, null_mut());
+        r.equal("extension: NULL output", ERROR_INVALID_PARAMETER, no_output);
+        r.equal(
+            "extension: NULL session",
+            ERROR_INVALID_SESSION,
+            supported(no_session, 1).0,
+        );
+        r.equal(
+            "extension 1",
+            ERROR_INVALID_PARAMETER,
+            supported(game.session(), 1).0,
+        );
+        let enable = |session, extension| (api.enable_extension)(session, extension);
+        r.equal(
+            "enable extension 0",
+            SUCCESS,
+            enable(game.session(), EXTENSION_OCTILINEAR),
+        );
+        r.equal(
+            "enable extension: NULL session",
+            ERROR_INVALID_SESSION,
+            enable(no_session, 1),
+        );
+        r.equal(
+            "enable extension 1",
+            ERROR_INVALID_PARAMETER,
+            enable(game.session(), 1),
         );
     }
     Ok(())
@@ -665,7 +710,7 @@ fn status(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
 
 /// Sends at least 10 frames. True when the session then has the focus or lies under an overlay;
 /// both mean that the player sees the game.
-fn start_picture(game: &Game) -> Result<bool, String> {
+pub fn start_picture(game: &Game) -> Result<bool, String> {
     let eyes = Eyes::new(game)?;
     let begin = Instant::now();
     for sent in 1.. {
@@ -782,19 +827,10 @@ fn textures(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         (FORMAT_R16G16B16A16_FLOAT, "R16G16B16A16_FLOAT"),
     ];
     for (format, name) in formats {
-        match game.try_chain(&game.gpu, &plain(format, TEXTURE_BIND_RENDER_TARGET, SMALL)) {
-            Ok(chain) => r.equal(name, Ok(SUCCESS), show_chain(&game, &chain)),
-            Err(result) => {
-                let (_, text) = api.last_error();
-                let can_wait = format != FORMAT_R8G8B8A8_UNORM_SRGB;
-                if can_wait && result == ERROR_UNSUPPORTED && text.contains(name) {
-                    let note = "the runtime does not list this format; conversion comes in M2";
-                    r.needs_human(name, "0", note);
-                } else {
-                    r.check(name, false, "0", (result, text));
-                }
-            }
-        }
+        let shown = game
+            .chain(&plain(format, TEXTURE_BIND_RENDER_TARGET, SMALL))
+            .and_then(|chain| show_chain(&game, &chain));
+        r.equal(name, Ok(SUCCESS), shown);
     }
 
     let base = color(SMALL);
@@ -845,13 +881,8 @@ fn textures(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         Ok(()),
         depth_views(&game.gpu, &depth.texture(-1)?),
     );
-    let both = TEXTURE_BIND_RENDER_TARGET | TEXTURE_BIND_DEPTH_STENCIL;
-    let both = game.try_chain(&game.gpu, &plain(FORMAT_D32_FLOAT, both, SMALL));
-    r.equal(
-        "render target and depth together",
-        Some(ERROR_INVALID_PARAMETER),
-        both.err(),
-    );
+    refused_textures(&game, r);
+    static_image(&game, r)?;
 
     let ring = game.chain(&base)?;
     // A view with a NULL description must work on a texture that nothing has touched yet.
@@ -870,20 +901,137 @@ fn textures(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     r.check("4 commits without a frame", ok, "below 1 s", time);
     r.equal("frame after them", Ok(SUCCESS), show_chain(&game, &ring));
 
-    let mut luid = GraphicsLuid::default();
-    luid.bytes[..4].copy_from_slice(&game.gpu.luid.LowPart.to_ne_bytes());
-    luid.bytes[4..].copy_from_slice(&game.gpu.luid.HighPart.to_ne_bytes());
-    let second = Gpu::new(luid)?;
-    let refused = game.try_chain(&second, &base).err();
+    Ok(())
+}
+
+/// Descriptions that must fail, each with the code of the original.
+fn refused_textures(game: &Game, r: &mut Report) {
+    let base = color(SMALL);
+    let depth = plain(FORMAT_D32_FLOAT, TEXTURE_BIND_DEPTH_STENCIL, SMALL);
+    let both = TEXTURE_BIND_RENDER_TARGET | TEXTURE_BIND_DEPTH_STENCIL;
+    let width = |width| TextureSwapChainDesc { width, ..base };
+    let height = |height| TextureSwapChainDesc { height, ..base };
+    let samples = |samples| TextureSwapChainDesc { samples, ..base };
+    let mips = |mips| TextureSwapChainDesc { mips, ..base };
+    let array = |array_size| TextureSwapChainDesc { array_size, ..base };
+    let bind = |desc, bind_flags| TextureSwapChainDesc { bind_flags, ..desc };
+    let protected = TextureSwapChainDesc {
+        misc_flags: TEXTURE_MISC_PROTECTED_CONTENT,
+        ..base
+    };
+    // Sizes and counts with -3000 pass the library; CreateTexture2D refuses them.
+    for (name, expected, desc) in [
+        ("width 0", ERROR_INVALID_PARAMETER, width(0)),
+        ("height 0", ERROR_INVALID_PARAMETER, height(0)),
+        ("width -1", ERROR_INITIALIZE, width(-1)),
+        ("height -1", ERROR_INITIALIZE, height(-1)),
+        ("width 16385", ERROR_INITIALIZE, width(16385)),
+        ("0 samples", ERROR_INITIALIZE, samples(0)),
+        ("-1 samples", ERROR_INITIALIZE, samples(-1)),
+        ("9 samples", ERROR_INVALID_PARAMETER, samples(9)),
+        ("-1 mips", ERROR_INITIALIZE, mips(-1)),
+        ("10 mips of 256 x 256", ERROR_INITIALIZE, mips(10)),
+        ("array of 0", ERROR_INVALID_PARAMETER, array(0)),
+        ("array of -1", ERROR_INVALID_PARAMETER, array(-1)),
+        ("array of 2049", ERROR_INVALID_PARAMETER, array(2049)),
+        (
+            "protected content",
+            ERROR_CONTENT_PROTECTION_NOT_AVAILABLE,
+            protected,
+        ),
+        (
+            "colour format as render target and depth",
+            ERROR_INITIALIZE,
+            bind(base, both),
+        ),
+        (
+            "depth format as render target and depth",
+            ERROR_INVALID_PARAMETER,
+            bind(depth, both),
+        ),
+        (
+            "depth format without the depth flag",
+            ERROR_INITIALIZE,
+            bind(depth, 0),
+        ),
+    ] {
+        let refused = game.try_chain(&game.gpu, &desc).err();
+        r.equal(name, Some(expected), refused);
+    }
+}
+
+/// A static image has one texture, and no commit is possible after a frame has used it.
+fn static_image(game: &Game, r: &mut Report) -> Outcome {
+    let image = game.chain(&TextureSwapChainDesc {
+        static_image: 1,
+        ..color(SMALL)
+    })?;
+    image.paint(GREEN, None)?;
+    r.equal("static image: index", Ok(0), image.current_index());
     r.equal(
-        "texture on a second device",
-        Some(ERROR_UNSUPPORTED),
-        refused,
+        "static image: second commit before a frame",
+        SUCCESS,
+        image.commit(),
+    );
+    // The library drops frames until the runtime's session runs, and those do not use the image.
+    let begin = Instant::now();
+    let after = loop {
+        let result = game.frame(&[&image.layer()])?;
+        game.api.ok("ovr_EndFrame", result)?;
+        let result = image.commit();
+        if result != SUCCESS || begin.elapsed() > Duration::from_secs(10) {
+            break result;
+        }
+    };
+    r.equal(
+        "static image: commit after a frame",
+        ERROR_TEXTURE_SWAP_CHAIN_FULL,
+        after,
     );
     r.equal(
-        "first device still works",
+        "static image: a frame after the refused commit",
         Ok(SUCCESS),
-        show_chain(&game, &ring),
+        game.frame(&[&image.layer()]),
+    );
+    Ok(())
+}
+
+/// All textures live on one device. When none is left, the next one may bring another device.
+fn second_device(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
+    let mut game = Game::start(api, minor)?;
+    let mut other = game.gpu.second()?;
+    let desc = color(SMALL);
+
+    let chain = game.chain(&desc)?;
+    r.equal(
+        "refused while a texture lives",
+        Some(ERROR_INVALID_PARAMETER),
+        game.try_chain(&other, &desc).err(),
+    );
+    r.equal(
+        "the first device still works",
+        Ok(SUCCESS),
+        show_chain(&game, &chain),
+    );
+    drop(chain);
+    r.equal(
+        "wait and begin without a texture",
+        (ERROR_NOT_INITIALIZED, ERROR_NOT_INITIALIZED),
+        (game.wait(2), game.begin(2)),
+    );
+
+    std::mem::swap(&mut game.gpu, &mut other);
+    let chain = game.chain(&desc)?;
+    r.equal(
+        "a frame from the second device",
+        Ok(SUCCESS),
+        show_chain(&game, &chain),
+    );
+    r.equal("its picture starts", Ok(true), start_picture(&game));
+    r.equal(
+        "then the first device is refused",
+        Some(ERROR_INVALID_PARAMETER),
+        game.try_chain(&other, &desc).err(),
     );
     Ok(())
 }
@@ -1066,16 +1214,17 @@ fn layers(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let depth = game.chain(&plain(FORMAT_D32_FLOAT, TEXTURE_BIND_DEPTH_STENCIL, SMALL))?;
     api.ok("ovr_CommitTextureSwapChain", depth.commit())?;
 
-    // Ends one frame with the layer. After an error the same frame must still end normally.
-    let mut show = |name: &str, expected: OvrResult, layer: &Layer| -> Outcome {
+    // Ends one frame with the layers. After an error the same frame must still end normally.
+    let mut show_all = |name: &str, expected: OvrResult, layers: &[&Layer]| -> Outcome {
         let index = game.begin_next()?;
-        r.equal(name, expected, game.end(index, &[layer]));
+        r.equal(name, expected, game.end(index, layers));
         if expected < 0 {
             let name = format!("{name}, then the same frame ends");
             r.equal(&name, SUCCESS, game.end(index, &[&chain.layer()]));
         }
         Ok(())
     };
+    let mut show = |name: &str, expected, layer: &Layer| show_all(name, expected, &[layer]);
     let body = chain.body();
     let eye_fov = |body| Layer::new(minor, LAYER_EYE_FOV, body);
     let eye_fov_depth = |left| {
@@ -1116,11 +1265,23 @@ fn layers(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         &eye_fov_depth(null_mut()),
     )?;
     show("depth layer", SUCCESS, &eye_fov_depth(depth.handle()))?;
-    let whole = EyeFovBody {
+    let no_depth = game.chain(&plain(FORMAT_D32_FLOAT, TEXTURE_BIND_DEPTH_STENCIL, SMALL))?;
+    show(
+        "depth texture without a commit",
+        ERROR_TEXTURE_SWAP_CHAIN_INVALID,
+        &eye_fov_depth(no_depth.handle()),
+    )?;
+    // No viewport is an error; these two show nothing.
+    let nothing = EyeFovBody {
         viewport: Default::default(),
         ..body
     };
-    show("viewport 0 x 0", SUCCESS, &eye_fov(whole))?;
+    show("viewport 0 x 0", SUCCESS, &eye_fov(nothing))?;
+    let mut outside = body;
+    for viewport in &mut outside.viewport {
+        viewport.pos = Vector2i { x: 1000, y: -1000 };
+    }
+    show("viewport outside the texture", SUCCESS, &eye_fov(outside))?;
     let no_pose = EyeFovBody {
         render_pose: Default::default(),
         ..body
@@ -1129,8 +1290,84 @@ fn layers(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     show("the frame after it", SUCCESS, &chain.layer())?;
     let unknown = Layer::new(minor, 4, body);
     show("layer type 4", ERROR_INVALID_PARAMETER, &unknown)?;
-    let quad = Layer::new(minor, LAYER_QUAD, body);
-    show("layer type 3", ERROR_UNSUPPORTED, &quad)?;
+
+    let ahead = Posef {
+        position: Vector3f {
+            z: -1.0,
+            ..Default::default()
+        },
+        ..Posef::IDENTITY
+    };
+    let quad = QuadBody {
+        color: chain.handle(),
+        viewport: body.viewport[0],
+        pose: ahead,
+        size: Vector2f { x: 1.0, y: 1.0 },
+    };
+    show("quad", SUCCESS, &Layer::new(minor, LAYER_QUAD, quad))?;
+    let direct = DirectBody {
+        color: body.color,
+        viewport: body.viewport,
+    };
+    show(
+        "layer type 6",
+        SUCCESS,
+        &Layer::new(minor, LAYER_DIRECT, direct),
+    )?;
+
+    let cylinder = CylinderBody {
+        color: chain.handle(),
+        viewport: body.viewport[0],
+        pose: Posef::IDENTITY,
+        radius: 1.0,
+        angle: 1.0,
+        aspect: 1.0,
+    };
+    // The original does not know the short header with this type.
+    let expected = if minor < 25 {
+        ERROR_INVALID_PARAMETER
+    } else {
+        SUCCESS
+    };
+    let layer = |body| Layer::new(minor, LAYER_CYLINDER, body);
+    show("cylinder", expected, &layer(cylinder))?;
+    for bad in [0.0, -1.0, f32::NAN] {
+        let (radius, angle, aspect) = (bad, bad, bad);
+        for (name, body) in [
+            ("radius", CylinderBody { radius, ..cylinder }),
+            ("angle", CylinderBody { angle, ..cylinder }),
+            ("aspect", CylinderBody { aspect, ..cylinder }),
+        ] {
+            let name = format!("cylinder with {name} {bad}");
+            show(&name, ERROR_INVALID_PARAMETER, &layer(body))?;
+        }
+    }
+    let angle = std::f32::consts::TAU;
+    let full = layer(CylinderBody { angle, ..cylinder });
+    show("cylinder with angle 2 pi", ERROR_INVALID_PARAMETER, &full)?;
+
+    let faces = game.chain(&TextureSwapChainDesc {
+        texture_type: TEXTURE_CUBE,
+        array_size: 6,
+        ..color(SMALL)
+    })?;
+    api.ok("ovr_CommitTextureSwapChain", faces.commit())?;
+    let cube = CubeBody {
+        orientation: Quatf::IDENTITY,
+        color: faces.handle(),
+    };
+    let layer = || Layer::new(minor, LAYER_CUBE, cube);
+    show("cube", SUCCESS, &layer())?;
+    show(
+        "cube with the bottom-left flag",
+        ERROR_INVALID_PARAMETER,
+        &layer().with_flags(LAYER_FLAG_BOTTOM_LEFT),
+    )?;
+    show_all(
+        "a first layer without a commit wins over a bad second one",
+        ERROR_TEXTURE_SWAP_CHAIN_INVALID,
+        &[&empty.layer(), &unknown],
+    )?;
 
     r.equal("no layers", Ok(SUCCESS), game.frame(&[]));
     let null_list =
@@ -1150,7 +1387,7 @@ fn layers(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         result,
     );
 
-    drop((chain, empty, depth));
+    drop((chain, empty, depth, no_depth, faces));
     drop(game);
     let old = Game::start(api, 20)?;
     let chain = old.chain(&color(SMALL))?;

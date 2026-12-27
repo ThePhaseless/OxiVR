@@ -11,10 +11,16 @@ mod checks;
 mod d3d11;
 #[cfg(windows)]
 mod libovr;
+#[cfg(windows)]
+mod picture;
 #[cfg(any(windows, test))]
 mod report;
 #[cfg(windows)]
+mod room;
+#[cfg(windows)]
 mod scene;
+#[cfg(windows)]
+mod stencil;
 
 #[cfg(windows)]
 fn main() {
@@ -33,7 +39,7 @@ fn main() {
 #[cfg(not(windows))]
 fn main() {}
 
-/// Runs a suite or the scene. Exit code: 0 no failure, 1 failures, 2 could not start.
+/// Runs a suite, the scene or the room. Exit code: 0 no failure, 1 failures, 2 could not start.
 #[cfg(windows)]
 fn play(options: &options::Options, arguments: &[String]) -> i32 {
     let mut report = report::Report::new(arguments, options.minor);
@@ -41,6 +47,12 @@ fn play(options: &options::Options, arguments: &[String]) -> i32 {
         Some(library) => {
             match options.mode {
                 options::Mode::Suite(suite) => checks::run(suite, options, &library, &mut report),
+                options::Mode::Room => {
+                    // Beside the report, or in the current folder.
+                    let beside = options.report.as_deref().unwrap_or("".as_ref());
+                    let picture = beside.with_file_name("mirror.bmp");
+                    room::run(library.api, options.minor, &picture, &mut report);
+                }
                 _ => scene::run(library.api, options.minor, &mut report),
             }
             true
@@ -66,6 +78,8 @@ mod options {
     pub enum Suite {
         Load,
         Core,
+        Picture,
+        Room,
         StaleIndex,
         VisibleGated,
         AlwaysSending,
@@ -77,6 +91,7 @@ mod options {
     pub enum Mode {
         Suite(Suite),
         Scene,
+        Room,
         ProbeGpu,
     }
 
@@ -92,7 +107,7 @@ mod options {
     }
 
     pub fn parse(arguments: &[String]) -> Result<Options, String> {
-        let (mut auto, mut scene, mut probe_gpu) = (false, false, false);
+        let (mut auto, mut scene, mut room, mut probe_gpu) = (false, false, false, false);
         let mut suite = None;
         let mut options = Options {
             mode: Mode::Scene,
@@ -108,6 +123,7 @@ mod options {
             match name.as_str() {
                 "--auto" => auto = true,
                 "--scene" => scene = true,
+                "--room" => room = true,
                 "--probe-gpu" => probe_gpu = true,
                 "--check-signature" => options.check_signature = true,
                 "--suite" => suite = Some(parse_suite(value()?)?),
@@ -121,11 +137,12 @@ mod options {
                 _ => return Err(format!("unknown option {name}")),
             }
         }
-        options.mode = match (auto, scene, probe_gpu, suite) {
-            (true, false, false, Some(suite)) => Mode::Suite(suite),
-            (false, true, false, None) => Mode::Scene,
-            (false, false, true, None) => Mode::ProbeGpu,
-            _ => return Err("use --auto --suite <name>, --scene or --probe-gpu".into()),
+        options.mode = match (auto, scene, room, probe_gpu, suite) {
+            (true, false, false, false, Some(suite)) => Mode::Suite(suite),
+            (false, true, false, false, None) => Mode::Scene,
+            (false, false, true, false, None) => Mode::Room,
+            (false, false, false, true, None) => Mode::ProbeGpu,
+            _ => return Err("use --auto --suite <name>, --scene, --room or --probe-gpu".into()),
         };
         if options.mode == Mode::Suite(Suite::Follow) && options.report.is_none() {
             return Err("the suite follow needs --report".into());
@@ -137,6 +154,8 @@ mod options {
         Ok(match name {
             "load" => Suite::Load,
             "core" => Suite::Core,
+            "picture" => Suite::Picture,
+            "room" => Suite::Room,
             "stale-index" => Suite::StaleIndex,
             "visible-gated" => Suite::VisibleGated,
             "always-sending" => Suite::AlwaysSending,
@@ -192,6 +211,11 @@ mod options {
 
         #[test]
         fn other_modes() {
+            let picture = parse_line(&["--auto", "--suite", "picture"]).unwrap();
+            assert_eq!(picture.mode, Mode::Suite(Suite::Picture));
+            let room = parse_line(&["--auto", "--suite", "room"]).unwrap();
+            assert_eq!(room.mode, Mode::Suite(Suite::Room));
+            assert_eq!(parse_line(&["--room"]).unwrap().mode, Mode::Room);
             assert_eq!(parse_line(&["--scene"]).unwrap().mode, Mode::Scene);
             assert_eq!(parse_line(&["--probe-gpu"]).unwrap().mode, Mode::ProbeGpu);
         }
@@ -206,6 +230,8 @@ mod options {
                 &["--auto", "--suite", "core", "--echo"],
                 &["--auto", "--suite", "core", "--minor", "x"],
                 &["--auto", "--suite", "core", "--scene"],
+                &["--auto", "--suite", "room", "--room"],
+                &["--scene", "--room"],
                 &["--auto", "--suite", "follow"],
                 &["--scene", "--unknown"],
                 &["--scene", "word"],
@@ -219,7 +245,7 @@ mod options {
 /// The geometry a game needs: poses, the projection and places in the picture.
 #[cfg(any(windows, test))]
 mod math {
-    use oxivr_core::abi::{FovPort, Posef, Quatf, Sizei, Vector3f};
+    use oxivr_core::abi::{FovPort, Octilinear, Posef, Quatf, Recti, Sizei, Vector3f};
 
     /// By rows, for column vectors.
     pub type Matrix = [[f32; 4]; 4];
@@ -326,8 +352,131 @@ mod math {
         [x(right - 0.03), y(up + 0.03), x(right + 0.03), y(up - 0.03)]
     }
 
+    // The way of a point from a layer to a pixel of the mirror texture. The library follows rays
+    // the other way.
+
+    pub const fn at(x: f32, y: f32, z: f32) -> Posef {
+        Posef {
+            position: Vector3f { x, y, z },
+            ..Posef::IDENTITY
+        }
+    }
+
+    /// A turn to the left about the vertical axis.
+    pub fn yaw(degrees: f32) -> Posef {
+        let (y, w) = (degrees.to_radians() / 2.0).sin_cos();
+        let orientation = Quatf {
+            y,
+            w,
+            ..Default::default()
+        };
+        Posef {
+            orientation,
+            ..Posef::IDENTITY
+        }
+    }
+
+    /// A turn upwards about the axis to the right.
+    pub fn pitch(degrees: f32) -> Posef {
+        let (x, w) = (degrees.to_radians() / 2.0).sin_cos();
+        let orientation = Quatf {
+            x,
+            w,
+            ..Default::default()
+        };
+        Posef {
+            orientation,
+            ..Posef::IDENTITY
+        }
+    }
+
+    /// The tangents to the right of and above the view direction at which a view sees a point.
+    pub fn tangent(view: Posef, point: Vector3f) -> [f32; 2] {
+        let p = compose(invert(view), at(point.x, point.y, point.z)).position;
+        [p.x / -p.z, p.y / -p.z]
+    }
+
+    /// The tangents at a part of a view: 0, 0 is the upper left corner and 1, 1 the lower right.
+    pub fn tangent_at(fov: FovPort, [u, v]: [f32; 2]) -> [f32; 2] {
+        [
+            u * (fov.left + fov.right) - fov.left,
+            fov.up - v * (fov.up + fov.down),
+        ]
+    }
+
+    /// The pixel of a picture that shows a view in the rectangle `part`.
+    pub fn pixel(fov: FovPort, part: Recti, [right, up]: [f32; 2]) -> [i32; 2] {
+        let x = (fov.left + right) / (fov.left + fov.right) * part.size.w as f32;
+        let y = (fov.up - up) / (fov.up + fov.down) * part.size.h as f32;
+        [part.pos.x + x.floor() as i32, part.pos.y + y.floor() as i32]
+    }
+
+    /// The part of a view that fills a picture of another shape without bars.
+    pub fn crop(fov: FovPort, size: Sizei) -> FovPort {
+        let wanted = size.w as f32 / size.h as f32;
+        let own = (fov.left + fov.right) / (fov.up + fov.down);
+        let (across, along) = ((wanted / own).min(1.0), (own / wanted).min(1.0));
+        FovPort {
+            up: fov.up * along,
+            down: fov.down * along,
+            left: fov.left * across,
+            right: fov.right * across,
+        }
+    }
+
+    /// The point of a quad at a part of its picture.
+    pub fn quad_point(centre: Posef, [width, height]: [f32; 2], [u, v]: [f32; 2]) -> Vector3f {
+        compose(centre, at((u - 0.5) * width, (0.5 - v) * height, 0.0)).position
+    }
+
+    /// The point of a cylinder at a part of its picture.
+    pub fn cylinder_point(
+        centre: Posef,
+        radius: f32,
+        angle: f32,
+        aspect: f32,
+        [u, v]: [f32; 2],
+    ) -> Vector3f {
+        let (sin, cos) = ((u - 0.5) * angle).sin_cos();
+        let height = radius * angle / aspect;
+        let place = at(radius * sin, (0.5 - v) * height, -radius * cos);
+        compose(centre, place).position
+    }
+
+    /// The texel, counted from the corner of the viewport, that an octilinear layer shows at a
+    /// place in clip coordinates.
+    pub fn octilinear(layout: &Octilinear, [x, y]: [f32; 2]) -> [f32; 2] {
+        let (warp_x, size_x) = if x < 0.0 {
+            (layout.warp_left, layout.size_left)
+        } else {
+            (layout.warp_right, layout.size_right)
+        };
+        let (warp_y, size_y) = if y < 0.0 {
+            (layout.warp_down, layout.size_down)
+        } else {
+            (layout.warp_up, layout.size_up)
+        };
+        let w = 1.0 + x.abs() * warp_x + y.abs() * warp_y;
+        [
+            layout.size_left + x / w * (1.0 + warp_x) * size_x,
+            layout.size_up - y / w * (1.0 + warp_y) * size_y,
+        ]
+    }
+
+    /// Linear light 0..1 as a byte of an `_SRGB` format.
+    pub fn srgb(linear: f32) -> u8 {
+        let value = if linear <= 0.003_130_8 {
+            12.92 * linear
+        } else {
+            1.055 * linear.powf(1.0 / 2.4) - 0.055
+        };
+        (value * 255.0).round() as u8
+    }
+
     #[cfg(test)]
     mod tests {
+        use oxivr_core::abi::Vector2i;
+
         use super::*;
 
         const FOV: FovPort = FovPort {
@@ -396,6 +545,94 @@ mod math {
                 product(matrix(Posef::IDENTITY, vector(1.0, 1.0, 1.0)), p),
                 p
             );
+        }
+
+        #[test]
+        fn a_point_on_its_way_to_the_mirror() {
+            let close = |a: [f32; 2], b: [f32; 2]| {
+                assert!(
+                    (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01,
+                    "{a:?} is not {b:?}"
+                );
+            };
+            // Turned to the left, the view looks along -X, and -Z is on its right.
+            let view = left_turn(vector(1.0, 2.0, 3.0));
+            close(tangent(view, vector(-1.0, 3.0, 2.0)), [0.5, 0.5]);
+            assert!(near(
+                rotate(yaw(90.0).orientation, vector(0.0, 0.0, -1.0)),
+                vector(-1.0, 0.0, 0.0)
+            ));
+            assert!(near(
+                rotate(pitch(90.0).orientation, vector(0.0, 0.0, -1.0)),
+                vector(0.0, 1.0, 0.0)
+            ));
+            close(tangent_at(FOV, [0.0, 0.0]), [-1.2, 1.1]);
+            close(tangent_at(FOV, [1.0, 1.0]), [0.95, -1.15]);
+
+            let ahead = at(0.0, 0.0, -2.0);
+            assert!(near(
+                quad_point(ahead, [1.0, 0.5], [0.0, 0.0]),
+                vector(-0.5, 0.25, -2.0)
+            ));
+            let half = std::f32::consts::FRAC_PI_2;
+            // From the middle of the arc a quarter turn to the right, at the lower edge.
+            assert!(near(
+                cylinder_point(ahead, 2.0, 2.0 * half, half, [1.0, 1.0]),
+                vector(2.0, -2.0, -2.0)
+            ));
+        }
+
+        #[test]
+        fn pixels_of_a_cropped_view() {
+            let part = |w, h| Recti {
+                pos: Vector2i { x: 100, y: 0 },
+                size: Sizei { w, h },
+            };
+            assert_eq!(pixel(FOV, part(215, 225), [0.005, -0.005]), [220, 110]);
+            assert_eq!(pixel(FOV, part(215, 225), [-1.195, 1.095]), [100, 0]);
+
+            // 2.15 x 2.25 tangents in a picture that is twice as wide as high.
+            let wide = crop(FOV, Sizei { w: 200, h: 100 });
+            assert_eq!((wide.left, wide.right), (FOV.left, FOV.right));
+            assert!((wide.up + wide.down - 1.075).abs() < 1e-5);
+            assert!((wide.up / wide.down - FOV.up / FOV.down).abs() < 1e-5);
+            let tall = crop(FOV, Sizei { w: 100, h: 200 });
+            assert_eq!((tall.up, tall.down), (FOV.up, FOV.down));
+            assert!((tall.left + tall.right - 1.125).abs() < 1e-5);
+            assert!((tall.left / tall.right - FOV.left / FOV.right).abs() < 1e-5);
+        }
+
+        #[test]
+        fn octilinear_texels() {
+            let layout = Octilinear {
+                warp_left: 2.0,
+                warp_right: 1.5,
+                warp_up: 1.0,
+                warp_down: 3.0,
+                size_left: 200.0,
+                size_right: 240.0,
+                size_up: 220.0,
+                size_down: 180.0,
+            };
+            let close = |place, expected: [f32; 2]| {
+                let texel = octilinear(&layout, place);
+                assert!(
+                    (texel[0] - expected[0]).abs() < 0.01 && (texel[1] - expected[1]).abs() < 0.01,
+                    "{texel:?} is not {expected:?}"
+                );
+            };
+            close([0.0, 0.0], [200.0, 220.0]);
+            close([-1.0, 0.0], [0.0, 220.0]);
+            close([1.0, 0.0], [440.0, 220.0]);
+            close([0.0, 1.0], [200.0, 0.0]);
+            close([0.0, -1.0], [200.0, 400.0]);
+            // w = 1 + 0.3 * 1.5 + 0.3 * 1.0 = 1.75
+            close([0.3, 0.3], [302.857, 144.571]);
+        }
+
+        #[test]
+        fn srgb_bytes() {
+            assert_eq!([0.0, 0.002, 0.5, 1.0].map(srgb), [0, 7, 188, 255]);
         }
 
         #[test]

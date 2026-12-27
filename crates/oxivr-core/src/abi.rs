@@ -13,6 +13,8 @@ pub type OvrResult = i32;
 pub type Session = *mut c_void;
 /// `ovrTextureSwapChain`: a handle that is compared, never followed.
 pub type SwapChain = *mut c_void;
+/// `ovrMirrorTexture`: a handle that is compared, never followed.
+pub type Mirror = *mut c_void;
 /// `ovrLogCallback`: user data, log level, text.
 pub type LogCallback = unsafe extern "C" fn(usize, i32, *const c_char);
 
@@ -44,6 +46,7 @@ pub const ERROR_LIB_SYMBOLS: OvrResult = -3023;
 pub const ERROR_DISPLAY_LOST: OvrResult = -6000;
 pub const ERROR_TEXTURE_SWAP_CHAIN_FULL: OvrResult = -6001;
 pub const ERROR_TEXTURE_SWAP_CHAIN_INVALID: OvrResult = -6002;
+pub const ERROR_CONTENT_PROTECTION_NOT_AVAILABLE: OvrResult = -6005;
 pub const ERROR_RUNTIME_EXCEPTION: OvrResult = -7000;
 
 // `InitParams::flags`
@@ -100,6 +103,7 @@ pub const LAYER_EYE_FOV: i32 = 1;
 pub const LAYER_EYE_FOV_DEPTH: i32 = 2;
 pub const LAYER_QUAD: i32 = 3;
 pub const LAYER_EYE_MATRIX: i32 = 5;
+pub const LAYER_DIRECT: i32 = 6;
 pub const LAYER_EYE_FOV_MULTIRES: i32 = 7;
 pub const LAYER_CYLINDER: i32 = 8;
 pub const LAYER_CUBE: i32 = 10;
@@ -107,6 +111,11 @@ pub const LAYER_CUBE: i32 = 10;
 pub const LAYER_FLAG_HIGH_QUALITY: u32 = 1;
 pub const LAYER_FLAG_BOTTOM_LEFT: u32 = 2;
 pub const LAYER_FLAG_HEAD_LOCKED: u32 = 4;
+
+/// `MultiresBody::layout`
+pub const TEXTURE_LAYOUT_OCTILINEAR: i32 = 1;
+/// `ovrExtension_TextureLayout_Octilinear`
+pub const EXTENSION_OCTILINEAR: i32 = 0;
 
 // Textures
 
@@ -148,6 +157,23 @@ pub const FORMAT_BC7_UNORM: i32 = 23;
 pub const FORMAT_BC7_UNORM_SRGB: i32 = 24;
 pub const FORMAT_R11G11B10_FLOAT: i32 = 25;
 pub const FORMAT_B8G8R8_UNORM: i32 = 27;
+
+// `MirrorTextureDesc::options`
+
+pub const MIRROR_POST_DISTORTION: u32 = 0x01;
+pub const MIRROR_LEFT_EYE_ONLY: u32 = 0x02;
+pub const MIRROR_RIGHT_EYE_ONLY: u32 = 0x04;
+pub const MIRROR_FORCE_SYMMETRIC_FOV: u32 = 0x40;
+
+// FOV stencil
+
+pub const STENCIL_HIDDEN_AREA: i32 = 0;
+pub const STENCIL_VISIBLE_AREA: i32 = 1;
+pub const STENCIL_BORDER_LINE: i32 = 2;
+pub const STENCIL_VISIBLE_RECTANGLE: i32 = 3;
+
+/// `FovStencilDesc::flags`: the origin is at the bottom left.
+pub const STENCIL_FLAG_BOTTOM_LEFT: u32 = 1;
 
 // Basic structs
 
@@ -555,6 +581,136 @@ pub struct TimewarpProjectionDesc {
     pub projection32: f32,
 }
 
+/// `ovrLayerQuad` without its header
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct QuadBody {
+    pub color: SwapChain,
+    pub viewport: Recti,
+    /// `QuadPoseCenter`
+    pub pose: Posef,
+    /// Metres.
+    pub size: Vector2f,
+}
+
+/// `ovrLayerCylinder` without its header
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CylinderBody {
+    pub color: SwapChain,
+    pub viewport: Recti,
+    /// `CylinderPoseCenter`
+    pub pose: Posef,
+    /// Metres.
+    pub radius: f32,
+    /// Radians.
+    pub angle: f32,
+    /// Width / height.
+    pub aspect: f32,
+}
+
+/// `ovrLayerCube` without its header
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CubeBody {
+    pub orientation: Quatf,
+    pub color: SwapChain,
+}
+
+/// `ovrLayerEyeMatrix` without its header
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EyeMatrixBody {
+    pub color: [SwapChain; 2],
+    pub viewport: [Recti; 2],
+    pub render_pose: [Posef; 2],
+    pub matrix: [Matrix4f; 2],
+    /// `SensorSampleTime`
+    pub sample_time: f64,
+}
+
+/// `ovrTextureLayoutOctilinear`
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Octilinear {
+    pub warp_left: f32,
+    pub warp_right: f32,
+    pub warp_up: f32,
+    pub warp_down: f32,
+    /// Texels, like the other three sizes.
+    pub size_left: f32,
+    pub size_right: f32,
+    pub size_up: f32,
+    pub size_down: f32,
+}
+
+/// `ovrLayerEyeFovMultires` without its header
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MultiresBody {
+    pub eye_fov: EyeFovBody,
+    /// `TextureLayout`
+    pub layout: i32,
+    /// `TextureLayoutDesc`
+    pub octilinear: [Octilinear; 2],
+}
+
+/// `ovrLayerDirect` without its header
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DirectBody {
+    pub color: [SwapChain; 2],
+    pub viewport: [Recti; 2],
+}
+
+// Mirror and stencil structs
+
+/// `ovrMirrorTextureDesc`. Older SDK versions end before `options`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MirrorTextureDesc {
+    pub format: i32,
+    pub width: i32,
+    pub height: i32,
+    pub misc_flags: u32,
+    pub options: u32,
+}
+
+/// `ovrFovStencilDesc`
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FovStencilDesc {
+    pub stencil_type: i32,
+    pub flags: u32,
+    pub eye: i32,
+    pub fov: FovPort,
+    /// `HmdToEyeRotation`
+    pub rotation: Quatf,
+}
+
+/// The description of `ovr_GetViewportStencil`, the older name: [`FovStencilDesc`] without flags.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewportStencilDesc {
+    pub stencil_type: i32,
+    pub eye: i32,
+    pub fov: FovPort,
+    /// `HmdToEyeRotation`
+    pub rotation: Quatf,
+}
+
+/// `ovrFovStencilMeshBuffer`
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StencilMeshBuffer {
+    pub alloc_vertices: i32,
+    pub used_vertices: i32,
+    pub vertices: *mut Vector2f,
+    pub alloc_indices: i32,
+    pub used_indices: i32,
+    pub indices: *mut u16,
+}
+
 /// `ovrPerfStatsPerCompositorFrame`; times in seconds.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -722,7 +878,33 @@ pub type FnSetString =
 pub type FnGetTouchHapticsDesc =
     unsafe extern "C" fn(Session, controller_type: i32) -> TouchHapticsDesc;
 pub type FnGetHmdColorDesc = unsafe extern "C" fn(Session) -> HmdColorDesc;
-pub type FnDestroyMirrorTexture = unsafe extern "C" fn(Session, mirror: *mut c_void);
+pub type FnCreateMirrorTextureDX = unsafe extern "C" fn(
+    Session,
+    device: *mut c_void,
+    desc: *const MirrorTextureDesc,
+    mirror: *mut Mirror,
+) -> OvrResult;
+pub type FnCreateMirrorTextureWithOptionsDX = unsafe extern "C" fn(
+    Session,
+    device: *mut c_void,
+    desc: *const MirrorTextureDesc,
+    mirror: *mut Mirror,
+) -> OvrResult;
+pub type FnGetMirrorTextureBufferDX =
+    unsafe extern "C" fn(Session, Mirror, iid: Guid, buffer: *mut *mut c_void) -> OvrResult;
+pub type FnDestroyMirrorTexture = unsafe extern "C" fn(Session, Mirror);
+pub type FnGetFovStencil = unsafe extern "C" fn(
+    Session,
+    desc: *const FovStencilDesc,
+    mesh: *mut StencilMeshBuffer,
+) -> OvrResult;
+/// The older name of `ovr_GetFovStencil`.
+pub type FnGetViewportStencil = unsafe extern "C" fn(
+    Session,
+    desc: *const ViewportStencilDesc,
+    mesh: *mut StencilMeshBuffer,
+) -> OvrResult;
+pub type FnEnableExtension = unsafe extern "C" fn(Session, extension: i32) -> OvrResult;
 pub type FnIsExtensionSupported =
     unsafe extern "C" fn(Session, extension: i32, supported: *mut Bool) -> OvrResult;
 /// `ovrMatrix4f_Projection`
@@ -835,6 +1017,16 @@ mod tests {
             sample_time 136);
         layout!(EyeFovDepthBody, 176 / 8, eye_fov 0, depth 144, projection 160);
         layout!(TimewarpProjectionDesc, 12 / 4, projection22 0, projection23 4, projection32 8);
+        layout!(QuadBody, 64 / 8, color 0, viewport 8, pose 24, size 52);
+        layout!(CylinderBody, 64 / 8, color 0, viewport 8, pose 24, radius 52, angle 56,
+            aspect 60);
+        layout!(CubeBody, 24 / 8, orientation 0, color 16);
+        layout!(EyeMatrixBody, 240 / 8, color 0, viewport 16, render_pose 48, matrix 104,
+            sample_time 232);
+        layout!(Octilinear, 32 / 8, warp_left 0, warp_right 4, warp_up 8, warp_down 12,
+            size_left 16, size_right 20, size_up 24, size_down 28);
+        layout!(MultiresBody, 216 / 8, eye_fov 0, layout 144, octilinear 152);
+        layout!(DirectBody, 48 / 8, color 0, viewport 16);
         layout!(PerfFrame, 72 / 4, hmd_vsync 0, app_frame 4, app_dropped 8, motion_to_photon 12,
             queue_ahead 16, app_cpu 20, app_gpu 24, comp_frame 28, comp_dropped 32,
             comp_latency 36, comp_cpu 40, comp_gpu 44, comp_cpu_start_to_gpu_end 48,
@@ -853,6 +1045,16 @@ mod tests {
     }
 
     #[test]
+    fn mirror_and_stencil_layouts() {
+        layout!(MirrorTextureDesc, 20 / 4, format 0, width 4, height 8, misc_flags 12,
+            options 16);
+        layout!(FovStencilDesc, 48 / 8, stencil_type 0, flags 4, eye 8, fov 12, rotation 28);
+        layout!(ViewportStencilDesc, 40 / 8, stencil_type 0, eye 4, fov 8, rotation 24);
+        layout!(StencilMeshBuffer, 32 / 8, alloc_vertices 0, used_vertices 4, vertices 8,
+            alloc_indices 16, used_indices 20, indices 24);
+    }
+
+    #[test]
     fn every_function_type_names_an_export() {
         let exports: BTreeSet<String> = include_str!("../../../docs/eksporty-libovr.txt")
             .lines()
@@ -863,7 +1065,7 @@ mod tests {
             .filter_map(|line| line.strip_prefix("pub type Fn"))
             .filter_map(|rest| rest.split(' ').next())
             .collect();
-        assert_eq!(types.len(), 68);
+        assert_eq!(types.len(), 74);
         for name in types {
             assert!(
                 exports.contains(&format!("Fn{name}")),

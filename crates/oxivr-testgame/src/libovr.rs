@@ -98,6 +98,14 @@ api! {
     submit_frame2: FnSubmitFrame2 = "ovr_SubmitFrame2",
     get_predicted_display_time: FnGetPredictedDisplayTime = "ovr_GetPredictedDisplayTime",
     get_perf_stats: FnGetPerfStats = "ovr_GetPerfStats",
+    create_mirror_dx: FnCreateMirrorTextureDX = "ovr_CreateMirrorTextureDX",
+    create_mirror: FnCreateMirrorTextureWithOptionsDX = "ovr_CreateMirrorTextureWithOptionsDX",
+    get_mirror_buffer: FnGetMirrorTextureBufferDX = "ovr_GetMirrorTextureBufferDX",
+    destroy_mirror: FnDestroyMirrorTexture = "ovr_DestroyMirrorTexture",
+    get_fov_stencil: FnGetFovStencil = "ovr_GetFovStencil",
+    get_viewport_stencil: FnGetViewportStencil = "ovr_GetViewportStencil",
+    is_extension_supported: FnIsExtensionSupported = "ovr_IsExtensionSupported",
+    enable_extension: FnEnableExtension = "ovr_EnableExtension",
 }
 
 impl Api {
@@ -382,8 +390,19 @@ impl Game {
 
     pub fn end(&self, index: i64, layers: &[&Layer]) -> OvrResult {
         let list: Vec<_> = layers.iter().map(|layer| layer.header()).collect();
-        let count = list.len() as u32;
-        unsafe { (self.api.end_frame)(self.session(), index, null(), list.as_ptr(), count) }
+        self.end_with(index, &list, None)
+    }
+
+    /// The whole call: a NULL layer is an empty slot, and `None` a NULL view scale.
+    pub fn end_with(
+        &self,
+        index: i64,
+        layers: &[*const LayerHeader],
+        scale: Option<&ViewScaleDesc>,
+    ) -> OvrResult {
+        let scale = scale.map_or(null(), std::ptr::from_ref);
+        let count = layers.len() as u32;
+        unsafe { (self.api.end_frame)(self.session(), index, scale, layers.as_ptr(), count) }
     }
 
     pub fn submit2(&self, index: i64, layer: &Layer) -> OvrResult {
@@ -437,6 +456,20 @@ impl Game {
             let (_, text) = self.api.last_error();
             format!("ovr_CreateTextureSwapChainDX returned {result} for {desc:?}: {text}")
         })
+    }
+
+    /// A mirror texture from `create_mirror` or `create_mirror_dx` of [`Api`].
+    pub fn mirror(
+        &self,
+        create: FnCreateMirrorTextureWithOptionsDX,
+        desc: &MirrorTextureDesc,
+    ) -> Result<MirrorTexture<'_>, String> {
+        let mut handle = null_mut();
+        let device = self.gpu.device.as_raw();
+        self.api.ok("creating the mirror texture", unsafe {
+            create(self.session(), device, desc, &mut handle)
+        })?;
+        Ok(MirrorTexture { game: self, handle })
     }
 }
 
@@ -552,6 +585,38 @@ impl Drop for Chain<'_> {
     }
 }
 
+/// A mirror texture that is destroyed when it is dropped.
+pub struct MirrorTexture<'a> {
+    game: &'a Game,
+    handle: Mirror,
+}
+
+impl MirrorTexture<'_> {
+    pub fn handle(&self) -> Mirror {
+        self.handle
+    }
+
+    pub fn texture(&self) -> Result<ID3D11Texture2D, String> {
+        let api = self.game.api;
+        let mut buffer = null_mut();
+        api.ok("ovr_GetMirrorTextureBufferDX", unsafe {
+            let iid = guid(&ID3D11Texture2D::IID);
+            (api.get_mirror_buffer)(self.game.session(), self.handle, iid, &mut buffer)
+        })?;
+        if buffer.is_null() {
+            return Err("ovr_GetMirrorTextureBufferDX succeeded without a texture".into());
+        }
+        // The call gave us one reference.
+        Ok(unsafe { ID3D11Texture2D::from_raw(buffer) })
+    }
+}
+
+impl Drop for MirrorTexture<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.game.api.destroy_mirror)(self.game.session(), self.handle) };
+    }
+}
+
 /// One texture per eye and the picture that the drivers look for: the left eye is red, the right
 /// eye green, each with a white square 0.3 to the right and 0.2 above the view direction.
 pub struct Eyes<'a> {
@@ -596,21 +661,27 @@ impl<'a> Eyes<'a> {
 }
 
 /// A layer in memory as the SDK version of the game lays it out. The size is the largest one,
-/// `ovrLayerEyeFovDepth`.
-pub struct Layer(std::mem::MaybeUninit<[u64; 39]>);
+/// `ovrLayerEyeMatrix`.
+pub struct Layer(std::mem::MaybeUninit<[u64; 47]>);
 
 impl Layer {
     pub fn new<B: Copy>(minor: u32, layer_type: i32, body: B) -> Self {
         // SDKs before 1.25 have no reserved bytes in the header.
         let offset = if minor < 25 { 8 } else { 136 };
-        let mut memory = std::mem::MaybeUninit::<[u64; 39]>::zeroed();
-        const { assert!(136 + size_of::<B>() <= 312 && align_of::<B>() <= 8) };
+        let mut memory = std::mem::MaybeUninit::<[u64; 47]>::zeroed();
+        const { assert!(136 + size_of::<B>() <= 376 && align_of::<B>() <= 8) };
         let start = memory.as_mut_ptr().cast::<u8>();
         unsafe {
             start.cast::<i32>().write(layer_type);
             start.add(offset).cast::<B>().write(body);
         }
         Self(memory)
+    }
+
+    pub fn with_flags(mut self, flags: u32) -> Self {
+        // The flags follow the type in every SDK version.
+        unsafe { self.0.as_mut_ptr().cast::<u32>().add(1).write(flags) };
+        self
     }
 
     pub fn header(&self) -> *const LayerHeader {

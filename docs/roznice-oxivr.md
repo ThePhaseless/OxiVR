@@ -1,27 +1,26 @@
 # Różnice między OxiVR a oprogramowaniem Mety
 
-Stan: etap 1. Punktem odniesienia jest biblioteka Mety w wersji 210, opisana w [zachowanie-libovr.md](zachowanie-libovr.md). Etapy M1–M8 opisuje [plan-etap-1.md](plan-etap-1.md).
+Stan: etap 2. Punktem odniesienia jest biblioteka Mety w wersji 210, opisana w [zachowanie-libovr.md](zachowanie-libovr.md). Etapy M1–M8 opisuje [plan-etap-1.md](plan-etap-1.md), a etap 2 dokładniej [plan-etap-2.md](plan-etap-2.md).
 
 Kolumna „Do kiedy” mówi, co dalej z różnicą:
 
-- **M2–M5**: ten etap ją usuwa albo rozstrzyga.
+- **M3–M5**: ten etap ją usuwa albo rozstrzyga.
 - **etap nieustalony**: plan nie mówi, kiedy się nią zajmiemy.
 - **stała**: zostaje, bo tak wybraliśmy albo OpenXR nie daje innej możliwości.
 - **oryginał nieznany**: nie wiemy, co robi biblioteka Mety, więc przyjęliśmy bezpieczne zachowanie. Zmienimy je, gdy poznamy oryginał.
 
 ## Czego jeszcze nie ma
 
-61 funkcji zwraca -1009 z tekstem „is not supported yet” i zostawia wpis w dzienniku. Pierwsze cztery wiersze tabeli mówią, które to są.
+55 funkcji zwraca -1009 z tekstem „is not supported yet” i zostawia wpis w dzienniku. Pierwsze trzy wiersze tabeli mówią, które to są.
 
 | Różnica | Do kiedy |
 |---|---|
-| Podgląd na monitorze i siatka pola widzenia | M2 |
 | Przyciski (`ovr_GetInputState`), wibracje, dźwięk, granice pokoju, środek pokoju | M3 |
-| Tekstury OpenGL i Vulkan. Kolejka Direct3D 12 w `ovr_CreateTextureSwapChainDX` też daje -1009. | M4 |
-| Kamery zewnętrzne, aplikacje hybrydowe, dłonie, rozszerzenia i funkcje spoza publicznych nagłówków | etap nieustalony |
+| Tekstury i podgląd na monitorze w OpenGL i Vulkan. Kolejka Direct3D 12 w `ovr_CreateTextureSwapChainDX` i w funkcjach podglądu też daje -1009. | M4 |
+| Kamery zewnętrzne, aplikacje hybrydowe, dłonie, opis kolorów gry (`ovr_SetClientColorDesc`) i funkcje spoza publicznych nagłówków | etap nieustalony |
 | Funkcje pomocnicze, które gra zwykle ma wbudowane (macierze, pozycje oczu, `ovrPosef_FlipHandedness`), zwracają zera albo pozycję neutralną i ustawiają ostatni błąd -1009 | M3 |
 | Właściwości sesji (`ovr_GetInt`, `ovr_SetFloat` i podobne): odczyt zwraca wartość domyślną podaną przez grę, zapis zwraca fałsz | M3 |
-| `ovr_IsExtensionSupported` zawsze odpowiada „nie”, `ovr_GetHmdColorDesc` zwraca zera | etap nieustalony |
+| `ovr_GetHmdColorDesc` zwraca zera | etap nieustalony |
 
 ## Zestaw i start
 
@@ -49,7 +48,7 @@ Kolumna „Do kiedy” mówi, co dalej z różnicą:
 | `IsVisible` jest prawdą, dopóki sesja OpenXR potrzebuje klatek, żeby ruszyć, także po ponownym starcie. Bez tego gra czekająca na `IsVisible` zostałaby z czarnym obrazem. | stała |
 | `ovr_GetSessionStatus` sam kończy sesję OpenXR, którą zatrzymał system. Dzięki temu wraca też gra, która w tym czasie tylko pyta o stan. Funkcja nadal nie czeka na klatkę. | stała |
 | `ShouldRecenter` ma zawsze wartość 0 | M3 |
-| `DepthRequested` ma zawsze wartość 0 | M2 |
+| `DepthRequested` ma zawsze wartość 0 | oryginał nieznany |
 
 ## Klatki i statystyki
 
@@ -84,25 +83,33 @@ Kolumna „Do kiedy” mówi, co dalej z różnicą:
 
 | Różnica | Do kiedy |
 |---|---|
-| Format koloru, którego nie zna środowisko OpenXR, daje -1009 z nazwą formatu | M2 |
-| Formaty skompresowane, tekstury sześcienne i `ProtectedContent` dają -1009 | M2 |
-| `AutoGenerateMips` jest przyjmowane, ale widać tylko największy poziom tekstury | M2 |
-| Z tablicy tekstur oba oczy pokazują warstwę 0, a pozostałe nigdy nie są widoczne | M2, oryginał nieznany |
-| Drugie urządzenie Direct3D 11 w tej samej sesji daje -1009, także gdy gra usunęła już wszystkie tekstury pierwszego | M2, oryginał nieznany |
-| Liczba próbek mniejsza niż 1 i ujemna liczba poziomów dają -1005. W oryginale takiego sprawdzenia nie znaleźliśmy. | stała |
+| `ProtectedContent` zawsze daje -6005. Oryginał przyjmuje je, gdy monitor i karta obsługują HDCP. | stała |
 | Uchwyt usuniętej tekstury daje -1005, a `ovr_DestroyTextureSwapChain` go pomija. Oryginał korzysta z niego mimo to i może zamknąć grę. | stała |
-| `ovr_CommitTextureSwapChain` nigdy nie zwraca -6001, bo nasza kolejka się nie zapełnia. Dwa zatwierdzenia w jednej klatce pokazują drugie z nich. | stała |
+| `ovr_CommitTextureSwapChain` zwraca -6001 tylko dla tekstury statycznej, którą pokazała już jakaś klatka. Kolejka innych tekstur się nie zapełnia: dwa zatwierdzenia w jednej klatce pokazują drugie z nich. | stała |
 
-To nie jest różnica: tekstura głębi nie ma ustalonego formatu (jest „typeless”) i u nas, i u Mety. Gra musi podać format, gdy tworzy widok głębi. Pusty opis widoku nie działa w żadnej z bibliotek.
+To nie jest różnica: tekstura głębi z flagą `DepthStencil` nie ma ustalonego formatu (jest „typeless”) i u nas, i u Mety. Gra musi podać format, gdy tworzy widok głębi. Pusty opis widoku nie działa w żadnej z bibliotek.
 
 ## Warstwy
 
 | Różnica | Do kiedy |
 |---|---|
-| Panel, walec, sześcian, `EyeMatrix`, `EyeFovMultires` i początek obrazu w lewym dolnym rogu dają -1009 | M2 |
-| Tekstury głębi w `EyeFovDepth`: sprawdzamy tylko, czy lewa jest podana. Obraz powstaje bez głębi. | M2 |
-| Flaga `HighQuality` nic nie zmienia | etap nieustalony |
-| `ovrViewScaleDesc` jest przyjmowane, ale nieużywane, bo każda warstwa oczu ma własne pozycje | stała |
-| Pozycja oka z obrotem o złej długości jest poprawiana. Zerowy lub nieliczbowy obrót zmienia się w neutralny, a nieliczbowe położenie w zero. OpenXR odrzuciłby taką klatkę. | oryginał nieznany |
-| Obszar obrazu o zerowym rozmiarze oznacza całą teksturę. Obszar wystający poza nią jest przycinany, a leżący całkiem poza nią daje -1005. | oryginał nieznany |
+| Wszystkie warstwy łączymy w jeden obraz na oko. Gdy klatka się spóźni, panele w świecie poprawia tylko obrót. Oryginał poprawia też ich przesunięcie. | stała |
+| Warstwa przypięta do głowy obok innych warstw podąża za głową tylko w rytmie klatek gry, więc może drżeć, gdy klatki się spóźniają. Klatek, w których wszystkie warstwy są przypięte do głowy, to nie dotyczy. | stała |
+| Warstwa `Direct` jest pokazywana bez zniekształcenia, na całym polu widzenia oka. W oryginale gra podaje w niej obraz już zniekształcony pod soczewki. | stała |
+| Nieopisane typy warstw 9 i 12 dają -1005, a nieopisane flagi są pomijane. Oryginał te typy przyjmuje. | stała |
+| Tekstura złego rodzaju w warstwie, na przykład sześcienna w panelu, niczego nie pokazuje | oryginał nieznany |
+| Głębię odczytujemy z jednego punktu tekstury, bez wygładzania | stała |
+| Walec z początkiem obrazu w lewym dolnym rogu i z wycinkiem tekstury pokazuje cały wycinek, jak inne warstwy. Oryginał źle liczy przesunięcie i pokazuje tylko jego część. | stała |
+| Kilka warstw `EyeFovMultires` w jednej klatce działa jednocześnie | stała |
+| Pozycja warstwy lub oka z obrotem o złej długości jest poprawiana. Zerowy lub nieliczbowy obrót zmienia się w neutralny, a nieliczbowe położenie w zero. OpenXR odrzuciłby klatkę z taką pozycją oka. | oryginał nieznany |
 | Pusta lista warstw z liczbą większą od 0 daje -1005. Oryginał zamyka grę. | stała |
+
+## Podgląd na monitorze i siatka pola widzenia
+
+| Różnica | Do kiedy |
+|---|---|
+| `PostDistortion` i `ovr_CreateMirrorTextureDX` dają płaski obraz. Oryginał pokazuje w nich obraz zniekształcony pod soczewki. | stała |
+| Opcje podglądu, które dodają warstwy systemu (0x08, 0x10 i 0x20), niczego nie dodają | stała |
+| Nieudane utworzenie podglądu nie wiąże sesji z urządzeniem graficznym gry | stała |
+| Kształty siatki pochodzą z maski, którą podaje środowisko OpenXR, a `VisibleRectangle` liczymy sami. Bez maski widoczne jest całe pole. | stała |
+| Gdy gra podaje w `HmdToEyeRotation` inny obrót niż prawdziwy obrót oka, siatka jest do niego przeliczana | oryginał nieznany |

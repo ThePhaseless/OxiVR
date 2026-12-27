@@ -15,6 +15,8 @@ The first CI run with commit `53f994d` of the fork passed 12 of 14 `xr::` tests.
 | R5 | Each eye has its own FOV and its own turn about the vertical axis. `xrLocateViews` and `session.user.eyes` of `/v1/state` use them. Without these keys the right eye stays the mirror image of the left. | device file `right_fov_left`, `right_fov_right`, `right_fov_up`, `right_fov_down`, `left_eye_yaw`, `right_eye_yaw` (degrees, positive turns left) | `uneven_eyes` | **missing** |
 | R6 | `xrBeginSession` resets the frame order. A frame that was begun but not ended when the session stopped is forgotten, so the first `xrBeginFrame` after the restart returns `XR_SUCCESS`. | always | `visible_gated_interrupted`, `always_sending_interrupted` | works |
 
+Milestone 2 adds no requirement. R2 and R5 stay open from milestone 1.
+
 A missing requirement makes its test **fail**. No test is skipped, and no rule is relaxed, because of XRMimic.
 
 ## What must stay as it is
@@ -23,6 +25,7 @@ OxiVR also relies on these things, which exist at `53f994d`:
 
 - Environment variables, also in an elevated process: `XRMIMIC_WINDOW`, `XRMIMIC_CONTROL` (`127.0.0.1:0` picks a free port), `XRMIMIC_CONTROL_FILE`, `XRMIMIC_DEVICE_FILE`, `XRMIMIC_LOG`, `XRMIMIC_TRACE_FILE`.
 - Device file keys: `name`, `eye_width`, `eye_height`, `fov_left`, `fov_right`, `fov_up`, `fov_down`, `ipd_mm`, `eye_height_m`, `refresh_rates`, `default_refresh`, `extensions`. An empty `extensions=` switches off every optional extension.
+- `XR_KHR_visibility_mask` is an allowed name in `extensions=`. Its mask cuts the lower nasal corner of each eye. The tests `picture` and `picture_minor_24` use it.
 - Control API, with HTTP/1.0 requests: `GET /v1/state`, `POST /v1/script`, `POST /v1/session`, `POST /v1/close` and `GET /v1/capture/eyes?format=bmp`. From `/v1/state` we read `state`, `running`, `frames_shown`, `user.head` and `user.eyes` of `session`.
 - Script commands: `head`, `put`, `hands`, `presence`, `walk`, `turn` and `frames`. The frames are held while a script runs, and `frames(n)` returns after exactly n more frames.
 - The line format of `XRMIMIC_TRACE_FILE`, including the names of its own notes, which start with `XRMimic `.
@@ -39,7 +42,7 @@ These are not requirements. The right column says how OxiVR deals with each one.
 | `xrLocateSpace` ignores the requested time | Prediction itself is not tested. `clamp_time` has unit tests. |
 | `xrLocateSpace` still locates the hands when the session is not focused | The spec allows this, so it is **not** a requirement for XRMimic. The DLL has its own rule: it asks for focus and `isActive` first (`hand_active`). `poses_and_picture` tests that rule. |
 | `XrTime` is the performance counter in nanoseconds, so a forgotten conversion gives the right number | The trace check requires the conversion calls. All conversions are in two functions. The human run of suite `core` checks the clock on SteamVR. |
-| Swapchain images have the exact format; real runtimes give typeless ones | The copy and the MSAA resolve pass the view format, so both work by the D3D11 rules. Only the human run proves it. |
+| Swapchain images have the exact format; real runtimes give typeless ones | The render-target views of our output name the format, so they work with both kinds by the D3D11 rules. Only the human run proves it. |
 | A single controller cannot be switched off, only both (`hands(true)`) | "One hand off" is a unit test of `tracking.rs` |
 | It does not check that the game's device is on the named adapter | `core` compares the adapter LUID from `ovr_Create` with the one in the trace |
 | No `XR_FB_display_refresh_rate` | M1 does not use it. The refresh rate comes from the frame period. |

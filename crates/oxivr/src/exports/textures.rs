@@ -165,7 +165,7 @@ pub unsafe extern "C" fn ovr_CommitTextureSwapChain(
             chain.ring.commit().map_err(|code| {
                 OvrError::new(
                     code,
-                    "ovr_CommitTextureSwapChain: a static image was committed already",
+                    "ovr_CommitTextureSwapChain: a frame shows this static image already",
                 )
             })
         })?;
@@ -176,5 +176,8 @@ pub unsafe extern "C" fn ovr_CommitTextureSwapChain(
 const _: FnDestroyTextureSwapChain = ovr_DestroyTextureSwapChain;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ovr_DestroyTextureSwapChain(session: Session, chain: SwapChain) {
-    guard((), || d3d11::destroy_chain(&*find(session)?, chain))
+    guard((), || {
+        d3d11::destroy_chain(&*find(session)?, chain);
+        Ok(())
+    })
 }

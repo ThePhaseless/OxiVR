@@ -308,8 +308,8 @@ loose thread synchronisation, strongest first:
 | 37 | haptics sample rate on Quest (service side) |
 
 **Layers for minor < 25** [O] 18018af80: 8-byte header + body: EyeFov 0x90, EyeFovDepth 0xB0, Quad 0x40, EyeMatrix 0xF0,
-Direct 0x30, Multires 0xD8, Cube 0x18 bytes. Other types are logged here and then
-fail the layer check below.
+Direct 0x30, Multires 0xD8, Cube 0x18 bytes. Other types, the cylinder among
+them, are logged here and then fail the layer check with -1005 (section 10).
 
 **Errors** [O] 180053db0, 180053730, 1800587d0
 - Last error is **per thread** (keyed by thread id), stored whenever an error object is built. Success does not clear it.
@@ -347,16 +347,16 @@ fail the layer check below.
 - Left/only colour texture NULL -> **-1005**, whole frame rejected. Right-eye texture NULL -> the left one is used.
 - EyeFovDepth without depth texture -> -1005
 - swapchain never committed -> -6002 (TextureSwapChainInvalid)
-- NULL pointer in the layer list, or type outside 1..13 -> that slot is empty, no error; an unsupported type inside 1..13
-  (for example 4) -> -1005
+- NULL pointer in the layer list, or type outside 1..13 -> that slot is empty, no error; types 4, 11 and 13 -> -1005
 - a quad without any eye layer is accepted; no special case exists
 - ShowOnlyInLeftEye with ShowOnlyInRightEye -> -1005; negative colour scale -> -1005
-- Cylinder: aspect, radius > 0, angle in (0, 2 pi); Cube rejects origin-bottom-left
+- Cylinder: aspect, radius > 0, angle in (0, 2 pi), else -1005; Cube with origin-bottom-left -> -1005
 - Origin-bottom-left and head-locked flags are passed to the service per layer; world-locked poses are converted with the
   origin in force at submit time.
-- **Viewport of zero size:** passed through unchanged by the client, and no "zero means full texture" branch was found in the
-  client or in the compositor functions searched in OVRServer. What is drawn: [U].
+- **Viewport of zero size:** passed through unchanged by the client. The compositor draws nothing for that layer, and the call
+  succeeds. No rule makes zero mean the whole texture.
 - ovr_CommitTextureSwapChain with all images still in use -> -6001 (TextureSwapChainFull)
+- The order of the checks and what each layer shows: section 10.
 
 **Boundary** [O] 18005c610, 180161aa0, 18005b5b0, 180161b80
 - bad session -1002; bad type or both outputs NULL -> -1005; no boundary configured -> ovrSuccess_BoundaryInvalid (1001)
@@ -374,7 +374,8 @@ fail the layer check below.
 
 **FOV stencil** [O] 1801830a0
 - Two-step use: UsedVertexCount and UsedIndexCount are always filled; missing buffers or zero counts -> counts only, success.
-- Buffer too small, bad eye, bad type, no mesh for the headset -> -1005.
+- Buffer too small, bad eye, bad type -> -1005. A headset without a mask is a success with full-square shapes.
+- Details: section 10.
 
 ## 7. Exports
 
@@ -397,7 +398,7 @@ ovr_GenHapticsFromAudioData, ovr_ReleaseAudioChannelData, ovr_ReleaseHapticsClip
 ## 8. Only a real machine can answer
 - IsVisible sequence and delay around the first frame; delay of HasInputFocus and ShouldQuit
 - real numbers from frame pacing (start offset, jitter, behaviour when the app is not visible)
-- head pose on tracking loss; what a zero-size viewport shows; 2.5 s vibration limit
+- head pose on tracking loss; 2.5 s vibration limit
 - which candidate it was in Dance Central VR and AirMech (needs the games)
 
 ## 9. Textures, render description, device poses, trace messages
@@ -405,12 +406,21 @@ ovr_GenHapticsFromAudioData, ovr_ReleaseAudioChannelData, ovr_ReleaseHapticsClip
 Read in the code of IMPL, not measured on a running system.
 
 **Texture descriptions, D3D11** [O] 1801b2970, 1801ac910
-- Formats 1-3 (B5G6R5, B5G5R5A1, B4G4R4A4) -> -1005. More than 8 samples -> -1005. 2D array size outside 1..=2048 -> -1005.
-- Bind flags RenderTarget and DepthStencil together -> -1005. DepthStencil with a format that is not a depth format -> -3000.
-- AllowGenerateMips without RenderTarget -> -1005. AutoGenerateMips with DepthStencil -> -1005.
-- DX_Typeless with R11G11B10 -> -1005.
-- The mip count is passed to CreateTexture2D unchanged, so 0 means a full mip chain. No check for a sample count below 1 or
-  a negative mip count was found.
+- Checks, in order; each gives -1005 unless noted:
+  1. bad texture type
+  2. width or height equal to 0
+  3. AllowGenerateMips without RenderTarget
+  4. BC format with a bind flag; BC format with more than 1 sample
+  5. DX_Typeless with R11G11B10 or B8G8R8
+  6. 2D array size outside 1..=2048; for a cube, array size not a multiple of 6 in 6..=2048, or samples other than 1
+  7. more than 8 samples
+  8. formats 1-3 (B5G6R5, B5G5R5A1, B4G4R4A4)
+  9. DepthStencil with a format that is not a depth format -> **-3000**
+  10. DepthStencil together with RenderTarget
+  11. AutoGenerateMips with a BC format, then with DepthStencil
+- ProtectedContent without HDCP -> **-6005**.
+- The mip count is passed to CreateTexture2D unchanged, so 0 means a full mip chain. Negative sizes, a sample count below 1
+  and a negative mip count have no check of their own; they fail in CreateTexture2D.
 - A failed CreateTexture2D -> -3000.
 - Every texture can be bound as a shader resource. Render target, unordered access and depth-stencil are added only when
   asked for.
@@ -485,3 +495,140 @@ The chain handle is a pointer that the runtime follows. A handle that was alread
 
 **NULL layer list with a count above 0** [O] 180062b00, 180171f00
 - There is no check. The first entry is read through the NULL pointer, so the game crashes.
+
+## 10. The picture: layers, compositor, mirror, stencil
+
+Read in the code of IMPL and SRV and in the compositor's shader (file offset 0x66b890 in SRV), not measured on a running system.
+
+**Order of the layer checks** [O] 180172a40, 1801a13a0
+- Layers are checked in list order and the first error is returned. Within one layer: type, left or only colour texture NULL
+  (-1005), the type's own checks (-1005), then chains that were never committed (-6002) in the order colour left, colour right,
+  depth left, depth right.
+- Types 1, 2, 3, 5, 6 (Direct), 7, 8 and 10 are accepted. 4, 11 and 13 -> -1005. 9 and 12 are accepted but undocumented.
+  0, negative numbers and numbers above 13 are an empty slot.
+- Requested minor below 25: a cylinder -> -1005, because its short header form is unknown to the runtime. [O] 18018af80
+- Cylinder: aspect not > 0, radius not > 0, angle not inside (0, 2 pi) -> -1005, in that order. NaN fails.
+- More than 16 layers are cut without an error. A layer never survives from the frame before.
+
+**Viewports** [O] SRV 140307850, shader 0x66b890. No layer type checks the viewport.
+- Width or height zero or negative: the layer is not drawn, success. On one eye only: only that eye is empty.
+- Partly outside the texture: the inner part is drawn, the rest is transparent black, and the geometry still follows the full
+  rectangle. Wholly outside: nothing, success.
+- Quad size 0 or NaN: nothing. Negative quad size: mirrored on that axis.
+- A pixel is drawn only when `left < u < right` and `top < v < bottom`. All four comparisons are false for NaN, so a NaN
+  anywhere in the geometry draws nothing.
+- All flat layers fade over the outer 0.2 % of the viewport on each side: colour and alpha are multiplied by
+  `saturate(500 * relative distance to the edge)`.
+
+**Blending** [O] shader 0x66b890
+- `result = layer.rgb + below.rgb * (1 - layer.a)` for every type, eye layers and cube included. Colour is clamped to 0..1 first.
+- The background is black and the final alpha is not used. BGRX samples alpha 1.
+- Slot 0 is at the bottom. Empty slots are skipped.
+
+**Origin-bottom-left** [O] SRV 1402e7b20, 140304950
+- The viewport stays in picture coordinates (y from the top of the picture) and the sample row is mirrored over the whole
+  texture: `v_texture = 1 - v_picture`. A viewport `y, h` therefore reads the memory rows `H-y-h .. H-y`, bottom row first.
+- EyeMatrix: only the viewport is mirrored. The matrix gives texture coordinates as they are.
+- Cylinder with a partial viewport uses an offset that does not match its limits, so only the overlap shows. [O] SRV 140308160
+
+**Head-locked layers and eye offsets**
+- A head-locked pose is relative to the point between the eyes, without reprojection. Each eye still uses its own eye offset.
+  Eye layers use only the orientation of the render pose.
+- Quad, cylinder and EyeMatrix use `ovrViewScaleDesc.HmdToEyePose` of the frame, so two equal poses give a mono panel. NULL
+  means the runtime's own eye poses. `HmdSpaceToWorldScaleInMeters` is used only in the depth conversion.
+
+**Geometry**
+- EyeFov, EyeFovDepth, Multires: only rotation is reprojected. The position of the render pose does not move the picture.
+- EyeMatrix: `P = M * (tan right, tan down, 1, 1)` after the rotation, first three rows, by rows. `u = P.x/P.z` and
+  `v = P.y/P.z` are fractions of the whole texture. The viewport only cuts.
+- Quad: centre at the pose, width along +X, height along +Y, upright from +Z, visible and mirrored from behind.
+- Cylinder: axis +Y through the pose, picture centre at -Z, u grows towards +X, height = radius * angle / aspect. The far
+  crossing of the ray is used, so only the inside is visible.
+- Cube: the direction in the cube's axes (x right, y up, z back) goes unchanged into the D3D cube sampler, so straight ahead
+  is face 5. The remark in the public header ("+X face is left") does not match the code. Not yet confirmed by eye.
+- Direct: the viewport is copied to that eye's half of the already distorted picture.
+
+**Depth** [O] SRV 140305e30, 140308530
+- `z = P23 / (P32 * d - P22)`, distance = -z in metres, multiplied by the world scale [I]. Distances are cut at 100 m with
+  `min(distance / 100, 1)`.
+- **A ProjectionDesc of zeros counts as 100 m away.** The division is 0/0 = NaN, and D3D's `min(NaN, 1)` is 1 (shader
+  0x66b890, `min r0.x, r4.y, l(1)`). The scene then hides no panel. When only P23 is 0, the distance is a real 0 and the scene
+  hides every panel.
+- The depth texture uses the colour viewport divided by its own size. Right depth texture NULL: the left one is used. A colour
+  chain as depth: its red channel.
+
+| Layers in the frame | Rule |
+|---|---|
+| at least one EyeFovDepth | A layer pixel shows only when it is not farther than the nearest depth so far. Only pixels with alpha above 0.5 write depth. EyeFov, EyeMatrix and cube are never hidden and write nothing. Head-locked quads and cylinders are always in front and write depth 0. |
+| EyeFov, but no EyeFovDepth | plain painter's order |
+| neither type 1 nor type 2 | quads and cylinders are depth-tested among themselves |
+
+**Multires** [O] SRV 14030b650
+- Any layout except 1 is an EyeFov layer. Nobody checks that the extension was enabled.
+- Layout 1, with clip coordinates x, y in -1..1 (y up):
+
+```
+w  = 1 + |x| * (x<0 ? WarpLeft : WarpRight) + |y| * (y<0 ? WarpDown : WarpUp)
+x' = x / w
+y' = y / w
+texel x = Viewport.x + SizeLeft + x' * (x<0 ? (1+WarpLeft)*SizeLeft : (1+WarpRight)*SizeRight)
+texel y = Viewport.y + SizeUp   - y' * (y<0 ? (1+WarpDown)*SizeDown : (1+WarpUp)*SizeUp)
+```
+
+**Extension calls** [O] 18017a060, 18017a140
+- ovr_IsExtensionSupported: NULL output -> -1005; bad session -> -1002; extension other than 0 -> -1005.
+- ovr_EnableExtension: bad session -> -1002; extension other than 0 -> -1005.
+
+**Sampling**
+- HighQuality: 4x anisotropic, else trilinear. Mip bias -0.25. Border colour (0, 0, 0, 0).
+- `_SRGB` formats are decoded. UNORM values are taken as linear light, so gamma content in a UNORM chain looks too bright.
+
+**What a layer shows of a chain** [O] 1801ac910, 1801b2970
+- Every layer shows slice 0 of an array for both eyes, and cube 0 of a cube array.
+- AutoGenerateMips and MSAA colour: the compositor reads a private copy. It is made at EndFrame, not at commit, and only when
+  the chain was committed since the last time.
+- A layer shows the newest image that is committed at EndFrame. A static image keeps index 0. A second commit after a frame used
+  it -> -6001. [I]
+
+**Second graphics device** [O] 1801a9720, 1801aa430
+- One use count covers all chains and the mirror. Another device or API while the count is above 0 -> -1005.
+- At 0 the next creation may use any device. Until then calls that need the compositor give -1004.
+
+**Mirror texture** [O] 18019a890, 1801ae9d0, SRV 140311430, 1402fb640
+- Create: output, device or description NULL -> -1005; bad session -> -1002; device rule -> -1005; a mirror exists -> -3008;
+  typeless with an impossible format -> -1005; any misc flag except DX_Typeless -> -1005; texture failure (size 0, BC, depth)
+  -> -3000.
+- `ovr_CreateMirrorTextureDX` ignores the options field and uses 0x01.
+
+| Option | Picture |
+|---|---|
+| 0 | both eyes flat, left half and right half |
+| 0x01 | the lens-distorted picture. Together with 0x40 it succeeds, although the header says -1005. |
+| 0x02, 0x04 | the left or the right eye over the whole texture; both flags: black |
+| 0x08, 0x10, 0x20 | adds system layers |
+| 0x40 | the smaller of up/down and of left/right for both sides |
+| other bits | ignored |
+
+- Crop: always fill, never bars, never stretch. One axis of the FOV is cut and keeps its ratio of up:down or left:right.
+- Flat mirrors are composed a second time with the current head pose and hold all app layers. When the app is not visible, the
+  last picture stays.
+- GetBuffer: NULL output -> -1005; NULL mirror -> -1005; bad session -> -1002; no compositor -> -1004; another handle -> -1005;
+  QueryInterface failure -> **-3000**.
+- Destroy ignores NULL, a bad session and a wrong handle.
+
+**FOV stencil** [O] 1801830a0
+- Bad session -> -1002; eye not 0 or 1 -> -1005; type above 3 -> -1005.
+- Both Used counts are always written. An Alloc count of 0 or a NULL buffer: counts only, success.
+- Vertex buffer too small -> -1005, nothing written. Index buffer too small -> -1005, vertices already written.
+- Coordinates are 0..1 over the given FovPort, y down. Flag 1: y up.
+- For another FovPort the mesh is rescaled by tangents. HiddenArea: points on the outer edge stay on the edge, and values are
+  clamped to 0..1.
+
+| Type | Shape | Without a mask (success) |
+|---|---|---|
+| 0 HiddenArea | triangle list without shared vertices, clockwise on screen | 3 equal vertices at (0, 0) |
+| 1 VisibleArea | the same | two triangles over the square |
+| 2 BorderLine | N points, 2N indices, closed | 5 points around the square |
+| 3 VisibleRectangle | top-left, top-right, bottom-right, bottom-left; indices 0,1,2,0,2,3 | the full square |
+
+- `ovr_GetViewportStencil` is the older name, with a description without the flags field. [O] 180074c20

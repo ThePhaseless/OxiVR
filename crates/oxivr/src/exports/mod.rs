@@ -11,6 +11,8 @@
 //! - No panic leaves the function.
 
 pub mod frame;
+pub mod mirror;
+pub mod stencil;
 pub mod stubs;
 pub mod system;
 pub mod textures;

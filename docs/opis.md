@@ -81,7 +81,7 @@ Przykłady rozwiązań dla wszystkich gier zamiast dawnych wyjątków:
 | Ultrawings szuka słowa „Oculus” w nazwie gogli | Stała nazwa Rifta | znana |
 | Stormland źle liczy głębię przy różnych polach widzenia oczu | Zawsze pola lustrzane | znana |
 | Echo VR i Lone Echo pytają o obraz zbyt wcześnie | Pełne dane są gotowe, zanim gra dostanie sesję | znana |
-| Defense Grid 2 nie podaje rozmiaru obrazu | Brak rozmiaru oznacza całą teksturę | objaw znany, zachowanie oryginału do potwierdzenia |
+| Defense Grid 2 nie podaje rozmiaru obrazu | Tak jak oryginał: pusty rozmiar niczego nie pokazuje, a dziennik to zapisuje | nieustalona |
 | Dance Central VR wyłącza się przy pytaniu o statystyki | Liczba statystyk pochodzi z naszej kolejki (0–5), nigdy z numeru klatki podanego przez grę | prawdopodobna: numer klatki cofa się po ekranie ładowania, a Revive liczy z niego ogromną liczbę i nadpisuje pamięć |
 | AirMech: Command gubi synchronizację wątków | Rytm klatek i dokładność zegara zgodne z oryginałem | nieustalona, bo nie mamy tej gry; możliwy inny rytm klatek albo zegar Windows bez dokładności 1 ms |
 
@@ -146,7 +146,7 @@ Użytkownik wybrał pisanie od zera, brak wsparcia starego sprzętu i ustawień,
 
 ## Ryzyka
 
-- Analiza biblioteki Mety dała reguły, ale nie wszystkie czasy. Tylko na prawdziwym sprzęcie da się sprawdzić chwilę zmiany widoczności gry, położenie głowy po utracie śledzenia, obraz o zerowym rozmiarze i limit wibracji 2,5 s. Przyczyna w Dance Central VR jest prawdopodobna, ale potwierdzi ją dopiero uruchomienie gry. Przyczyna w AirMech jest nieznana.
+- Analiza biblioteki Mety dała reguły, ale nie wszystkie czasy. Tylko na prawdziwym sprzęcie da się sprawdzić chwilę zmiany widoczności gry, położenie głowy po utracie śledzenia i limit wibracji 2,5 s. Przyczyna w Dance Central VR jest prawdopodobna, ale potwierdzi ją dopiero uruchomienie gry. Przyczyna w AirMech jest nieznana.
 - Obraz, wibracje i prawdziwe gry musi sprawdzić człowiek z Windows i goglami.
 - Nie wiadomo jeszcze, czy testy automatyczne dadzą się uruchamiać na GitHubie z udawanymi goglami.
 - Program antywirusowy może blokować podmianę biblioteki przy starcie gry.

@@ -1,49 +1,92 @@
 //! Reading a game's layer list, and cleaning the poses in it for OpenXR.
 
 use crate::abi::*;
+use std::f32::consts::TAU;
 
 /// `ovrMaxLayerCount`
 const MAX_LAYERS: usize = 16;
 
-/// An EyeFov or EyeFovDepth layer. The numbers are the game's own and still unchecked: the
-/// viewport goes through [`crate::textures::clip_viewport`], the poses through [`clean_pose`].
+/// One layer of a frame. Its numbers are the game's own, except for the poses, which went through
+/// [`clean_pose`].
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EyeLayer {
-    /// Never NULL, but not known to be living chains.
-    pub textures: [SwapChain; 2],
-    pub viewport: [Recti; 2],
-    pub fov: [FovPort; 2],
-    pub render_pose: [Posef; 2],
+pub struct Layer {
+    pub layer_type: i32,
+    pub high_quality: bool,
+    pub bottom_left: bool,
     pub head_locked: bool,
+    /// Never NULL, but not known to be living chains. The right one is the left one when the game
+    /// gave none or the type has only one.
+    pub color: [SwapChain; 2],
+    /// Only EyeFovDepth has it; same rule as `color`.
+    pub depth: Option<[SwapChain; 2]>,
+    pub shape: Shape,
+    /// A pose was unusable and had to be replaced.
+    pub pose_replaced: bool,
 }
 
-/// Reads the layers of one frame; `None` is an entry that shows nothing.
+/// Where a layer is and which part of its texture it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    /// EyeFov, EyeFovDepth and EyeFovMultires
+    Eye {
+        viewport: [Recti; 2],
+        fov: [FovPort; 2],
+        pose: [Posef; 2],
+        /// All zero without a depth texture.
+        projection: TimewarpProjectionDesc,
+        /// Only for a multires layer with the octilinear layout.
+        octilinear: Option<[Octilinear; 2]>,
+    },
+    Matrix {
+        viewport: [Recti; 2],
+        pose: [Posef; 2],
+        matrix: [Matrix4f; 2],
+    },
+    Direct {
+        viewport: [Recti; 2],
+    },
+    Quad {
+        viewport: Recti,
+        pose: Posef,
+        size: Vector2f,
+    },
+    Cylinder {
+        viewport: Recti,
+        pose: Posef,
+        radius: f32,
+        angle: f32,
+        aspect: f32,
+    },
+    Cube {
+        orientation: Quatf,
+    },
+}
+
+/// The layers of one frame; `None` is an entry that shows nothing. They come one at a time, so
+/// the caller can check the chains of a layer before the next one is read: the first error wins.
 ///
 /// # Safety
 ///
 /// `ptrs` is NULL or points to `count` pointers. Each of the first 16 is NULL or points to a
-/// layer of the size that LibOVR defines for its type and for SDK version `minor`.
-pub unsafe fn read(
+/// layer of the size that LibOVR defines for its type and for SDK version `minor`. All of them
+/// stay valid while the iterator is in use.
+pub unsafe fn read_list(
     ptrs: *const *const LayerHeader,
     count: u32,
     minor: u32,
-) -> Result<Vec<Option<EyeLayer>>, OvrResult> {
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-    if ptrs.is_null() {
+) -> Result<impl Iterator<Item = Result<Option<Layer>, OvrResult>>, OvrResult> {
+    if count != 0 && ptrs.is_null() {
         return Err(ERROR_INVALID_PARAMETER);
     }
-    (0..MAX_LAYERS.min(count as usize))
+    Ok((0..MAX_LAYERS.min(count as usize))
         // SAFETY: the index is below `count`; the caller vouches for the list and its layers.
-        .map(|i| unsafe { read_layer(ptrs.add(i).read_unaligned().cast(), minor) })
-        .collect()
+        .map(move |i| unsafe { read_entry(ptrs.add(i).read_unaligned().cast(), minor) }))
 }
 
 /// # Safety
 ///
-/// `layer` is NULL or points to a layer as described at [`read`].
-unsafe fn read_layer(layer: *const u8, minor: u32) -> Result<Option<EyeLayer>, OvrResult> {
+/// `layer` is NULL or points to a layer as described at [`read_list`].
+unsafe fn read_entry(layer: *const u8, minor: u32) -> Result<Option<Layer>, OvrResult> {
     if layer.is_null() {
         return Ok(None);
     }
@@ -54,50 +97,137 @@ unsafe fn read_layer(layer: *const u8, minor: u32) -> Result<Option<EyeLayer>, O
             layer.add(4).cast::<u32>().read_unaligned(),
         )
     };
-    let body_offset = if minor < 25 {
+    let bottom_left = flags & LAYER_FLAG_BOTTOM_LEFT != 0;
+    let mut pose_replaced = false;
+    let mut clean = |pose| {
+        let (pose, replaced) = clean_pose(pose);
+        pose_replaced |= replaced;
+        pose
+    };
+    let mut depth = None;
+    let mut eye = |body: EyeFovBody, projection, octilinear| {
+        let shape = Shape::Eye {
+            viewport: body.viewport,
+            fov: body.fov,
+            pose: body.render_pose.map(&mut clean),
+            projection,
+            octilinear,
+        };
+        (body.color, shape)
+    };
+
+    let (color, shape) = match layer_type {
+        LAYER_EYE_FOV => {
+            // SAFETY: the body belongs to the type.
+            let body = unsafe { read_body::<EyeFovBody>(layer, minor) };
+            eye(body, Default::default(), None)
+        }
+        LAYER_EYE_FOV_DEPTH => {
+            // SAFETY: the body belongs to the type.
+            let body = unsafe { read_body::<EyeFovDepthBody>(layer, minor) };
+            depth = Some(both_eyes(body.depth)?);
+            eye(body.eye_fov, body.projection, None)
+        }
+        LAYER_EYE_FOV_MULTIRES => {
+            // SAFETY: the body belongs to the type.
+            let body = unsafe { read_body::<MultiresBody>(layer, minor) };
+            let octilinear = body.layout == TEXTURE_LAYOUT_OCTILINEAR;
+            eye(
+                body.eye_fov,
+                Default::default(),
+                octilinear.then_some(body.octilinear),
+            )
+        }
+        LAYER_EYE_MATRIX => {
+            // SAFETY: the body belongs to the type.
+            let body = unsafe { read_body::<EyeMatrixBody>(layer, minor) };
+            let shape = Shape::Matrix {
+                viewport: body.viewport,
+                pose: body.render_pose.map(clean),
+                matrix: body.matrix,
+            };
+            (body.color, shape)
+        }
+        LAYER_DIRECT => {
+            // SAFETY: the body belongs to the type.
+            let body = unsafe { read_body::<DirectBody>(layer, minor) };
+            let viewport = body.viewport;
+            (body.color, Shape::Direct { viewport })
+        }
+        LAYER_QUAD => {
+            // SAFETY: the body belongs to the type.
+            let body = unsafe { read_body::<QuadBody>(layer, minor) };
+            let shape = Shape::Quad {
+                viewport: body.viewport,
+                pose: clean(body.pose),
+                size: body.size,
+            };
+            ([body.color; 2], shape)
+        }
+        // The original runtime does not know this layer with the short header.
+        LAYER_CYLINDER if minor >= 25 => {
+            // SAFETY: the body belongs to the type.
+            let body = unsafe { read_body::<CylinderBody>(layer, minor) };
+            // Written so that NaN is refused too.
+            let usable =
+                body.aspect > 0.0 && body.radius > 0.0 && body.angle > 0.0 && body.angle < TAU;
+            if !usable {
+                return Err(ERROR_INVALID_PARAMETER);
+            }
+            let shape = Shape::Cylinder {
+                viewport: body.viewport,
+                pose: clean(body.pose),
+                radius: body.radius,
+                angle: body.angle,
+                aspect: body.aspect,
+            };
+            ([body.color; 2], shape)
+        }
+        LAYER_CUBE if !bottom_left => {
+            // SAFETY: the body belongs to the type.
+            let body = unsafe { read_body::<CubeBody>(layer, minor) };
+            let Posef { orientation, .. } = clean(Posef {
+                orientation: body.orientation,
+                ..Posef::IDENTITY
+            });
+            ([body.color; 2], Shape::Cube { orientation })
+        }
+        // The original runtime takes 9 and 12 too, but nobody knows what is in them.
+        4 | 9 | 11..=13 | LAYER_CYLINDER | LAYER_CUBE => return Err(ERROR_INVALID_PARAMETER),
+        _ => return Ok(None),
+    };
+
+    Ok(Some(Layer {
+        layer_type,
+        high_quality: flags & LAYER_FLAG_HIGH_QUALITY != 0,
+        bottom_left,
+        head_locked: flags & LAYER_FLAG_HEAD_LOCKED != 0 || layer_type == LAYER_DIRECT,
+        color: both_eyes(color)?,
+        depth,
+        shape,
+        pose_replaced,
+    }))
+}
+
+/// # Safety
+///
+/// `layer` points to a layer for SDK version `minor` whose type has the body `B`.
+unsafe fn read_body<B>(layer: *const u8, minor: u32) -> B {
+    let offset = if minor < 25 {
         8
     } else {
         size_of::<LayerHeader>()
     };
-    let body = match layer_type {
-        LAYER_EYE_FOV => {
-            // SAFETY: an EyeFov layer has this body behind its header.
-            unsafe { layer.add(body_offset).cast::<EyeFovBody>().read_unaligned() }
-        }
-        LAYER_EYE_FOV_DEPTH => {
-            // SAFETY: an EyeFovDepth layer has this body behind its header.
-            let body = unsafe {
-                layer
-                    .add(body_offset)
-                    .cast::<EyeFovDepthBody>()
-                    .read_unaligned()
-            };
-            if body.depth[0].is_null() {
-                return Err(ERROR_INVALID_PARAMETER);
-            }
-            body.eye_fov
-        }
-        LAYER_QUAD | LAYER_EYE_MATRIX | LAYER_EYE_FOV_MULTIRES | LAYER_CYLINDER | LAYER_CUBE => {
-            return Err(ERROR_UNSUPPORTED);
-        }
-        4 | 6 | 9 | 11..=13 => return Err(ERROR_INVALID_PARAMETER),
-        _ => return Ok(None),
-    };
+    // SAFETY: the body lies behind the header.
+    unsafe { layer.add(offset).cast::<B>().read_unaligned() }
+}
 
-    let [left, right] = body.color;
+/// The left texture is required; without a right one both eyes use it.
+fn both_eyes([left, right]: [SwapChain; 2]) -> Result<[SwapChain; 2], OvrResult> {
     if left.is_null() {
         return Err(ERROR_INVALID_PARAMETER);
     }
-    if flags & LAYER_FLAG_BOTTOM_LEFT != 0 {
-        return Err(ERROR_UNSUPPORTED);
-    }
-    Ok(Some(EyeLayer {
-        textures: [left, if right.is_null() { left } else { right }],
-        viewport: body.viewport,
-        fov: body.fov,
-        render_pose: body.render_pose,
-        head_locked: flags & LAYER_FLAG_HEAD_LOCKED != 0,
-    }))
+    Ok([left, if right.is_null() { left } else { right }])
 }
 
 /// Makes a game's pose valid for OpenXR, which may refuse a rotation whose length is not 1. The
@@ -193,108 +323,389 @@ mod tests {
         bytes
     }
 
-    fn read_all(layers: &[Vec<u8>], minor: u32) -> Result<Vec<Option<EyeLayer>>, i32> {
-        let ptrs: Vec<*const LayerHeader> = layers
-            .iter()
-            .map(|bytes| match bytes.len() {
-                0 => null(),
-                _ => bytes.as_ptr().cast(),
-            })
-            .collect();
-        // SAFETY: the list and its layers live until the end of this function.
-        unsafe { read(ptrs.as_ptr(), ptrs.len() as u32, minor) }
+    /// Reads one layer with [`read_list`].
+    fn item(bytes: &[u8], minor: u32) -> Result<Option<Layer>, OvrResult> {
+        let ptr = bytes.as_ptr().cast::<LayerHeader>();
+        // SAFETY: the list and its layer live until the end of this function.
+        unsafe { read_list(&ptr, 1, minor) }?.next().unwrap()
     }
 
-    fn read_one(bytes: Vec<u8>, minor: u32) -> Result<Option<EyeLayer>, i32> {
-        read_all(&[bytes], minor).map(|layers| layers[0])
+    fn shape(bytes: &[u8], minor: u32) -> Shape {
+        item(bytes, minor).unwrap().unwrap().shape
     }
 
-    /// What [`eye_fov`] reads as.
-    fn expected() -> EyeLayer {
+    /// The parts of a layer that do not depend on its shape.
+    fn plain(layer_type: i32, color: [SwapChain; 2], shape: Shape) -> Layer {
+        Layer {
+            layer_type,
+            high_quality: false,
+            bottom_left: false,
+            head_locked: false,
+            color,
+            depth: None,
+            shape,
+            pose_replaced: false,
+        }
+    }
+
+    fn eye_shape() -> Shape {
         let body = eye_fov();
-        EyeLayer {
-            textures: body.color,
+        Shape::Eye {
             viewport: body.viewport,
             fov: body.fov,
-            render_pose: body.render_pose,
-            head_locked: false,
+            pose: body.render_pose,
+            projection: TimewarpProjectionDesc::default(),
+            octilinear: None,
+        }
+    }
+
+    fn multires(layout: i32) -> MultiresBody {
+        let part = |warp_left| Octilinear {
+            warp_left,
+            size_down: 9.0,
+            ..Default::default()
+        };
+        MultiresBody {
+            eye_fov: eye_fov(),
+            layout,
+            octilinear: [part(0.3), part(0.4)],
+        }
+    }
+
+    fn matrix() -> EyeMatrixBody {
+        let EyeFovBody {
+            color,
+            viewport,
+            render_pose,
+            sample_time,
+            ..
+        } = eye_fov();
+        let matrix = |v| Matrix4f { m: [[v; 4]; 4] };
+        EyeMatrixBody {
+            color,
+            viewport,
+            render_pose,
+            matrix: [matrix(2.0), matrix(3.0)],
+            sample_time,
+        }
+    }
+
+    fn direct() -> DirectBody {
+        DirectBody {
+            color: eye_fov().color,
+            viewport: eye_fov().viewport,
+        }
+    }
+
+    fn quad() -> QuadBody {
+        QuadBody {
+            color: handle(0x10),
+            viewport: eye_fov().viewport[0],
+            pose: eye_fov().render_pose[0],
+            size: Vector2f { x: 1.5, y: -2.5 },
+        }
+    }
+
+    fn cylinder() -> CylinderBody {
+        CylinderBody {
+            color: handle(0x10),
+            viewport: eye_fov().viewport[0],
+            pose: eye_fov().render_pose[0],
+            radius: 2.0,
+            angle: 3.0,
+            aspect: 1.5,
+        }
+    }
+
+    fn cube() -> CubeBody {
+        CubeBody {
+            orientation: Quatf {
+                x: 1.0,
+                w: 0.0,
+                ..Quatf::IDENTITY
+            },
+            color: handle(0x10),
         }
     }
 
     #[test]
-    fn eye_layers_of_both_header_sizes() {
+    fn every_type() {
+        let two = eye_fov().color;
+        let one = [handle(0x10); 2];
         for minor in [24, 25, 64] {
             assert_eq!(
-                read_one(layer(1, LAYER_FLAG_HIGH_QUALITY, eye_fov(), minor), minor),
-                Ok(Some(expected()))
+                item(&layer(1, 0, eye_fov(), minor), minor),
+                Ok(Some(plain(1, two, eye_shape())))
             );
+
+            let projection = TimewarpProjectionDesc {
+                projection22: 1.0,
+                projection23: 2.0,
+                projection32: 3.0,
+            };
+            let mut body = eye_fov_depth(handle(0x30));
+            body.projection = projection;
+            let mut expected = plain(2, two, eye_shape());
+            expected.depth = Some([handle(0x30); 2]);
+            let Shape::Eye { projection: p, .. } = &mut expected.shape else {
+                unreachable!()
+            };
+            *p = projection;
+            assert_eq!(item(&layer(2, 0, body, minor), minor), Ok(Some(expected)));
+            body.depth[1] = handle(0x40);
+            expected.depth = Some(body.depth);
+            assert_eq!(item(&layer(2, 0, body, minor), minor), Ok(Some(expected)));
+
+            let QuadBody {
+                viewport,
+                pose,
+                size,
+                ..
+            } = quad();
             assert_eq!(
-                read_one(layer(2, 0, eye_fov_depth(handle(0x30)), minor), minor),
-                Ok(Some(expected()))
+                item(&layer(3, 0, quad(), minor), minor),
+                Ok(Some(plain(
+                    3,
+                    one,
+                    Shape::Quad {
+                        viewport,
+                        pose,
+                        size
+                    }
+                )))
             );
+
+            let body = matrix();
             assert_eq!(
-                read_one(layer(2, 0, eye_fov_depth(null_mut()), minor), minor),
-                Err(-1005)
+                item(&layer(5, 0, body, minor), minor),
+                Ok(Some(plain(
+                    5,
+                    two,
+                    Shape::Matrix {
+                        viewport: body.viewport,
+                        pose: body.render_pose,
+                        matrix: body.matrix,
+                    }
+                )))
+            );
+
+            let DirectBody { viewport, .. } = direct();
+            let mut expected = plain(6, two, Shape::Direct { viewport });
+            expected.head_locked = true;
+            assert_eq!(
+                item(&layer(6, 0, direct(), minor), minor),
+                Ok(Some(expected))
+            );
+
+            let mut expected = plain(7, two, eye_shape());
+            for layout in [0, 2] {
+                assert_eq!(
+                    item(&layer(7, 0, multires(layout), minor), minor),
+                    Ok(Some(expected))
+                );
+            }
+            let Shape::Eye { octilinear, .. } = &mut expected.shape else {
+                unreachable!()
+            };
+            *octilinear = Some(multires(1).octilinear);
+            assert_eq!(
+                item(&layer(7, 0, multires(1), minor), minor),
+                Ok(Some(expected))
+            );
+
+            let orientation = cube().orientation;
+            assert_eq!(
+                item(&layer(10, 0, cube(), minor), minor),
+                Ok(Some(plain(10, one, Shape::Cube { orientation })))
             );
         }
-    }
 
-    #[test]
-    fn missing_textures() {
-        for minor in [24, 64] {
-            let mut body = eye_fov();
-            body.color[1] = null_mut();
-            let read = read_one(layer(1, 0, body, minor), minor).unwrap().unwrap();
-            assert_eq!(read.textures, [handle(0x10); 2]);
-            body.color = [null_mut(), handle(0x20)];
-            assert_eq!(read_one(layer(1, 0, body, minor), minor), Err(-1005));
+        for minor in [25, 64] {
+            let CylinderBody {
+                viewport,
+                pose,
+                radius,
+                angle,
+                aspect,
+                ..
+            } = cylinder();
+            assert_eq!(
+                item(&layer(8, 0, cylinder(), minor), minor),
+                Ok(Some(plain(
+                    8,
+                    one,
+                    Shape::Cylinder {
+                        viewport,
+                        pose,
+                        radius,
+                        angle,
+                        aspect,
+                    }
+                )))
+            );
         }
+        assert_eq!(item(&layer(8, 0, cylinder(), 24), 24), Err(-1005));
     }
 
     #[test]
-    fn flags() {
-        assert_eq!(
-            read_one(layer(1, LAYER_FLAG_BOTTOM_LEFT, eye_fov(), 64), 64),
-            Err(-1009)
-        );
-        let read = read_one(layer(1, LAYER_FLAG_HEAD_LOCKED, eye_fov(), 64), 64);
-        assert!(read.unwrap().unwrap().head_locked);
-    }
-
-    #[test]
-    fn other_types() {
+    fn empty_and_refused_types() {
         // Only the 8 bytes that every layer has, so nothing behind them may be read.
-        let read = |layer_type| read_one(layer(layer_type, 0, (), 24), 24);
+        let read = |layer_type| item(&layer(layer_type, 0, (), 24), 24);
         for layer_type in [i32::MIN, -1, 0, 14, i32::MAX] {
             assert_eq!(read(layer_type), Ok(None));
         }
-        for layer_type in [3, 5, 7, 8, 10] {
-            assert_eq!(read(layer_type), Err(-1009));
-        }
-        for layer_type in [4, 6, 9, 11, 12, 13] {
+        for layer_type in [4, 9, 11, 12, 13] {
             assert_eq!(read(layer_type), Err(-1005));
         }
     }
 
     #[test]
-    fn null_list() {
-        // SAFETY: NULL is allowed for every count.
-        let read = |count| unsafe { read(null(), count, 64) };
-        assert_eq!(read(0), Ok(vec![]));
-        assert_eq!(read(1), Err(-1005));
-        assert_eq!(read(17), Err(-1005));
+    fn null_textures() {
+        for minor in [24, 64] {
+            // The colour is the first field of every body but the cube's.
+            let without = |bytes: Vec<u8>, eye: usize| {
+                let mut bytes = bytes;
+                let at = if minor < 25 { 8 } else { 136 } + eye * 8;
+                bytes[at..at + 8].fill(0);
+                bytes
+            };
+            for (bytes, two_eyes) in [
+                (layer(1, 0, eye_fov(), minor), true),
+                (layer(2, 0, eye_fov_depth(handle(0x30)), minor), true),
+                (layer(3, 0, quad(), minor), false),
+                (layer(5, 0, matrix(), minor), true),
+                (layer(6, 0, direct(), minor), true),
+                (layer(7, 0, multires(1), minor), true),
+                (layer(8, 0, cylinder(), minor), false),
+            ] {
+                assert_eq!(item(&without(bytes.clone(), 0), minor), Err(-1005));
+                if two_eyes {
+                    let read = item(&without(bytes, 1), minor).unwrap().unwrap();
+                    assert_eq!(read.color, [handle(0x10); 2]);
+                }
+            }
+            let mut body = cube();
+            body.color = null_mut();
+            assert_eq!(item(&layer(10, 0, body, minor), minor), Err(-1005));
+            let body = eye_fov_depth(null_mut());
+            assert_eq!(item(&layer(2, 0, body, minor), minor), Err(-1005));
+        }
     }
 
     #[test]
-    fn at_most_16_entries() {
-        let mut layers = vec![Vec::new(); 17];
-        layers[15] = layer(1, 0, eye_fov(), 64);
-        layers[16] = layer(4, 0, (), 64);
-        let read = read_all(&layers, 64).unwrap();
-        assert_eq!(read.len(), 16);
-        assert_eq!(read[14], None);
-        assert_eq!(read[15], Some(expected()));
-        assert_eq!(read_all(&layers[1..], 64), Err(-1005));
+    fn layer_flags() {
+        let read = |flags| {
+            let layer = item(&layer(3, flags, quad(), 64), 64).unwrap().unwrap();
+            (layer.high_quality, layer.bottom_left, layer.head_locked)
+        };
+        assert_eq!(read(LAYER_FLAG_HIGH_QUALITY), (true, false, false));
+        assert_eq!(read(LAYER_FLAG_BOTTOM_LEFT), (false, true, false));
+        assert_eq!(read(LAYER_FLAG_HEAD_LOCKED), (false, false, true));
+        assert_eq!(read(!7), (false, false, false));
+
+        let cube = |flags| item(&layer(10, flags, cube(), 64), 64);
+        assert_eq!(cube(LAYER_FLAG_BOTTOM_LEFT), Err(-1005));
+        assert!(cube(LAYER_FLAG_HEAD_LOCKED).unwrap().unwrap().head_locked);
+    }
+
+    #[test]
+    fn cylinder_numbers() {
+        let read = |radius, angle, aspect| {
+            let body = CylinderBody {
+                radius,
+                angle,
+                aspect,
+                ..cylinder()
+            };
+            item(&layer(8, 0, body, 64), 64).map(|_| ())
+        };
+        assert_eq!(read(0.1, 6.2, 0.1), Ok(()));
+        for bad in [f32::NAN, 0.0, -1.0] {
+            assert_eq!(read(bad, 3.0, 1.5), Err(-1005));
+            assert_eq!(read(2.0, bad, 1.5), Err(-1005));
+            assert_eq!(read(2.0, 3.0, bad), Err(-1005));
+        }
+        assert_eq!(read(2.0, TAU, 1.5), Err(-1005));
+    }
+
+    #[test]
+    fn poses_are_cleaned() {
+        let zero = Posef::default();
+        let replaced = |bytes: &[u8]| item(bytes, 64).unwrap().unwrap().pose_replaced;
+
+        let mut body = eye_fov();
+        body.render_pose[1] = zero;
+        let bytes = layer(1, 0, body, 64);
+        assert!(replaced(&bytes));
+        let Shape::Eye { pose, .. } = shape(&bytes, 64) else {
+            panic!()
+        };
+        assert_eq!(pose, [eye_fov().render_pose[0], Posef::IDENTITY]);
+
+        let mut body = matrix();
+        body.render_pose[0] = zero;
+        assert!(replaced(&layer(5, 0, body, 64)));
+        assert!(replaced(&layer(
+            3,
+            0,
+            QuadBody {
+                pose: zero,
+                ..quad()
+            },
+            64
+        )));
+        assert!(replaced(&layer(
+            8,
+            0,
+            CylinderBody {
+                pose: zero,
+                ..cylinder()
+            },
+            64
+        )));
+
+        let mut body = cube();
+        body.orientation = Quatf::default();
+        let bytes = layer(10, 0, body, 64);
+        assert!(replaced(&bytes));
+        let orientation = Quatf::IDENTITY;
+        assert_eq!(shape(&bytes, 64), Shape::Cube { orientation });
+        // A rotation that only has the wrong length is no replacement.
+        body.orientation.w = 2.0;
+        let bytes = layer(10, 0, body, 64);
+        assert!(!replaced(&bytes));
+        assert_eq!(shape(&bytes, 64), Shape::Cube { orientation });
+    }
+
+    #[test]
+    fn list_is_read_one_layer_at_a_time() {
+        let good = layer(1, 0, eye_fov(), 64);
+        let bad = layer(4, 0, (), 64);
+        let mut ptrs = vec![good.as_ptr().cast::<LayerHeader>(), bad.as_ptr().cast()];
+        // SAFETY: the list and its layers outlive the iterator.
+        let mut layers = unsafe { read_list(ptrs.as_ptr(), 2, 64) }.unwrap();
+        let first = plain(1, eye_fov().color, eye_shape());
+        assert_eq!(layers.next(), Some(Ok(Some(first))));
+        assert_eq!(layers.next(), Some(Err(-1005)));
+        assert_eq!(layers.next(), None);
+
+        // The 17th layer is never looked at.
+        ptrs = vec![null(); 15];
+        ptrs.extend([good.as_ptr().cast(), bad.as_ptr().cast()]);
+        // SAFETY: as above.
+        let layers = unsafe { read_list(ptrs.as_ptr(), 17, 64) }.unwrap();
+        let layers = layers.collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(layers.len(), 16);
+        assert_eq!((layers[14], layers[15]), (None, Some(first)));
+    }
+
+    #[test]
+    fn list_without_pointer() {
+        // SAFETY: NULL is allowed for every count.
+        let count = |count| unsafe { read_list(null(), count, 64) }.map(Iterator::count);
+        assert_eq!(count(0), Ok(0));
+        assert_eq!(count(1), Err(-1005));
+        assert_eq!(count(17), Err(-1005));
     }
 
     fn pose(q: [f32; 4], p: [f32; 3]) -> Posef {

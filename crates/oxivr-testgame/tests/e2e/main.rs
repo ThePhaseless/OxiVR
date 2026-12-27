@@ -126,29 +126,89 @@ mod judge {
         Ok(())
     }
 
+    /// A BMP file with 32 bits per pixel that holds both eyes side by side.
+    struct Bmp<'a> {
+        bytes: &'a [u8],
+        /// Of one eye
+        width: usize,
+        height: usize,
+        top_down: bool,
+    }
+
+    impl<'a> Bmp<'a> {
+        fn read(bytes: &'a [u8]) -> Result<Self, String> {
+            let number = |at: usize| {
+                let number = bytes.get(at..at + 4).ok_or("the picture has no header")?;
+                Ok::<_, String>(i32::from_le_bytes(number.try_into().unwrap()))
+            };
+            let (width, rows) = (number(18)? as usize / 2, number(22)?);
+            let height = rows.unsigned_abs() as usize;
+            if width == 0 || height == 0 || bytes.len() != 54 + width * 2 * height * 4 {
+                return Err(format!(
+                    "{} bytes are no picture of 2 x {width} x {height}",
+                    bytes.len()
+                ));
+            }
+            Ok(Self {
+                bytes,
+                width,
+                height,
+                // A negative number of rows means that the top row comes first.
+                top_down: rows < 0,
+            })
+        }
+
+        /// Red, green and blue; `x` and `y` count from the upper left corner of the eye.
+        fn rgb(&self, eye: usize, x: usize, y: usize) -> [u8; 3] {
+            let row = if self.top_down {
+                y
+            } else {
+                self.height - 1 - y
+            };
+            let at = 54 + (row * self.width * 2 + eye * self.width + x) * 4;
+            [2, 1, 0].map(|channel| self.bytes[at + channel])
+        }
+    }
+
+    /// Compares a picture of both eyes with the sample `room` of the report, within 6 per channel.
+    /// The error names every place with another colour.
+    pub fn points(bmp: &[u8], sample: &Value) -> Result<(), String> {
+        let bmp = Bmp::read(bmp)?;
+        let points = sample.as_array().map_or(&[][..], Vec::as_slice);
+        let mut wrong = Vec::new();
+        for eye in 0..2 {
+            if !points.iter().any(|point| point["eye"] == eye) {
+                wrong.push(format!("no point for eye {eye}"));
+            }
+        }
+        for point in points {
+            let [x, y] = ["x", "y"].map(|key| point[key].as_f64().unwrap_or(f64::NAN));
+            let eye = point["eye"].as_u64().filter(|&eye| eye < 2);
+            let (Some(eye), true) = (eye, [x, y].iter().all(|v| (0.0..1.0).contains(v))) else {
+                wrong.push(format!("not in the picture: {point}"));
+                continue;
+            };
+            let pixel = |part: f64, size: usize| (part * size as f64) as usize;
+            let actual = bmp.rgb(eye as usize, pixel(x, bmp.width), pixel(y, bmp.height));
+            if !near(&actual.map(f64::from), &list::<3>(&point["rgb"]), 6.0) {
+                wrong.push(format!("{actual:?} at {point}"));
+            }
+        }
+        if wrong.is_empty() {
+            Ok(())
+        } else {
+            Err(wrong.join("\n"))
+        }
+    }
+
     /// Checks the picture of the test game: the left eye is red, the right eye green, and each has
     /// a white square 0.3 to the right of and 0.2 above the view direction. `bmp` holds both eyes
     /// side by side, `fovs` the tangents that the game drew with.
     pub fn picture(bmp: &[u8], fovs: [[f64; 4]; 2]) -> Result<(), String> {
-        let number = |at: usize| {
-            let bytes = bmp.get(at..at + 4).ok_or("the picture has no header")?;
-            Ok::<_, String>(i32::from_le_bytes(bytes.try_into().unwrap()))
-        };
-        let (width, rows) = (number(18)? as usize / 2, number(22)?);
-        let height = rows.unsigned_abs() as usize;
-        if width == 0 || height == 0 || bmp.len() != 54 + width * 2 * height * 4 {
-            return Err(format!(
-                "{} bytes are no picture of 2 x {width} x {height}",
-                bmp.len()
-            ));
-        }
+        let bmp = Bmp::read(bmp)?;
+        let (width, height) = (bmp.width, bmp.height);
         for (eye, [up, down, left, right]) in fovs.into_iter().enumerate() {
-            let bright = |x: usize, y: usize| {
-                // A negative number of rows means that the top row comes first.
-                let row = if rows < 0 { y } else { height - 1 - y };
-                let at = 54 + (row * width * 2 + eye * width + x) * 4;
-                [bmp[at + 2], bmp[at + 1], bmp[at]].map(|c| c > 127)
-            };
+            let bright = |x: usize, y: usize| bmp.rgb(eye, x, y).map(|c| c > 127);
             let colour = [[true, false, false], [false, true, false]][eye];
             let centre = bright(width / 2, height / 2);
             if centre != colour {
@@ -334,6 +394,56 @@ mod judge {
             }
             assert!(picture(&swapped[..1000], FOVS).is_err());
             assert!(picture(&[], FOVS).is_err());
+        }
+
+        #[test]
+        fn points_of_a_picture() {
+            // Blue, green, red, alpha.
+            let colours = [[10, 20, 200, 255], [30, 180, 40, 255]];
+            let squares = [[350, 198], [291, 100]];
+            let point = |eye: usize, [x, y]: [f64; 2], rgb: [i32; 3]| {
+                let [x, y] = [x, y].map(|pixel| pixel / 512.0);
+                json!({ "eye": eye, "name": "a place", "x": x, "y": y, "rgb": rgb })
+            };
+            let good = [
+                point(0, [0.0, 0.0], [200, 20, 10]),
+                // The first and the last pixel of the square, and the ones beside it
+                point(0, [350.1, 198.1], [255; 3]),
+                point(0, [363.9, 211.9], [255; 3]),
+                point(0, [349.9, 198.1], [200, 20, 10]),
+                point(0, [350.1, 212.1], [200, 20, 10]),
+                point(1, [298.0, 107.0], [255; 3]),
+                point(1, [511.9, 511.9], [46, 174, 36]),
+            ];
+            for top_down in [true, false] {
+                let file = bmp(colours, squares, top_down);
+                assert_eq!(points(&file, &json!(good)), Ok(()));
+            }
+
+            let file = bmp(colours, squares, true);
+            let bad = [
+                // One channel is 7 away.
+                point(0, [10.0, 10.0], [200, 27, 10]),
+                // The colour of the other eye
+                point(1, [10.0, 10.0], [200, 20, 10]),
+                point(1, [512.0, 10.0], [40, 180, 30]),
+                point(1, [10.0, -0.1], [40, 180, 30]),
+                point(2, [10.0, 10.0], [40, 180, 30]),
+                json!({ "eye": 1, "x": null, "y": 0.5, "rgb": [40, 180, 30] }),
+                json!({ "eye": 1, "x": 0.1, "y": 0.1 }),
+            ];
+            for bad in &bad {
+                let sample: Vec<_> = good.iter().chain([bad]).collect();
+                let text = points(&file, &json!(sample)).unwrap_err();
+                assert_eq!(text.lines().count(), 1, "{text}");
+            }
+            let all = points(&file, &json!([&good[..], &bad[..]].concat())).unwrap_err();
+            assert_eq!(all.lines().count(), bad.len(), "{all}");
+
+            // A sample without a point for each eye proves nothing.
+            assert!(points(&file, &json!(good[..5])).is_err());
+            assert!(points(&file, &Value::Null).is_err());
+            assert!(points(&file[..1000], &json!(good)).is_err());
         }
 
         #[test]
@@ -831,6 +941,47 @@ extensions=
         core(NAME, &copied_programs(NAME), 64, 90.0);
     }
 
+    /// All layers of a game reach the runtime as one projection layer with a view for each eye.
+    #[track_caller]
+    fn assert_one_layer(calls: &[Call]) {
+        let shown = trace::shown(calls);
+        assert!(!shown.is_empty(), "no shown frame");
+        for end in shown {
+            let layers = end.arguments.matches("Projection{").count();
+            let views = trace::views(end).map(|views| views.len());
+            assert_eq!((layers, views), (1, Some(2)), "{end:?}");
+        }
+    }
+
+    /// Runs the suite `picture` on a headset with a visibility mask. Returns the report.
+    #[track_caller]
+    fn run_picture(name: &str, minor: u32) -> Value {
+        let device = DEVICE.replace("extensions=", "extensions=XR_KHR_visibility_mask");
+        let (report, calls) = run(name, target(), "picture", minor, &device, &[]);
+        assert_one_layer(&calls);
+        report
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn picture() {
+        let report = run_picture("picture", 64);
+        // The simulator hides the lower corner at the nose, so the mask of the runtime is in use
+        // and the eyes are not swapped.
+        let stencil = &report["samples"]["stencil"];
+        let [left, right] = [0, 1].map(|eye| {
+            ["hidden_area", "hidden_x"].map(|key| stencil[eye][key].as_f64().unwrap_or(f64::NAN))
+        });
+        assert!(left[0] > 0.05 && right[0] > 0.05, "{stencil:#}");
+        assert!(left[1] > 0.5 && right[1] < 0.5, "{stencil:#}");
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn picture_minor_24() {
+        run_picture("picture_minor_24", 24);
+    }
+
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn stale_index() {
@@ -1162,6 +1313,21 @@ extensions=
         assert_hands(&line, ALL, hands, 0);
 
         driver.close();
+    }
+
+    /// Every layer type in one frame, seen from outside of the game.
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn room() {
+        let driver = Driver::start("room", "room", 64, DEVICE);
+        let bmp = driver.control.eyes().unwrap();
+        fs::write(driver.program.folder.join("eyes.bmp"), &bmp).unwrap();
+        // Nothing moves, so the sample of the last frame also belongs to this picture.
+        let (report, game) = driver.close();
+        assert_one_layer(&game);
+        if let Err(text) = judge::points(&bmp, &report["samples"]["room"]) {
+            panic!("{text}");
+        }
     }
 
     /// Both eyes differ and are turned 5 degrees outward.

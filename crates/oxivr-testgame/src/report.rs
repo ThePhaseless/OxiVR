@@ -9,12 +9,18 @@
 //! - `refresh_rate`
 //! - `visible_changes [{time, visible}]`: the first value of `IsVisible` and every change
 //! - `frame_times`: when each frame was handed over
+//! - `stencil [{hidden_area, hidden_x}; 2]`: for each eye, the part of the default field of view
+//!   that is never seen, and how far right its centre lies; both run from 0 to 1, and `hidden_x`
+//!   is null when nothing is hidden
+//! - `room [{eye, name, x, y, rgb}]`: places of the room in the last frame and the red, green and
+//!   blue bytes that belong there; `x` and `y` are parts of the picture of eye 0 (left) or 1, from
+//!   its upper left corner
 //! - `sleep_before_ms`: median of `Sleep(1)` before the first texture, only for information
 
 use std::fmt::Debug;
 use std::path::Path;
 
-use oxivr_core::abi::{FovPort, PoseStatef, Posef, Vector3f};
+use oxivr_core::abi::{FovPort, PoseStatef, Posef, Sizei, Vector3f};
 use serde_json::{Map, Value, json};
 
 pub struct Report {
@@ -91,6 +97,24 @@ impl Report {
     }
 }
 
+/// A bitmap file from rows of red, green, blue and alpha bytes, the top row first.
+pub fn bmp(size: Sizei, rgba: &[u8]) -> Vec<u8> {
+    let mut file = b"BM".to_vec();
+    let header = [54 + rgba.len() as u32, 0, 54, 40, size.w as u32];
+    // A negative height stands for the top row first; then one plane with 32 bits per pixel.
+    let rest = [-size.h as u32, 1 | 32 << 16, 0, rgba.len() as u32];
+    for number in header.into_iter().chain(rest).chain([0; 4]) {
+        file.extend(number.to_le_bytes());
+    }
+    file.extend(
+        rgba.as_chunks()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b, _]| [b, g, r, 255]),
+    );
+    file
+}
+
 pub fn vector(v: Vector3f) -> Value {
     json!([v.x, v.y, v.z])
 }
@@ -116,6 +140,15 @@ pub fn pose_state(state: &PoseStatef) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bitmap_file() {
+        let file = bmp(Sizei { w: 1, h: 2 }, &[1, 2, 3, 0, 4, 5, 6, 0]);
+        let number = |at: usize| i32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+        assert_eq!([2, 10, 14, 18, 22, 34].map(number), [62, 54, 40, 1, -2, 8]);
+        assert_eq!(file[26..30], [1, 0, 32, 0]);
+        assert_eq!(file[54..], [3, 2, 1, 255, 6, 5, 4, 255]);
+    }
 
     #[test]
     fn written_report() {

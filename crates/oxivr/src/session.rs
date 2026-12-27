@@ -7,14 +7,16 @@
 //! 1. `RUNTIME`: held for the whole of initialise, shutdown, create, destroy, detect and the
 //!    headset query without a session.
 //! 2. `Session::wait_lock`: `xrWaitFrame`, or the sleep of a frame without a session.
-//! 3. `Session::submit_lock`: `xrBeginFrame`, the texture copy, `xrEndFrame`.
-//! 4. `Session::link`: reading for a few short OpenXR calls or for the copy with `xrEndFrame`,
-//!    never across `xrWaitFrame`; writing to replace or destroy the OpenXR session.
-//! 5. `Session::chains`: field access.
-//! 6. `Session::poll_lock`: `xrPollEvent`, and each session call with its tracker update.
-//! 7. `Session::frames`: field access. Only this lock may be held while waiting on
+//! 3. `Session::submit_lock`: `xrBeginFrame`, drawing the picture, `xrEndFrame`.
+//! 4. `Session::link`: reading for a few short OpenXR calls or for the picture with
+//!    `xrEndFrame`, never across `xrWaitFrame`; writing to replace or destroy the OpenXR session.
+//! 5. `Session::outputs`: the whole of drawing the picture. Taken only by a thread that has
+//!    `submit_lock`.
+//! 6. `Session::chains` or `Session::mirror`: field access, never one while the other is held.
+//! 7. `Session::poll_lock`: `xrPollEvent`, and each session call with its tracker update.
+//! 8. `Session::frames`: field access. Only this lock may be held while waiting on
 //!    `frame_changed`.
-//! 8. `Session::tracker`, `stats`, `memory`, `wait_returned` and `LIVE`: field access. `memory` is locked only
+//! 9. `Session::tracker`, `stats`, `memory`, `wait_returned` and `LIVE`: field access. `memory` is locked only
 //!    after `xrLocateSpace` has returned.
 //!
 //! `xrBeginSession`, `xrEndSession`, replacing and destroying a session need `wait_lock` and
@@ -54,10 +56,11 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFact
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::core::Interface;
 
-use crate::d3d11::{self, Chain};
+use crate::d3d11::{self, Chain, Mirror};
 use crate::guard::{OvrError, Result};
 use crate::input::Input;
 use crate::log;
+use crate::output::Outputs;
 use crate::xr::{Luid, Xr, check, enumerate, now, pose_from_xr, vector_from_xr};
 
 /// LibOVR's default eye height in metres, for a runtime that does not know the floor.
@@ -182,14 +185,23 @@ pub struct HmdInfo {
     pub desc: HmdDesc,
     /// Pose of each eye in the head.
     pub eye_poses: [Posef; 2],
+    /// The view of each eye, as the runtime gave it.
+    pub raw_fov: [FovPort; 2],
     pub recommended: [Sizei; 2],
+    /// The largest image that the runtime takes.
+    pub max_size: [Sizei; 2],
     pub pixels_per_tan: Vector2f,
     /// Seconds between two frames.
     pub period: f64,
 }
 
 impl HmdInfo {
-    fn new(fov: [FovPort; 2], eye_poses: [Posef; 2], recommended: [Sizei; 2], period: f64) -> Self {
+    fn new(
+        fov: [FovPort; 2],
+        eye_poses: [Posef; 2],
+        (recommended, max_size): ([Sizei; 2], [Sizei; 2]),
+        period: f64,
+    ) -> Self {
         fn text(text: &str) -> [u8; 64] {
             let mut bytes = [0; 64];
             bytes[..text.len()].copy_from_slice(text.as_bytes());
@@ -222,7 +234,9 @@ impl HmdInfo {
                 ..Default::default()
             },
             eye_poses,
+            raw_fov: fov,
             recommended,
+            max_size,
             pixels_per_tan: optics::pixels_per_tan(recommended, fov),
             period,
         }
@@ -278,8 +292,12 @@ pub struct Session {
     pub wait_lock: Mutex<f64>,
     pub submit_lock: Mutex<()>,
     pub link: RwLock<Option<Link>>,
+    /// Draws and shows the picture. Only a link of kind `Game` has it.
+    pub outputs: Mutex<Option<Outputs>>,
     /// The game's texture chains by handle. Only a link of kind `Game` has any.
     pub chains: Mutex<BTreeMap<usize, Chain>>,
+    /// The only mirror texture. Only a link of kind `Game` has one.
+    pub mirror: Mutex<Option<Mirror>>,
     poll_lock: Mutex<()>,
     pub frames: Mutex<FrameLoop>,
     /// Notified when `frames` changes or `closing` is set.
@@ -309,7 +327,9 @@ impl Session {
             wait_lock: Mutex::default(),
             submit_lock: Mutex::default(),
             link: RwLock::default(),
+            outputs: Mutex::default(),
             chains: Mutex::default(),
+            mirror: Mutex::default(),
             poll_lock: Mutex::default(),
             frames: Mutex::default(),
             frame_changed: Condvar::new(),
@@ -335,9 +355,9 @@ impl Session {
         let _wait = self.wait_lock.lock().unwrap();
         let _submit = self.submit_lock.lock().unwrap();
         let mut link = self.link.write().unwrap();
-        // Releases our references to the game's textures. The runtime swapchains go away with the
-        // session.
+        // Releases our references to the game's textures.
         self.chains.lock().unwrap().clear();
+        *self.mirror.lock().unwrap() = None;
         self.close_link(&mut link);
         if self.timer_raised.swap(false, Ordering::SeqCst) {
             unsafe { timeEndPeriod(1) };
@@ -446,7 +466,10 @@ impl Session {
     }
 
     /// Destroys the OpenXR session, if there is one, with its spaces and swapchains.
+    /// The caller holds `submit_lock`.
     pub fn close_link(&self, link: &mut Option<Link>) {
+        // It has references to the images of the swapchains.
+        *self.outputs.lock().unwrap() = None;
         self.frames.lock().unwrap().detach();
         let _poll = self.poll_lock.lock().unwrap();
         // The link goes away at the end of this block, so the device outlives the session.
@@ -592,23 +615,37 @@ impl Session {
             );
             [Posef::IDENTITY; 2]
         });
-        let recommended = self.xr.recommended_sizes(self.system)?;
-        let info = HmdInfo::new(views.fov, eye_poses, recommended, frame.period);
+        let sizes = self.xr.view_sizes(self.system)?;
+        let info = HmdInfo::new(views.fov, eye_poses, sizes, frame.period);
         log::write(
             LOG_INFO,
             &format!(
-                "probe: view {:?}, eyes {eye_poses:?}, size {recommended:?}, {} Hz",
-                views.fov, info.desc.refresh_rate
+                "probe: view {:?}, eyes {eye_poses:?}, size {:?}, at most {:?}, {} Hz",
+                views.fov, info.recommended, info.max_size, info.desc.refresh_rate
             ),
         );
         Ok(info)
     }
 
-    /// Replaces the probe by a session on the game's device. Does nothing when that has happened
-    /// already.
+    /// The game has textures, so frame calls work and the device cannot change.
+    pub fn in_use(&self) -> bool {
+        // A statement of its own, so its lock ends before the next one.
+        let has_chain = !self.chains.lock().unwrap().is_empty();
+        has_chain || self.mirror.lock().unwrap().is_some()
+    }
+
+    /// Moves the OpenXR session to the game's device, from the probe or from another device that
+    /// is not in use any more. Does nothing when it is there already.
     pub fn use_game_device(&self, device: &ID3D11Device) -> Result<()> {
-        if self.with_link(|link| link.kind)? == LinkKind::Game {
+        let is_there =
+            |link: &Link| link.kind == LinkKind::Game && d3d11::same_device(device, &link.device);
+        // Both under one lock, or a first texture on this device could look like one on another.
+        let (there, in_use) = self.with_link(|link| (is_there(link), self.in_use()))?;
+        if there {
             return Ok(());
+        }
+        if in_use {
+            return Err(d3d11::other_device());
         }
         let _wait = self.wait_lock.lock().unwrap();
         let _submit = self.submit_lock.lock().unwrap();
@@ -616,16 +653,20 @@ impl Session {
         if self.is_closing() {
             return Err(display_lost());
         }
-        // Another thread may have made its first chain meanwhile.
-        if link
-            .as_ref()
-            .is_some_and(|link| link.kind == LinkKind::Game)
-        {
+        // Another thread may have made its first texture meanwhile.
+        if link.as_ref().is_some_and(is_there) {
             return Ok(());
+        }
+        if self.in_use() {
+            return Err(d3d11::other_device());
         }
         d3d11::protect(device);
         self.close_link(&mut link);
-        if let Err(error) = self.open_link(&mut link, device, LinkKind::Game) {
+        let opened = self
+            .open_link(&mut link, device, LinkKind::Game)
+            .and_then(|()| self.make_outputs(link.as_ref()));
+        if let Err(error) = opened {
+            self.close_link(&mut link);
             // The game may try again, and its poses must go on.
             if self.probe(&mut link).is_err() {
                 self.lose();
@@ -637,6 +678,12 @@ impl Session {
         if !self.timer_raised.swap(true, Ordering::SeqCst) {
             unsafe { timeBeginPeriod(1) };
         }
+        Ok(())
+    }
+
+    fn make_outputs(&self, link: Option<&Link>) -> Result<()> {
+        let outputs = self.watch(Outputs::new(&self.xr, link.ok_or_else(display_lost)?))?;
+        *self.outputs.lock().unwrap() = Some(outputs);
         Ok(())
     }
 

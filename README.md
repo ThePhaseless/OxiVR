@@ -4,9 +4,11 @@ OxiVR uruchamia gry z biblioteki Oculusa na PC na goglach innych firm. Podstawia
 
 ## Stan
 
-Trwa etap 1 z 8. Ten etap obsługuje tylko naszą grę testową: Direct3D 11, obraz obu oczu, pozycję głowy i dłoni. Nie ma jeszcze przycisków, wibracji, dźwięku ani instalatora, więc prawdziwe gry nie zadziałają.
+Trwa etap 2 z 8. OxiVR obsługuje na razie tylko naszą grę testową: pozycję głowy i dłoni oraz pełny obraz w Direct3D 11, czyli wszystkie publiczne rodzaje warstw, głębię, podgląd na monitorze i siatkę pola widzenia. Nie ma jeszcze przycisków, wibracji, dźwięku ani instalatora, więc prawdziwe gry nie zadziałają.
 
-Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Na XRMimic, czyli udawanych goglach, przechodzi 12 z 14 testów obrazu, ruchu i stanu sesji. Dwa pozostałe (brak gogli i różne pola widzenia oczu) czekają na funkcje, których XRMimic jeszcze nie ma: [ci/XRMIMIC.md](ci/XRMIMIC.md). Do tego czasu zadanie `windows` jest czerwone. Etap skończy się, gdy przejdzie w całości.
+Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Na XRMimic, czyli udawanych goglach, przechodzi 12 z 14 testów obrazu, ruchu i stanu sesji. Dwa pozostałe (brak gogli i różne pola widzenia oczu) czekają na funkcje, których XRMimic jeszcze nie ma: [ci/XRMIMIC.md](ci/XRMIMIC.md). Do tego czasu zadanie `windows` jest czerwone.
+
+Obraz z etapu 2 nie był jeszcze sprawdzony na goglach. Etap skończy się, gdy na GitHub Actions przejdą testy `picture`, `picture_minor_24` i `room` oraz te same 12 testów co wcześniej, a człowiek obejrzy pokój testowy w goglach.
 
 | Część | Zadanie |
 |---|---|
@@ -44,6 +46,8 @@ Na Linuksie i Windowsie, bez gogli i bez OpenXR:
 ```bash
 cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
+
+Na Windowsie to samo polecenie sprawdza też rysowanie warstw na programowej karcie graficznej (WARP). Na Linuksie ten kod tylko się kompiluje.
 
 Kod dla Windowsa sprawdzany na Linuksie:
 
@@ -102,6 +106,18 @@ $env:LIBOVR_DLL_DIR = "$PWD"
 .\oxivr-launch.exe .\oxivr-testgame.exe --scene
 ```
 
+6. Połóż gogle nieruchomo i uruchom test obrazu:
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --auto --suite picture --minor 64 --report picture.json
+```
+
+7. Uruchom pokój z warstwami. Program wypisuje, co powinno być widać. Po 300 klatkach zapisuje w bieżącym folderze plik `mirror.bmp`. Pokój kończy Ctrl+C.
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --room
+```
+
 W scenie sprawdź, czy:
 
 - podłoga stoi w miejscu, gdy ruszasz głową;
@@ -109,14 +125,28 @@ W scenie sprawdź, czy:
 - każde oko widzi w rogu inny znak;
 - obraz i dłonie wracają po otwarciu menu SteamVR i po zdjęciu gogli na minutę.
 
-W raportach żaden test nie może mieć wyniku `fail`. Wynik `needs_human` przy formacie tekstury jest dozwolony: SteamVR nie podaje tego formatu. Porównaj też `refresh_rate` z raportu `core.json` z odświeżaniem w ustawieniach SteamVR.
+W pokoju sprawdź, czy:
 
-Odeślij `core.json`, `visible.json`, folder `%LOCALAPPDATA%\OxiVR\logs` i opis tego, co było widać w scenie.
+- podłoga i filar stoją w miejscu i są tak ostre jak w scenie;
+- filar zasłania część tablicy testowej;
+- na tablicy da się odróżnić linie o grubości 2 pikseli, a jej półprzezroczysty brzeg nie ma ciemnej obwódki;
+- walec w paski po prawej zakrzywia się wokół ciebie;
+- kolory sześcianu są po tych stronach, które wypisał program;
+- strzałka wskazuje w górę;
+- mały panel zostaje w prawym dolnym rogu, gdy ruszasz głową;
+- `mirror.bmp` pokazuje oba oczy, nieodwrócone i bez pasów po bokach.
+
+Podczas pokoju zanotuj z wykresu klatek SteamVR czas pracy karty graficznej i liczbę zgubionych klatek przy zwykłym odświeżaniu.
+
+W raportach żaden test nie może mieć wyniku `fail` ani `needs_human`. Porównaj też `refresh_rate` z raportu `core.json` z odświeżaniem w ustawieniach SteamVR.
+
+Odeślij `core.json`, `visible.json`, `picture.json`, `mirror.bmp`, folder `%LOCALAPPDATA%\OxiVR\logs`, zanotowane liczby i opis tego, co było widać w scenie i w pokoju.
 
 ## Dokumenty
 
 - [docs/opis.md](docs/opis.md): co program ma robić
 - [docs/plan-etap-1.md](docs/plan-etap-1.md): etapy do wersji 1.0 i plan pierwszego (po angielsku)
+- [docs/plan-etap-2.md](docs/plan-etap-2.md): plan etapu 2, czyli pełnego obrazu w Direct3D 11 (po angielsku)
 - [docs/zachowanie-libovr.md](docs/zachowanie-libovr.md): jak działa biblioteka Mety (po angielsku)
 - [docs/roznice-oxivr.md](docs/roznice-oxivr.md): czym OxiVR się od niej różni
 

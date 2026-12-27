@@ -20,21 +20,28 @@ pub unsafe extern "C" fn ovr_BeginFrame(session: Session, frame_index: i64) -> O
     guard_result(|| frame_loop::begin(&*find(session)?, frame_index).map(|()| SUCCESS))
 }
 
-// The view scale is not used yet, because every eye layer brings its own poses.
-
 const _: FnEndFrame = ovr_EndFrame;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ovr_EndFrame(
     session: Session,
     frame_index: i64,
-    _view_scale: *const ViewScaleDesc,
+    view_scale: *const ViewScaleDesc,
     layers: *const *const LayerHeader,
     layer_count: u32,
 ) -> OvrResult {
     guard_result(|| {
         // SAFETY: see the contract in `exports`.
-        unsafe { frame_loop::end(&*find(session)?, frame_index, layers, layer_count) }
-            .map(|()| SUCCESS)
+        unsafe {
+            let view_scale = view_scale.as_ref().copied();
+            frame_loop::end(
+                &*find(session)?,
+                frame_index,
+                view_scale,
+                layers,
+                layer_count,
+            )
+        }
+        .map(|()| SUCCESS)
     })
 }
 
@@ -43,14 +50,29 @@ const _: FnSubmitFrame = ovr_SubmitFrame;
 pub unsafe extern "C" fn ovr_SubmitFrame(
     session: Session,
     frame_index: i64,
-    _view_scale: *const ViewScaleDescOld,
+    view_scale: *const ViewScaleDescOld,
     layers: *const *const LayerHeader,
     layer_count: u32,
 ) -> OvrResult {
     guard_result(|| {
         // SAFETY: see the contract in `exports`.
-        unsafe { frame_loop::submit(&*find(session)?, frame_index, layers, layer_count) }
-            .map(|()| SUCCESS)
+        unsafe {
+            let view_scale = view_scale.as_ref().map(|old| ViewScaleDesc {
+                poses: old.offsets.map(|position| Posef {
+                    position,
+                    ..Posef::IDENTITY
+                }),
+                scale: old.scale,
+            });
+            frame_loop::submit(
+                &*find(session)?,
+                frame_index,
+                view_scale,
+                layers,
+                layer_count,
+            )
+        }
+        .map(|()| SUCCESS)
     })
 }
 
@@ -59,14 +81,23 @@ const _: FnSubmitFrame2 = ovr_SubmitFrame2;
 pub unsafe extern "C" fn ovr_SubmitFrame2(
     session: Session,
     frame_index: i64,
-    _view_scale: *const ViewScaleDesc,
+    view_scale: *const ViewScaleDesc,
     layers: *const *const LayerHeader,
     layer_count: u32,
 ) -> OvrResult {
     guard_result(|| {
         // SAFETY: see the contract in `exports`.
-        unsafe { frame_loop::submit(&*find(session)?, frame_index, layers, layer_count) }
-            .map(|()| SUCCESS)
+        unsafe {
+            let view_scale = view_scale.as_ref().copied();
+            frame_loop::submit(
+                &*find(session)?,
+                frame_index,
+                view_scale,
+                layers,
+                layer_count,
+            )
+        }
+        .map(|()| SUCCESS)
     })
 }
 

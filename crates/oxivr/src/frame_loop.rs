@@ -1,22 +1,24 @@
 //! Wait, Begin, End and Submit. The lock order is written in `session`.
 #![cfg(windows)]
 
+use std::collections::BTreeMap;
 use std::ptr;
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 use openxr_sys as sys;
 use oxivr_core::abi::*;
+use oxivr_core::compose::{self, Eyes, Placed};
 use oxivr_core::frame::{CanBegin, FrameLoop, FrameTime};
-use oxivr_core::layers::{self, EyeLayer, clean_pose};
+use oxivr_core::layers::{Shape, clean_pose, read_list};
 use oxivr_core::names::STALL_LIMIT;
 use oxivr_core::stats::PerfSample;
-use oxivr_core::textures::clip_viewport;
 
-use crate::d3d11;
+use crate::compose::{Source, Target};
+use crate::d3d11::Picture;
 use crate::guard::{OvrError, Result};
-use crate::session::{Link, LinkKind, Session, display_lost, requested_minor};
-use crate::xr::now;
+use crate::session::{Link, Session, display_lost, requested_minor};
+use crate::xr::{now, pose_to_xr};
 
 fn alive(session: &Session) -> Result<()> {
     if session.is_closing() || session.tracker().is_lost() {
@@ -25,13 +27,14 @@ fn alive(session: &Session) -> Result<()> {
     Ok(())
 }
 
-/// No frame can be waited before the first texture chain brings the session of the game, so a frame
-/// call fails at once instead of waiting for one.
-fn need_chain(session: &Session) -> Result<()> {
-    if session.with_link(|link| link.kind)? != LinkKind::Game {
+/// Like in the original, a frame needs a texture chain or a mirror texture: the first one brings
+/// the device, and after the last one is gone the next may bring another. So a frame call fails at
+/// once.
+fn need_texture(session: &Session) -> Result<()> {
+    if !session.with_link(|_| session.in_use())? {
         return Err(OvrError::new(
             ERROR_NOT_INITIALIZED,
-            "a frame call came before the first texture chain",
+            "a frame call came while the game has no texture",
         ));
     }
     Ok(())
@@ -60,7 +63,7 @@ fn sleep_until_changed(
 /// `ovr_WaitToBeginFrame`
 pub fn wait(session: &Session, index: i64) -> Result<()> {
     alive(session)?;
-    need_chain(session)?;
+    need_texture(session)?;
     let mut last_wake = wait_turn(session)?;
     session.pump(false);
     start_or_stop(session)?;
@@ -135,7 +138,7 @@ fn start_or_stop(session: &Session) -> Result<()> {
 /// `ovr_BeginFrame`
 pub fn begin(session: &Session, index: i64) -> Result<()> {
     alive(session)?;
-    need_chain(session)?;
+    need_texture(session)?;
     let start = Instant::now();
     loop {
         let submit = session.submit_lock.lock().unwrap();
@@ -176,10 +179,11 @@ pub fn begin(session: &Session, index: i64) -> Result<()> {
 ///
 /// # Safety
 ///
-/// See [`layers::read`].
+/// See [`read_list`].
 pub unsafe fn end(
     session: &Session,
     index: i64,
+    view_scale: Option<ViewScaleDesc>,
     layers: *const *const LayerHeader,
     count: u32,
 ) -> Result<()> {
@@ -188,26 +192,19 @@ pub unsafe fn end(
     let time = session.frames.lock().unwrap().check_end(index);
     let time = time
         .map_err(|code| OvrError::new(code, "ovr_EndFrame: no frame with this index has begun"))?;
-    // SAFETY: the caller vouches for the list.
-    let layers = unsafe { layers::read(layers, count, requested_minor()) }.map_err(|code| {
-        let text = if code == ERROR_UNSUPPORTED {
-            "ovr_EndFrame: this kind of layer is not supported yet"
-        } else {
-            "ovr_EndFrame: bad layer"
-        };
-        OvrError::new(code, text)
-    })?;
     // Also for a frame that is dropped, so a mistake shows with the headset off too.
-    let layers = layers
-        .iter()
-        .flatten()
-        .map(|layer| Ok((layer, views(session, layer)?)))
-        .collect::<Result<Vec<_>>>()?;
+    // SAFETY: the caller vouches for the list.
+    let frame = unsafe { Frame::read(session, layers, count) }?;
 
     // Without a session the picture is dropped and its commit stays for the next frame.
     if time.in_session {
+        // Now, because `eye_poses` takes the link itself.
+        let (offsets, world_scale) = match view_scale {
+            Some(ViewScaleDesc { poses, scale }) => (poses.map(usable_pose), scale),
+            None => (session.eye_poses(), 1.0),
+        };
         session
-            .with_link(|link| show(session, link, &time, &layers))
+            .with_link(|link| show(session, link, &time, &frame, offsets, world_scale))
             .flatten()?;
         session.tracker().frame_accepted();
     }
@@ -221,129 +218,251 @@ pub unsafe fn end(
     Ok(())
 }
 
-type Views = [sys::CompositionLayerProjectionView; 2];
-
-/// Checks the chains and rectangles of a layer and builds its OpenXR views.
-fn views(session: &Session, layer: &EyeLayer) -> Result<Views> {
-    let chains = session.chains.lock().unwrap();
-    let view = |eye: usize| {
-        let chain = chains.get(&layer.textures[eye].addr()).ok_or_else(|| {
-            OvrError::new(
-                ERROR_INVALID_PARAMETER,
-                "ovr_EndFrame: a layer uses a texture chain that does not exist",
-            )
-        })?;
-        let runtime = chain.runtime.as_ref().ok_or_else(|| {
-            OvrError::new(
-                ERROR_INVALID_PARAMETER,
-                "ovr_EndFrame: a layer uses a depth chain as its picture",
-            )
-        })?;
-        if chain.ring.committed.is_none() {
-            return Err(OvrError::new(
-                ERROR_TEXTURE_SWAP_CHAIN_INVALID,
-                "ovr_EndFrame: a layer uses a texture chain that was never committed",
-            ));
-        }
-        let size = Sizei {
-            w: chain.desc.width,
-            h: chain.desc.height,
-        };
-        let rect = clip_viewport(layer.viewport[eye], size).map_err(|code| {
-            OvrError::new(code, "ovr_EndFrame: a viewport lies outside of its texture")
-        })?;
-        let (pose, replaced) = clean_pose(layer.render_pose[eye]);
-        if replaced {
-            crate::once!(LOG_INFO, "the game gave a render pose that is no pose");
-        }
-        let fov = layer.fov[eye];
-        Ok(sys::CompositionLayerProjectionView {
-            ty: sys::CompositionLayerProjectionView::TYPE,
-            next: ptr::null(),
-            pose: sys::Posef {
-                orientation: sys::Quaternionf {
-                    x: pose.orientation.x,
-                    y: pose.orientation.y,
-                    z: pose.orientation.z,
-                    w: pose.orientation.w,
-                },
-                position: sys::Vector3f {
-                    x: pose.position.x,
-                    y: pose.position.y,
-                    z: pose.position.z,
-                },
-            },
-            fov: sys::Fovf {
-                angle_left: -fov.left.atan(),
-                angle_right: fov.right.atan(),
-                angle_up: fov.up.atan(),
-                angle_down: -fov.down.atan(),
-            },
-            sub_image: sys::SwapchainSubImage {
-                swapchain: runtime.handle,
-                image_rect: sys::Rect2Di {
-                    offset: sys::Offset2Di {
-                        x: rect.pos.x,
-                        y: rect.pos.y,
-                    },
-                    extent: sys::Extent2Di {
-                        width: rect.size.w,
-                        height: rect.size.h,
-                    },
-                },
-                image_array_index: 0,
-            },
-        })
-    };
-    Ok([view(0)?, view(1)?])
+/// A pose that OpenXR takes.
+fn usable_pose(pose: Posef) -> Posef {
+    let (pose, replaced) = clean_pose(pose);
+    if replaced {
+        log_replaced_pose();
+    }
+    pose
 }
 
-/// Copies the new textures and ends the frame. A failed copy leaves the frame open, so the game
-/// may end it again.
+fn log_replaced_pose() {
+    crate::once!(LOG_INFO, "the game gave a pose that is no pose");
+}
+
+/// The layers of one `EndFrame` and what they show.
+#[derive(Default)]
+struct Frame {
+    layers: Vec<Placed>,
+    /// By the handle of the chain. The game may commit during the frame, so every chain is looked
+    /// at only once.
+    pictures: BTreeMap<usize, Picture>,
+}
+
+impl Frame {
+    /// Checks the layers and their chains in the order of the list; the first error wins.
+    ///
+    /// # Safety
+    ///
+    /// See [`read_list`].
+    unsafe fn read(
+        session: &Session,
+        layers: *const *const LayerHeader,
+        count: u32,
+    ) -> Result<Self> {
+        let bad = |code| OvrError::new(code, "ovr_EndFrame: bad layer");
+        let mut frame = Self::default();
+        // SAFETY: the caller vouches for the list.
+        let layers = unsafe { read_list(layers, count, requested_minor()) }.map_err(bad)?;
+        for (slot, layer) in layers.enumerate() {
+            let Some(layer) = layer.map_err(bad)? else {
+                continue;
+            };
+            let color = frame.look_up(session, layer.color)?;
+            let depth = match layer.depth {
+                Some(depth) => frame.look_up(session, depth)?,
+                None => Default::default(),
+            };
+            if layer.pose_replaced {
+                log_replaced_pose();
+            }
+            if let Shape::Eye { viewport, .. } = layer.shape
+                && viewport.iter().any(|v| v.size.w <= 0 || v.size.h <= 0)
+            {
+                crate::once!(
+                    LOG_INFO,
+                    "the eye layer in slot {slot} has an empty viewport and shows nothing there: \
+                     {viewport:?}"
+                );
+            }
+            frame.layers.push(Placed {
+                layer,
+                color,
+                depth,
+            });
+        }
+        Ok(frame)
+    }
+
+    /// Remembers the pictures of both eyes and gives their sizes.
+    fn look_up(&mut self, session: &Session, [left, right]: [SwapChain; 2]) -> Result<[Sizei; 2]> {
+        let mut size = |handle: SwapChain| {
+            if let Some(picture) = self.pictures.get(&handle.addr()) {
+                return Ok(picture.size);
+            }
+            let chains = session.chains.lock().unwrap();
+            let chain = chains.get(&handle.addr()).ok_or_else(|| {
+                OvrError::new(
+                    ERROR_INVALID_PARAMETER,
+                    "ovr_EndFrame: a layer uses a texture chain that does not exist",
+                )
+            })?;
+            let picture = chain.picture().ok_or_else(|| {
+                OvrError::new(
+                    ERROR_TEXTURE_SWAP_CHAIN_INVALID,
+                    "ovr_EndFrame: a layer uses a texture chain that was never committed",
+                )
+            })?;
+            let size = picture.size;
+            self.pictures.insert(handle.addr(), picture);
+            Ok(size)
+        };
+        Ok([size(left)?, size(right)?])
+    }
+
+    /// One entry per layer.
+    fn sources(&self, eye: usize) -> Vec<Source> {
+        let picture = |chains: [SwapChain; 2]| &self.pictures[&chains[eye].addr()];
+        self.layers
+            .iter()
+            .map(|Placed { layer, .. }| {
+                let color = picture(layer.color);
+                let depth = layer.depth.map(picture);
+                Source {
+                    flat: color.flat.clone(),
+                    cube: color.cube.clone(),
+                    depth: depth.and_then(|depth| depth.flat.clone()),
+                    depth_ms: depth.and_then(|depth| depth.multisampled.clone()),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Draws the layers into one picture per eye and ends the frame. An error before `xrEndFrame`
+/// leaves the frame open, so the game may end it again.
 fn show(
     session: &Session,
     link: &Link,
     time: &FrameTime,
-    layers: &[(&EyeLayer, Views)],
+    frame: &Frame,
+    offsets: [Posef; 2],
+    world_scale: f32,
 ) -> Result<()> {
-    let context = unsafe { link.device.GetImmediateContext() }.map_err(|error| {
-        OvrError::new(ERROR_SERVICE_ERROR, format!("GetImmediateContext: {error}"))
-    })?;
-    for (layer, _) in layers {
-        for texture in layer.textures {
-            d3d11::publish(session, &context, texture)?;
+    let layers = &frame.layers;
+    // A copy, so the game may destroy the mirror during the frame. The mirror keeps its last
+    // picture while the player does not see the game.
+    let mirror = session.mirror.lock().unwrap().clone();
+    let mirror = mirror.filter(|_| session.tracker().is_visible());
+    if layers.is_empty() {
+        if let Some(mirror) = &mirror {
+            let outputs = session.outputs.lock().unwrap();
+            let compositor = &outputs.as_ref().ok_or_else(display_lost)?.compositor;
+            compositor.with_state(|painter| painter.clear(&mirror.target(Recti::default())));
+        }
+        return end_frame(session, link, time, &[]);
+    }
+    // A picture that only follows the head stays steady when a frame is late.
+    let head_locked = compose::all_head_locked(layers);
+    let (space, head) = if head_locked {
+        (link.view_space, Posef::IDENTITY)
+    } else {
+        let location = session.locate(link, link.view_space, time.display);
+        let (head, _) = session.memory.lock().unwrap().head.update(&location);
+        (session.base_space(link), head.pose)
+    };
+    let eyes = Eyes {
+        head,
+        offsets,
+        world_scale,
+        fov: session.info.desc.default_eye_fov,
+        density: session.info.pixels_per_tan,
+        max_size: session.info.max_size,
+    };
+
+    let mut outputs = session.outputs.lock().unwrap();
+    let outputs = outputs.as_mut().ok_or_else(display_lost)?;
+    outputs.sweep(&session.xr);
+    // Both images come before the game's device is locked, because this may wait.
+    let mut acquire = |eye| {
+        let view = compose::output_view(layers, eye, &eyes);
+        let draws = compose::draws(layers, eye, &view, &eyes);
+        let needs_depth = compose::depth_test(layers) && draws.len() >= 2;
+        let image = outputs.acquire(session, link, eye, view.size, needs_depth)?;
+        Ok((view, draws, image, frame.sources(eye)))
+    };
+    let pictures = [acquire(0)?, acquire(1)?];
+
+    outputs.compositor.with_state(|painter| {
+        for copy in frame.pictures.values().filter_map(|p| p.copy.as_ref()) {
+            painter.copy(copy);
+        }
+        for (view, draws, image, sources) in &pictures {
+            let target = Target {
+                color: &image.color,
+                depth: image.depth.as_ref(),
+                part: Recti {
+                    pos: Vector2i::default(),
+                    size: view.size,
+                },
+            };
+            painter.clear(&target);
+            painter.draw(&target, view, draws, sources);
+        }
+        if let Some(mirror) = &mirror {
+            painter.clear(&mirror.target(Recti::default()));
+            for (eye, part, view) in compose::mirror_views(mirror.size, mirror.options, &eyes) {
+                let draws = compose::draws(layers, eye, &view, &eyes);
+                painter.draw(&mirror.target(part), &view, &draws, &pictures[eye].3);
+            }
+        }
+    });
+    outputs.release(session, 0)?;
+    outputs.release(session, 1)?;
+    {
+        let mut chains = session.chains.lock().unwrap();
+        for (handle, picture) in &frame.pictures {
+            if let Some(chain) = chains.get_mut(handle) {
+                chain.ring.shown(picture.commits);
+            }
         }
     }
 
-    let projections: Vec<_> = layers
-        .iter()
-        .enumerate()
-        .map(|(i, (layer, views))| sys::CompositionLayerProjection {
-            ty: sys::CompositionLayerProjection::TYPE,
-            next: ptr::null(),
-            layer_flags: if i == 0 {
-                sys::CompositionLayerFlags::EMPTY
-            } else {
-                sys::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA
+    let views = pictures.map(|(view, _, image, _)| sys::CompositionLayerProjectionView {
+        ty: sys::CompositionLayerProjectionView::TYPE,
+        next: ptr::null(),
+        pose: pose_to_xr(view.pose),
+        fov: sys::Fovf {
+            angle_left: -view.fov.left.atan(),
+            angle_right: view.fov.right.atan(),
+            angle_up: view.fov.up.atan(),
+            angle_down: -view.fov.down.atan(),
+        },
+        sub_image: sys::SwapchainSubImage {
+            swapchain: image.swapchain,
+            image_rect: sys::Rect2Di {
+                offset: sys::Offset2Di { x: 0, y: 0 },
+                extent: sys::Extent2Di {
+                    width: view.size.w,
+                    height: view.size.h,
+                },
             },
-            space: if layer.head_locked {
-                link.view_space
-            } else {
-                session.base_space(link)
-            },
-            view_count: views.len() as u32,
-            views: views.as_ptr(),
-        })
-        .collect();
-    let pointers: Vec<_> = projections
-        .iter()
-        .map(|layer| ptr::from_ref(layer).cast())
-        .collect();
+            image_array_index: 0,
+        },
+    });
+    let projection = sys::CompositionLayerProjection {
+        ty: sys::CompositionLayerProjection::TYPE,
+        next: ptr::null(),
+        layer_flags: sys::CompositionLayerFlags::EMPTY,
+        space,
+        view_count: views.len() as u32,
+        views: views.as_ptr(),
+    };
+    end_frame(session, link, time, &[(&raw const projection).cast()])
+}
+
+fn end_frame(
+    session: &Session,
+    link: &Link,
+    time: &FrameTime,
+    layers: &[*const sys::CompositionLayerBaseHeader],
+) -> Result<()> {
     session
         .watch(
             session
                 .xr
-                .end_frame(link.session, time, link.blend_mode, &pointers),
+                .end_frame(link.session, time, link.blend_mode, layers),
         )
         // The runtime would refuse a second try too, so the next one ends only our own frame.
         .inspect_err(|_| session.frames.lock().unwrap().detach_begun())
@@ -354,10 +473,11 @@ fn show(
 ///
 /// # Safety
 ///
-/// See [`layers::read`].
+/// See [`read_list`].
 pub unsafe fn submit(
     session: &Session,
     index: i64,
+    view_scale: Option<ViewScaleDesc>,
     layers: *const *const LayerHeader,
     count: u32,
 ) -> Result<()> {
@@ -379,7 +499,7 @@ pub unsafe fn submit(
     }
     let begun = session.frames.lock().unwrap().begun_index();
     // SAFETY: the caller vouches for the list. Without a begun frame, `end` refuses any index.
-    unsafe { end(session, begun.unwrap_or(index), layers, count) }?;
+    unsafe { end(session, begun.unwrap_or(index), view_scale, layers, count) }?;
     wait(session, index)?;
     let next = session.frames.lock().unwrap().advance();
     begin(session, next)

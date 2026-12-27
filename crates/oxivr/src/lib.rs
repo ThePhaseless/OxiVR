@@ -1,9 +1,11 @@
+pub mod compose;
 pub mod d3d11;
 pub mod exports;
 pub mod frame_loop;
 pub mod guard;
 pub mod input;
 pub mod log;
+pub mod output;
 pub mod session;
 pub mod swap;
 pub mod xr;

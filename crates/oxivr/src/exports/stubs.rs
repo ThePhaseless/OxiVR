@@ -1,4 +1,4 @@
-//! The exports that milestone 1 does not support, and the small ones with a fixed answer.
+//! The exports that are not supported yet, and the small ones with a fixed answer.
 
 use std::ffi::{c_char, c_void};
 
@@ -22,19 +22,15 @@ macro_rules! unsupported {
 
 // Mirror and swapchains of the other graphics APIs, Vulkan setup
 unsupported! {
-    ovr_CreateMirrorTextureDX
     ovr_CreateMirrorTextureGL
-    ovr_CreateMirrorTextureWithOptionsDX
     ovr_CreateMirrorTextureWithOptionsGL
     ovr_CreateMirrorTextureWithOptionsVk
-    ovr_GetMirrorTextureBufferDX
     ovr_GetMirrorTextureBufferGL
     ovr_GetMirrorTextureBufferVk
     ovr_CreateTextureSwapChainGL
     ovr_CreateTextureSwapChainVk
     ovr_GetTextureSwapChainBufferGL
     ovr_GetTextureSwapChainBufferVk
-    ovr_EnableExtension
     ovr_EnumerateInstanceExtensionProperties
     ovr_GetInstanceProcAddr
     ovr_GetInstanceExtensionsVk
@@ -44,7 +40,7 @@ unsupported! {
     ovr_SetSynchronizationQueueVk
 }
 
-// Sound, room, cameras, stencil
+// Sound, room, cameras
 unsupported! {
     ovr_GetAudioDeviceInGuid
     ovr_GetAudioDeviceInGuidStr
@@ -64,8 +60,6 @@ unsupported! {
     ovr_TestBoundaryPoint
     ovr_GetExternalCameras
     ovr_SetExternalCameraProperties
-    ovr_GetFovStencil
-    ovr_GetViewportStencil
 }
 
 // Controllers, tracking origin, hybrid apps, internal functions
@@ -139,29 +133,6 @@ const _: FnGetHmdColorDesc = ovr_GetHmdColorDesc;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ovr_GetHmdColorDesc(_: Session) -> HmdColorDesc {
     HmdColorDesc::default()
-}
-
-const _: FnDestroyMirrorTexture = ovr_DestroyMirrorTexture;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovr_DestroyMirrorTexture(_: Session, _mirror: *mut c_void) {}
-
-const _: FnIsExtensionSupported = ovr_IsExtensionSupported;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovr_IsExtensionSupported(
-    _: Session,
-    _extension: i32,
-    supported: *mut Bool,
-) -> OvrResult {
-    guard_result(|| {
-        if supported.is_null() {
-            return Err(OvrError::new(
-                ERROR_INVALID_PARAMETER,
-                "ovr_IsExtensionSupported: the output is NULL",
-            ));
-        }
-        unsafe { supported.write(0) };
-        Ok(SUCCESS)
-    })
 }
 
 // These are normally compiled into the game. Their large results need the real signatures.

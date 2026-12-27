@@ -14,7 +14,9 @@ use oxivr_core::abi::{
 };
 use oxivr_core::frame::FrameTime;
 use oxivr_core::optics;
+use oxivr_core::stencil::Mask;
 use windows::Win32::Foundation::{HMODULE, LUID};
+use windows::Win32::Graphics::Direct3D11::D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleFileNameW, GetModuleHandleExW, GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH,
@@ -159,6 +161,23 @@ pub fn pose_from_xr(pose: sys::Posef) -> abi::Posef {
     }
 }
 
+pub fn pose_to_xr(pose: abi::Posef) -> sys::Posef {
+    let (q, p) = (pose.orientation, pose.position);
+    sys::Posef {
+        orientation: sys::Quaternionf {
+            x: q.x,
+            y: q.y,
+            z: q.z,
+            w: q.w,
+        },
+        position: sys::Vector3f {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+        },
+    }
+}
+
 pub fn vector_from_xr(v: sys::Vector3f) -> Vector3f {
     Vector3f {
         x: v.x,
@@ -180,6 +199,8 @@ pub struct EyeViews {
 pub struct Xr {
     pub instance: sys::Instance,
     pub functions: Functions,
+    /// `None` when the runtime does not offer `XR_KHR_visibility_mask`.
+    visibility_mask: Option<pfn::GetVisibilityMaskKHR>,
 }
 
 impl Xr {
@@ -190,12 +211,18 @@ impl Xr {
         let create =
             unsafe { std::mem::transmute::<pfn::VoidFunction, pfn::CreateInstance>(create) };
 
-        let extensions = [
+        // An error is in the log, and `xrCreateInstance` tells whether the runtime works at all.
+        let offers_mask =
+            has_extension(get, sys::KHR_VISIBILITY_MASK_EXTENSION_NAME).unwrap_or(false);
+        let mut extensions = vec![
             sys::KHR_D3D11_ENABLE_EXTENSION_NAME.as_ptr().cast(),
             sys::KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME
                 .as_ptr()
                 .cast(),
         ];
+        if offers_mask {
+            extensions.push(sys::KHR_VISIBILITY_MASK_EXTENSION_NAME.as_ptr().cast());
+        }
         let info = sys::InstanceCreateInfo {
             ty: sys::InstanceCreateInfo::TYPE,
             next: ptr::null(),
@@ -227,6 +254,15 @@ impl Xr {
             Ok(functions) => Ok(Self {
                 instance,
                 functions,
+                visibility_mask: offers_mask
+                    .then(|| function(get, instance, "xrGetVisibilityMaskKHR\0").ok())
+                    .flatten()
+                    // SAFETY: OpenXR defines the type of the function with this name.
+                    .map(|function| unsafe {
+                        std::mem::transmute::<pfn::VoidFunction, pfn::GetVisibilityMaskKHR>(
+                            function,
+                        )
+                    }),
             }),
             Err(error) => {
                 if let Ok(destroy) = function(get, instance, "xrDestroyInstance\0") {
@@ -287,7 +323,8 @@ impl Xr {
         })
     }
 
-    pub fn recommended_sizes(&self, system: sys::SystemId) -> Result<[Sizei; 2]> {
+    /// The recommended and the largest image size of each eye.
+    pub fn view_sizes(&self, system: sys::SystemId) -> Result<([Sizei; 2], [Sizei; 2])> {
         let empty = sys::ViewConfigurationView {
             ty: sys::ViewConfigurationView::TYPE,
             next: ptr::null_mut(),
@@ -312,14 +349,20 @@ impl Xr {
                 )
             },
         )?;
-        let size = |view: &sys::ViewConfigurationView| Sizei {
+        let &[left, right] = &views[..] else {
+            return Err(two_views(views.len()));
+        };
+        let recommended = [left, right].map(|view| Sizei {
             w: view.recommended_image_rect_width as i32,
             h: view.recommended_image_rect_height as i32,
-        };
-        match &views[..] {
-            [left, right] => Ok([size(left), size(right)]),
-            _ => Err(two_views(views.len())),
-        }
+        });
+        // A runtime may name more than Direct3D 11 can do.
+        let limit = |pixels: u32| pixels.min(D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) as i32;
+        let max = [left, right].map(|view| Sizei {
+            w: limit(view.max_image_rect_width),
+            h: limit(view.max_image_rect_height),
+        });
+        Ok((recommended, max))
     }
 
     /// The runtime puts the mode that it prefers first.
@@ -481,6 +524,76 @@ impl Xr {
                 .then(|| views.map(|view| pose_from_xr(view.pose))),
         })
     }
+
+    /// The part of an eye's view that the lenses hide or show, or `None` when the runtime cannot
+    /// tell. The player can change it, so nobody keeps the answer.
+    pub fn visibility_mask(
+        &self,
+        session: sys::Session,
+        eye: u32,
+        mask_type: sys::VisibilityMaskTypeKHR,
+    ) -> Result<Option<Mask>> {
+        let Some(get) = self.visibility_mask else {
+            return Ok(None);
+        };
+        let mut data = sys::VisibilityMaskKHR {
+            ty: sys::VisibilityMaskKHR::TYPE,
+            next: ptr::null_mut(),
+            vertex_capacity_input: 0,
+            vertex_count_output: 0,
+            vertices: ptr::null_mut(),
+            index_capacity_input: 0,
+            index_count_output: 0,
+            indices: ptr::null_mut(),
+        };
+        check("xrGetVisibilityMaskKHR", unsafe {
+            get(session, VIEWS, eye, mask_type, &mut data)
+        })?;
+        let mut vertices = vec![sys::Vector2f::default(); data.vertex_count_output as usize];
+        let mut indices = vec![0; data.index_count_output as usize];
+        data.vertex_capacity_input = data.vertex_count_output;
+        data.vertices = vertices.as_mut_ptr();
+        data.index_capacity_input = data.index_count_output;
+        data.indices = indices.as_mut_ptr();
+        check("xrGetVisibilityMaskKHR", unsafe {
+            get(session, VIEWS, eye, mask_type, &mut data)
+        })?;
+        vertices.truncate(data.vertex_count_output as usize);
+        indices.truncate(data.index_count_output as usize);
+        Ok(Some(Mask {
+            vertices: vertices.into_iter().map(|v| [v.x, v.y]).collect(),
+            indices,
+        }))
+    }
+}
+
+/// Whether the runtime offers an instance extension. `name` ends with a zero byte.
+fn has_extension(get: pfn::GetInstanceProcAddr, name: &[u8]) -> Result<bool> {
+    let list = function(
+        get,
+        sys::Instance::NULL,
+        "xrEnumerateInstanceExtensionProperties\0",
+    )?;
+    // SAFETY: OpenXR defines the type of the function with this name.
+    let list = unsafe {
+        std::mem::transmute::<pfn::VoidFunction, pfn::EnumerateInstanceExtensionProperties>(list)
+    };
+    let empty = sys::ExtensionProperties {
+        ty: sys::ExtensionProperties::TYPE,
+        next: ptr::null_mut(),
+        extension_name: [0; sys::MAX_EXTENSION_NAME_SIZE],
+        extension_version: 0,
+    };
+    let offered = enumerate(
+        "xrEnumerateInstanceExtensionProperties",
+        empty,
+        |capacity, count, extensions| unsafe { list(ptr::null(), capacity, count, extensions) },
+    )?;
+    // The zero byte is compared too, so a longer name does not match.
+    Ok(offered.iter().any(|extension| {
+        let letters = extension.extension_name.iter().map(|&letter| letter as u8);
+        letters.take(name.len()).eq(name.iter().copied())
+    }))
 }
 
 fn two_views(count: usize) -> OvrError {

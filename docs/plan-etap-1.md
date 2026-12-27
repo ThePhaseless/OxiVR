@@ -267,7 +267,7 @@ Rules for all code:
 - An OpenXR call failed when its result is negative. Positive results such as `XR_FRAME_DISCARDED` or `XR_SESSION_NOT_FOCUSED` are successes. The one place where a positive result needs its own treatment is `image_wait` (step 3).
 - **No Rust type of ours calls an OpenXR destroy function in `Drop`.** `xrDestroySession` also destroys the session's swapchains and spaces, and `xrDestroyInstance` also destroys the action set. A `Drop` that runs later would use a dead handle. Destroy calls are written out at the few places that this plan names.
 - No code or comment text from the Meta SDK. Our names are Rust style (`SessionStatus`, `is_visible`); a doc comment gives the LibOVR name.
-- Read-only references, for checking only, nothing is copied: `/tmp/revive-review.AhzC/sdk/LibOVR/Include`, `/tmp/revive-review.AhzC/sdk/LibOVR/Shim/OVR_CAPI_Prototypes.h`, and for non-public signatures `LibOVRProxy/OVR_CAPI.cpp` of the old MIT program in `/home/ubuntu/.t3/worktrees/Revived/t3-a155720b-1035cee94c533454`. XRMimic's source is in `/tmp/oxivr-sim/XRMimic`.
+- Read-only references, for checking only, nothing is copied: (local copy), (local copy), and for non-public signatures `LibOVRProxy/OVR_CAPI.cpp` of the old MIT program in (local copy). XRMimic's source is in (local copy).
 
 ### Step 1. Workspace (U1)
 
