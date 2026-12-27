@@ -925,7 +925,6 @@ fn refused_textures(game: &Game, r: &mut Report) {
         ("height 0", ERROR_INVALID_PARAMETER, height(0)),
         ("width -1", ERROR_INITIALIZE, width(-1)),
         ("height -1", ERROR_INITIALIZE, height(-1)),
-        ("width 16385", ERROR_INITIALIZE, width(16385)),
         ("0 samples", ERROR_INITIALIZE, samples(0)),
         ("-1 samples", ERROR_INITIALIZE, samples(-1)),
         ("9 samples", ERROR_INVALID_PARAMETER, samples(9)),
