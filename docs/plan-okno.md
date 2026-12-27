@@ -24,7 +24,7 @@ The look follows a page that the owner approved. "The design" means that page. I
 2. **The window is dark while a game fills it.** Reactor sets the theme per window only (`native/winui/window/mod.rs:264`), and the caption buttons lie on the cover. The theme changes when the cover has finished growing and back when it starts to leave, so the shelf never flashes.
 3. **The growing cover is a 16:9 rectangle that covers the window, in a `Canvas`.** Scale is then uniform, so it lies exactly on its tile. A `Grid` would clip it before the scale.
 4. **Card material:** `Color::argb(0xD1, 36, 36, 38)`, the dark value of the design. `SystemBackdropElement` shows the desktop behind the window, not the cover.
-5. **Own icons are SVG texts in `Image::source_svg`** with the colour written into them. `PathIcon` has no foreground property and draws only fills.
+5. **Own drawings are SVG texts in `Image::source_svg`** with the colour written into them. `PathIcon` has no foreground property and draws only fills.
 6. **No `ContentDialog` anywhere.** Rename is a `TextBox` in the tile, Remove acts at once as in the design, and errors go into an `InfoBar` below the title bar. This removes the known crash at closing.
 7. **Which load of `LibOVRRT64_1.dll` belongs to the OpenXR runtime: the caller decides, never the asked path.** The game's shim and Meta's runtime can ask for the very same file, so the path says nothing. The hook leaves a load alone when one of two libraries is on the call stack of the loading thread:
    - **our own OpenXR loader**, `openxr_loader.dll` beside `oxivr.dll`. It loads the runtime inside `xrCreateInstance`, on the calling thread.
@@ -83,7 +83,7 @@ The look follows a page that the owner approved. "The design" means that page. I
 - Without any default in Windows and without a choice, the title bar shows `OpenXR` with a warning and the tooltip `NoRuntime`.
 - `Dziennik` in the drop-down opens the log folder.
 - The card shows log times in the player's local time. The log files stay in UTC.
-- Windows' setting "no animations" also stops the shimmer and the beating skull. The skeleton then shows still bones.
+- Windows' setting "no animations" also stops the shimmer and the beating cross. The skeleton then shows still bones.
 - The scroll bar of the shelf lies over the margin and takes no width from the covers.
 
 ## 2. Files
@@ -328,7 +328,7 @@ Unit tests for Windows: own process is found in its own folder and not in anothe
 | Veil over an open cover | From top to bottom: black 55 %, clear from 22 % to 45 %, black 60 %; it fades in 0.3 s |
 | Card | Radius 8, border 1 in `rgb(255 255 255 / 8 %)`, shadow. It comes up by 24 with a fade of 0.25 s, 0.15 s after the cover began to grow |
 | Top line of the card | At least 64 high, padding 12, at the left 20, gap 8. Name semibold 20/28 in the display font, one line with an ellipsis |
-| Buttons of the card | 32 high, radius 4, padding 5 and 12, icon and word 8 apart. Kill: padding 5 and 8, the word 8 after the skull. The arrow of Retry: padding 7 at the sides |
+| Buttons of the card | 32 high, radius 4, padding 5 and 12, icon and word 8 apart. Kill: padding 5 and 8, the word 8 after the cross. The arrow of Retry: padding 7 at the sides |
 | Steps | Padding 4 above, 28 at the sides (narrow 18), 20 below (narrow 18). Circles of 40 with a border of 1.5, icon 20; ring of 50 around the running one, 2 thick. Lines 2 high, 8 of space at both ends, filled in 0.45 s |
 | Log | Line of 1 above it, padding 12, at the left 20. Monospace 12/18, muted, errors critical, at most 112 high. Copy and folder are subtle buttons of 40x36 at the top right |
 | Cover | Grows in 0.5 s, goes back in 0.32 s. Zoom of the picture 1.14, 1.10, 1.06, 1.03 for steps 0 to 3, 1.0 when the game runs, 1.10 for an error |
@@ -387,17 +387,9 @@ pub struct View { rows, runtimes: Vec<Runtime> /* all, the lists use `shown` */,
 
 **`icons.rs`:** `Drawings`, which makes an SVG from a shape, a colour and a size and keeps it, and `Palette` by colour scheme: text, on-accent (white in light, black in dark), warning (`#9d5d00` / `#fce100`), accent (`UISettings::GetColorValue`, `AccentDark1` in light, `AccentLight2` in dark, read again when the scheme changes). `viewBox="0 0 20 20"`:
 
-```text
-HEADSET  M4.2 5.6H15.8A2.7 2.7 0 0 1 18.5 8.3V11.7A2.7 2.7 0 0 1 15.8 14.4H13.9C13.3 14.4 12.7 14.15 12.25 13.72L11.3 12.8A1.9 1.9 0 0 0 8.7 12.8L7.75 13.72C7.3 14.15 6.7 14.4 6.1 14.4H4.2A2.7 2.7 0 0 1 1.5 11.7V8.3A2.7 2.7 0 0 1 4.2 5.6Z
-CROSSED  two strokes of 1.1, then the line with 1.3 and round ends:
-         M11.85 5.6H4.2A2.7 2.7 0 0 0 1.5 8.3V11.7A2.7 2.7 0 0 0 3.23 14.22
-         M16.77 5.78A2.7 2.7 0 0 1 18.5 8.3V11.7A2.7 2.7 0 0 1 15.8 14.4H13.9C13.3 14.4 12.7 14.15 12.25 13.72L11.3 12.8A1.9 1.9 0 0 0 10.24 12.3
-         M3.5 16.5L16.5 3.5
-SKULL    (fill-rule evenodd) M10 1.7C5.7 1.7 2.6 4.7 2.6 8.5C2.6 10.9 3.75 12.65 5.4 13.7V16C5.4 16.95 6.15 17.7 7.1 17.7H7.75V15.9A.55 .55 0 0 1 8.85 15.9V17.7H11.15V15.9A.55 .55 0 0 1 12.25 15.9V17.7H12.9C13.85 17.7 14.6 16.95 14.6 16V13.7C16.25 12.65 17.4 10.9 17.4 8.5C17.4 4.7 14.3 1.7 10 1.7ZM6.9 7.2A1.8 1.8 0 1 1 6.9 10.8A1.8 1.8 0 1 1 6.9 7.2ZM13.1 7.2A1.8 1.8 0 1 1 13.1 10.8A1.8 1.8 0 1 1 13.1 7.2ZM10 10.7L11.15 12.8H8.85Z
-WINDOWS  M2.5 2.5h7v7h-7zM10.5 2.5h7v7h-7zM2.5 10.5h7v7h-7zM10.5 10.5h7v7h-7z
-```
+**All icons come from the icon font of Windows 11** (Segoe Fluent Icons), as the owner asked after the first pictures: headset F119 (`HMD`), a small EB90 on it when the headset is not connected, E770 for the runtime of Windows, and the cross E711 for Kill, because the font has no skull.
 
-The pale headset is `HEADSET` as a stroke of 1.1 with opacity 0.5. The dashed outline of the skeleton is also an SVG: one `rect` with a corner radius of 6, inset by half of its stroke of 1.5, with a `stroke-dasharray`. Its `viewBox` is the size of the picture from `Layout`, so the dashes never stretch; it is made anew when that size changes. All other icons are `FontIcon`s: play E768, plus E710, more E712, chevron E70D, log E9F9, folder E838, copy E8C8, show E8A7, retry E72C, check E73E, cross E711, warning E7BA, disk away E8CD, being updated E895, steps E7FC, E71B, E7F4.
+The pale headset has half of the opacity. The dashed outline of the skeleton is an SVG: one `rect` with a corner radius of 6, inset by half of its stroke of 1.5, with a `stroke-dasharray`. Its `viewBox` is the size of the picture from `Layout`, so the dashes never stretch; it is made anew when that size changes. All other icons are `FontIcon`s: play E768, plus E710, more E712, chevron E70D, log E9F9, folder E838, copy E8C8, show E8A7, retry E72C, check E73E, cross E711, warning E7BA, disk away E8CD, being updated E895, steps E7FC, E71B, E7F4.
 
 **`window.rs`:** size 960x600, at least 480x420, Mica, class name for the open copy `WinUIDesktopWin32WindowClass` with the title. What the trial has shown to work or to be needed:
 
@@ -424,9 +416,9 @@ Order in one `Grid`, from below: shelf (margin top 48), `Canvas` with the cover,
 **`card.rs`**
 
 - Cover: sharp picture and five backdrops, each in a `Border` with `opacity_transition(1 s)`, plus the slow zoom of the table. Until the backdrops arrive the sharp one shows.
-- Card: it is a tab stop and takes the focus, so a held Enter cannot reach Kill. Top line: name and buttons. Kill is red (`ResourceOverrides`: c42b1c, b3271a, a4170b, white text) with the skull.
+- Card: it is a tab stop and takes the focus, so a held Enter cannot reach Kill. Top line: name and buttons. Kill is red (`ResourceOverrides`: c42b1c, b3271a, a4170b, white text) with the cross.
 - **Buttons of a `Going` game follow `start::plays(done, had_window)`.** False: Kill alone, and one click kills. True: Kill and Show; the first click on Kill shows its word, the second one kills, and a lost focus takes the word away. When the change to `true` arrives between two clicks, the next click counts as the first.
-- **While Kill shows its word the skull beats**, as in the design: it lies in a `Border` whose `scale` changes between 1 and 1.18 with `scale_transition(600 ms)`, driven by a timer of its own with the same length. Without animations it stays still.
+- **While Kill shows its word the cross beats**, as in the design: it lies in a `Border` whose `scale` changes between 1 and 1.18 with `scale_transition(600 ms)`, driven by a timer of its own with the same length. Without animations it stays still.
 - Steps: circles with an accent layer that fades in, the `ProgressRing` around the running one, lines that fill from the left (scale and translation of the same length, fixed width from `Layout`), driven by `start::next` with a 300 ms timer. An error is drawn at once, border and icon with the critical brush. **Tooltip and name of the four steps:** `StepGame`, `OxiVR` (`TITLE`), the name of the runtime that the title bar shows for this game, `StepHeadset`.
 - Running after half step 7: only name, Kill, Show. Flat and `done` 2 or 3 with a window: decision 11, the steps stay. Idle after a normal end: name and Play.
 - Error: the reason, then the log lines in Consolas (decision 22), scrolled to the end, copy (UTF-16 with mark into `clip.exe`), log folder, and Retry. With `still_runs`: Kill (second click needed) and Show instead of Retry.
@@ -538,7 +530,7 @@ Then each PNG of the artifact `window` is compared with the same state of the de
 
 Before the push: `git grep` for user names, home and temp paths finds nothing new, and no game, runtime or driver name stands in a condition.
 
-For a person with Windows 11: Mica, smooth growth, shimmer and beating skull, high contrast, a screen reader; SteamVR, Virtual Desktop and Meta as runtimes; the headset icon while plugging in and out; **a VR game of Steam that OxiVR does not know, played for a few minutes, first with the OxiVR window behind it and then with that window in front: it is not interrupted**; a start from SteamVR's library; a game with an optional VR mode, started without a headset; a game on SDK 1.64 without Meta's software.
+For a person with Windows 11: Mica, smooth growth, shimmer and beating cross, high contrast, a screen reader; SteamVR, Virtual Desktop and Meta as runtimes; the headset icon while plugging in and out; **a VR game of Steam that OxiVR does not know, played for a few minutes, first with the OxiVR window behind it and then with that window in front: it is not interrupted**; a start from SteamVR's library; a game with an optional VR mode, started without a headset; a game on SDK 1.64 without Meta's software.
 
 ## 5. Risks
 

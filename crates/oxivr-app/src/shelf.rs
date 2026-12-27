@@ -296,11 +296,8 @@ impl Window {
         let colours = &self.colours;
         let badge: Option<(View, &str, Color)> = if row.run.is_played() {
             let name = self.text(Label::RunsNow);
-            let icon = self
-                .drawings
-                .icon(icons::HEADSET, colours.on_accent, 20.0)
-                .automation_name(name)
-                .automation_id("badge");
+            let icon =
+                named_glyph(icons::HEADSET, name, 20.0, colours.on_accent).automation_id("badge");
             Some((icon.into(), name, colours.accent))
         } else if row.run.is_running() {
             let name = self.text(Label::StartsNow);
@@ -350,7 +347,7 @@ impl Window {
 
     /// The runtime of a game that has its own.
     fn pill(&self, row: &Row, width: f64) -> View {
-        let icon = self.drawings.icon(icons::HEADSET, WHITE, 14.0);
+        let icon = glyph(icons::HEADSET, 14.0).foreground(WHITE);
         // Without the sides, the icon and the space behind it.
         let most = (width - 54.0 - 16.0 - 20.0).max(1.0);
         let name = TextBlock::new()

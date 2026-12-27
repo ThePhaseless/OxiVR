@@ -251,11 +251,11 @@ impl Window {
         const OVER: Color = Color::rgb(0xb3, 0x27, 0x1a);
         const SURE: Color = Color::rgb(0xa4, 0x17, 0x0b);
         let size = if open.is_beating { 1.18 } else { 1.0 };
-        let skull = Border::new()
+        let cross = Border::new()
             .scale(size, size)
             .scale_transition(self.time(BEAT))
-            .content(self.drawings.icon(icons::SKULL, WHITE, 20.0));
-        let mut parts: Vec<View> = vec![skull.into()];
+            .content(glyph(icons::CROSS, 16.0).foreground(WHITE));
+        let mut parts: Vec<View> = vec![cross.into()];
         if open.is_sure {
             parts.push(word(self.text(Label::Kill)).foreground(WHITE).into());
         }
@@ -378,19 +378,9 @@ impl Window {
         };
         let state_text = self.text(state);
         let id = format!("step{step}");
-        let icon: View = match icons::STEPS.get(step) {
-            Some(icon) => named_glyph(icon, name, 20.0, colour)
-                .automation_id(id)
-                .automation_help_text(state_text)
-                .into(),
-            None => self
-                .drawings
-                .icon(icons::HEADSET, colour, 20.0)
-                .automation_name(name)
-                .automation_id(id)
-                .automation_help_text(state_text)
-                .into(),
-        };
+        let icon = named_glyph(icons::STEPS[step], name, 20.0, colour)
+            .automation_id(id)
+            .automation_help_text(state_text);
         let circle = || Border::new().corner_radius(20.0);
         let outline = match state {
             Label::StepFailed => colours.critical,

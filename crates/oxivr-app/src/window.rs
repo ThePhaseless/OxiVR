@@ -53,7 +53,7 @@ const LEAVE: Duration = Duration::from_millis(320);
 const CARD: Duration = Duration::from_millis(150);
 /// Between two half steps of a start.
 const STEP: Duration = Duration::from_millis(300);
-/// The skull beats while Kill waits for the second click.
+/// The cross beats while Kill waits for the second click.
 pub const BEAT: Duration = Duration::from_millis(600);
 /// The light band runs over the skeleton once.
 pub const BAND: Duration = Duration::from_millis(1100);
@@ -226,7 +226,7 @@ pub struct Open {
     pub is_settled: bool,
     /// The next click on Kill ends the game.
     pub is_sure: bool,
-    /// The skull is large now.
+    /// The cross is large now.
     pub is_beating: bool,
     /// Kill was clicked, so the cover goes back when the game has ended.
     is_ending: bool,
@@ -1182,9 +1182,8 @@ impl Window {
             true => Thickness::new(10.0, 0.0, 8.0, 0.0),
             false => Thickness::new(14.0, 0.0, -4.0, 0.0),
         };
-        let logo = self
-            .drawings
-            .icon(icons::HEADSET, self.colours.accent, 20.0)
+        let logo = glyph(icons::HEADSET, 20.0)
+            .foreground(self.colours.accent)
             .margin(margin);
         let bar = TitleBar::new()
             .vertical_alignment(VerticalAlignment::Top)
@@ -1210,28 +1209,42 @@ impl Window {
         let runtime = self.runtime(chosen);
         let name = self.runtime_name(chosen);
         let colours = &self.colours;
-        let (shape, colour, headset) = match view.headset {
+        let (colour, headset) = match view.headset {
             None => {
                 let pale = Color {
                     a: colours.text.a / 2,
                     ..colours.text
                 };
-                (icons::HEADSET_OUTLINE, pale, None)
+                (pale, None)
             }
-            Some(true) => (icons::HEADSET, colours.text, Some(Label::HeadsetOn)),
-            Some(false) => (
-                icons::HEADSET_CROSSED,
-                colours.warning,
-                Some(Label::HeadsetOut),
-            ),
+            Some(true) => (colours.text, Some(Label::HeadsetOn)),
+            Some(false) => (colours.muted, Some(Label::HeadsetOut)),
         };
+        let mut goggles: Vec<View> = vec![
+            glyph(icons::HEADSET, 20.0)
+                .foreground(colour)
+                .margin(Thickness::new(0.0, 0.0, 4.0, 0.0))
+                .into(),
+        ];
+        if view.headset == Some(false) {
+            goggles.push(
+                glyph(icons::OUT, 10.0)
+                    .foreground(colours.warning)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .vertical_alignment(VerticalAlignment::Bottom)
+                    .into(),
+            );
+        }
         let warning = match runtime {
             None if chosen.is_none() => Some(Label::NoRuntime),
             Some(runtime) if runtime.library.is_some() => None,
             _ => Some(Label::RuntimeBroken),
         };
         let mut parts: Vec<View> = vec![
-            self.drawings.icon(shape, colour, 22.0).into(),
+            Grid::new()
+                .vertical_alignment(VerticalAlignment::Center)
+                .children(goggles)
+                .into(),
             TextBlock::new()
                 .text(&name)
                 .font_size(12.0)
@@ -1347,22 +1360,18 @@ impl Window {
             let is_chosen = is_chosen(runtime, chosen);
             let is_broken = runtime.library.is_none();
             let key = format!("list {}", runtime.file.display());
-            let mark = if starts {
+            let mark: Option<View> = if starts {
                 is_chosen.then(|| {
-                    let icon = icons::HEADSET_OUTLINE;
-                    self.drawings.icon(icon, self.colours.muted, 14.0)
+                    glyph(icons::HEADSET, 14.0)
+                        .foreground(self.colours.muted)
+                        .into()
                 })
             } else {
                 runtime.is_default.then(|| {
-                    let icon = icons::WINDOWS;
-                    let icon = self.drawings.icon(icon, self.colours.muted, 14.0);
-                    icon.automation_name(self.text(Label::WindowsDefault))
+                    let name = self.text(Label::WindowsDefault);
+                    named_glyph(icons::SYSTEM, name, 14.0, self.colours.muted).tooltip(name)
                 })
             };
-            let mark: Option<View> = mark.map(|mark| match starts {
-                true => mark.into(),
-                false => mark.tooltip(self.text(Label::WindowsDefault)),
-            });
             // The mark, the warning and the play icon take 14 and 8 of space each.
             let icons_count = [mark.is_some(), is_broken, starts];
             let icons_width = 22.0 * icons_count.iter().filter(|is| **is).count() as f64;

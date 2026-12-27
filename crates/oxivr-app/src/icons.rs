@@ -1,4 +1,5 @@
-//! The colours of the window, its own icons, and the pictures that it draws itself.
+//! The colours of the window, the icons of Windows that it shows, and the pictures that it draws
+//! itself.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -73,14 +74,12 @@ pub const WHITE: Color = Color::rgb(255, 255, 255);
 /// What lies on a cover: the play circle, its arrow and the pill.
 pub const ON_COVER: Color = Color::argb(184, 20, 20, 22);
 
-// The own icons, 20 wide and high. `COLOUR` stands for their colour.
-pub const HEADSET: &str = r#"<path fill="COLOUR" d="M4.2 5.6H15.8A2.7 2.7 0 0 1 18.5 8.3V11.7A2.7 2.7 0 0 1 15.8 14.4H13.9C13.3 14.4 12.7 14.15 12.25 13.72L11.3 12.8A1.9 1.9 0 0 0 8.7 12.8L7.75 13.72C7.3 14.15 6.7 14.4 6.1 14.4H4.2A2.7 2.7 0 0 1 1.5 11.7V8.3A2.7 2.7 0 0 1 4.2 5.6Z"/>"#;
-pub const HEADSET_OUTLINE: &str = r#"<path fill="none" stroke="COLOUR" stroke-width="1.1" d="M4.2 5.6H15.8A2.7 2.7 0 0 1 18.5 8.3V11.7A2.7 2.7 0 0 1 15.8 14.4H13.9C13.3 14.4 12.7 14.15 12.25 13.72L11.3 12.8A1.9 1.9 0 0 0 8.7 12.8L7.75 13.72C7.3 14.15 6.7 14.4 6.1 14.4H4.2A2.7 2.7 0 0 1 1.5 11.7V8.3A2.7 2.7 0 0 1 4.2 5.6Z"/>"#;
-pub const HEADSET_CROSSED: &str = r#"<path fill="none" stroke="COLOUR" stroke-width="1.1" d="M11.85 5.6H4.2A2.7 2.7 0 0 0 1.5 8.3V11.7A2.7 2.7 0 0 0 3.23 14.22"/><path fill="none" stroke="COLOUR" stroke-width="1.1" d="M16.77 5.78A2.7 2.7 0 0 1 18.5 8.3V11.7A2.7 2.7 0 0 1 15.8 14.4H13.9C13.3 14.4 12.7 14.15 12.25 13.72L11.3 12.8A1.9 1.9 0 0 0 10.24 12.3"/><path fill="none" stroke="COLOUR" stroke-width="1.3" stroke-linecap="round" d="M3.5 16.5L16.5 3.5"/>"#;
-pub const SKULL: &str = r#"<path fill="COLOUR" fill-rule="evenodd" d="M10 1.7C5.7 1.7 2.6 4.7 2.6 8.5C2.6 10.9 3.75 12.65 5.4 13.7V16C5.4 16.95 6.15 17.7 7.1 17.7H7.75V15.9A.55 .55 0 0 1 8.85 15.9V17.7H11.15V15.9A.55 .55 0 0 1 12.25 15.9V17.7H12.9C13.85 17.7 14.6 16.95 14.6 16V13.7C16.25 12.65 17.4 10.9 17.4 8.5C17.4 4.7 14.3 1.7 10 1.7ZM6.9 7.2A1.8 1.8 0 1 1 6.9 10.8A1.8 1.8 0 1 1 6.9 7.2ZM13.1 7.2A1.8 1.8 0 1 1 13.1 10.8A1.8 1.8 0 1 1 13.1 7.2ZM10 10.7L11.15 12.8H8.85Z"/>"#;
-pub const WINDOWS: &str = r#"<path fill="COLOUR" d="M2.5 2.5h7v7h-7zM10.5 2.5h7v7h-7zM2.5 10.5h7v7h-7zM10.5 10.5h7v7h-7z"/>"#;
-
 // The icons of Windows' own font.
+pub const HEADSET: &str = "\u{F119}";
+/// Lies on the headset that is not connected.
+pub const OUT: &str = "\u{EB90}";
+/// The runtime that Windows uses.
+pub const SYSTEM: &str = "\u{E770}";
 pub const PLAY: &str = "\u{E768}";
 pub const PLUS: &str = "\u{E710}";
 pub const MORE: &str = "\u{E712}";
@@ -95,8 +94,8 @@ pub const CROSS: &str = "\u{E711}";
 pub const WARNING: &str = "\u{E7BA}";
 pub const AWAY: &str = "\u{E8CD}";
 pub const UPDATING: &str = "\u{E895}";
-/// The first three steps: the game, OxiVR and OpenXR.
-pub const STEPS: [&str; 3] = ["\u{E7FC}", "\u{E71B}", "\u{E7F4}"];
+/// The four steps: the game, OxiVR, OpenXR and the headset.
+pub const STEPS: [&str; 4] = ["\u{E7FC}", "\u{E71B}", "\u{E7F4}", HEADSET];
 
 const ICON_FONT: &str = "Segoe Fluent Icons, Segoe MDL2 Assets";
 
@@ -131,21 +130,6 @@ const KEPT: usize = 200;
 pub struct Drawings(RefCell<HashMap<String, EncodedImage>>);
 
 impl Drawings {
-    /// One of our own icons.
-    pub fn icon(&self, shape: &str, colour: Color, size: f64) -> Image {
-        let shape = shape.replace("COLOUR", &hex(colour));
-        let opacity = f64::from(colour.a) / 255.0;
-        self.image(format!(
-            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'>\
-             <g opacity='{opacity:.3}'>{shape}</g></svg>"
-        ))
-        .stretch(Stretch::Uniform)
-        .width(size)
-        .height(size)
-        .horizontal_alignment(HorizontalAlignment::Center)
-        .vertical_alignment(VerticalAlignment::Center)
-    }
-
     /// The dashed outline of the tile that adds a game.
     pub fn dashes(&self, (width, height): (f64, f64), colour: Color) -> Image {
         const STROKE: f64 = 1.5;
@@ -239,8 +223,5 @@ mod tests {
     #[test]
     fn colours_as_svg_wants_them() {
         assert_eq!(hex(Color::argb(1, 0, 0x9d, 255)), "#009dff");
-        for shape in [HEADSET, HEADSET_OUTLINE, HEADSET_CROSSED, SKULL, WINDOWS] {
-            assert!(shape.contains("COLOUR"));
-        }
     }
 }
