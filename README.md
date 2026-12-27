@@ -6,9 +6,9 @@ OxiVR uruchamia gry z biblioteki Oculusa na PC na goglach innych firm. Podstawia
 
 Trwa etap 2 z 8. OxiVR obsługuje na razie tylko naszą grę testową: pozycję głowy i dłoni oraz pełny obraz w Direct3D 11, czyli wszystkie publiczne rodzaje warstw, głębię, podgląd na monitorze i siatkę pola widzenia. Nie ma jeszcze przycisków, wibracji, dźwięku ani instalatora, więc prawdziwe gry nie zadziałają.
 
-Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Na XRMimic, czyli udawanych goglach, przechodzi 12 z 14 testów obrazu, ruchu i stanu sesji. Dwa pozostałe (brak gogli i różne pola widzenia oczu) czekają na funkcje, których XRMimic jeszcze nie ma: [ci/XRMIMIC.md](ci/XRMIMIC.md). Do tego czasu zadanie `windows` jest czerwone.
+Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Na XRMimic, czyli udawanych goglach, przechodzą wszystkie testy obrazu, ruchu i stanu sesji. Wymagania wobec XRMimic opisuje [ci/XRMIMIC.md](ci/XRMIMIC.md).
 
-Obraz z etapu 2 nie był jeszcze sprawdzony na goglach. Etap skończy się, gdy na GitHub Actions przejdą testy `picture`, `picture_minor_24` i `room` oraz te same 12 testów co wcześniej, a człowiek obejrzy pokój testowy w goglach.
+Obraz z etapu 2 nie był jeszcze sprawdzony na goglach. Etap skończy się, gdy całe zadanie `windows` w GitHub Actions przejdzie, a człowiek obejrzy pokój testowy w goglach.
 
 | Część | Zadanie |
 |---|---|
