@@ -331,6 +331,8 @@ mod tests {
         let frame = pictures.frame(&cover).unwrap();
         let red = pictures.filled(&frame, (2, 1)).unwrap();
         assert_eq!(red.pixels, [[0, 0, 255, 255], [0, 0, 0, 255]]);
+        // It keeps the file open, and the folder goes at the end.
+        drop(frame);
 
         let game = |wide: Option<&PathBuf>, state| Game {
             key: String::new(),
