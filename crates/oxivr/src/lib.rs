@@ -6,6 +6,7 @@ pub mod guard;
 pub mod input;
 pub mod log;
 pub mod output;
+pub mod pad;
 pub mod session;
 pub mod swap;
 pub mod xr;

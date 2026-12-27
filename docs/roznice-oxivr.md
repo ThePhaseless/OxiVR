@@ -1,26 +1,26 @@
 # Różnice między OxiVR a oprogramowaniem Mety
 
-Stan: etap 2. Punktem odniesienia jest biblioteka Mety w wersji 210, opisana w [zachowanie-libovr.md](zachowanie-libovr.md). Etapy M1–M8 opisuje [plan-etap-1.md](plan-etap-1.md), a etap 2 dokładniej [plan-etap-2.md](plan-etap-2.md).
+Stan: etap 3. Punktem odniesienia jest biblioteka Mety w wersji 210, opisana w [zachowanie-libovr.md](zachowanie-libovr.md). Etapy M1–M8 opisuje [plan-etap-1.md](plan-etap-1.md), a etapy 2 i 3 dokładniej [plan-etap-2.md](plan-etap-2.md) i [plan-etap-3.md](plan-etap-3.md).
 
 Kolumna „Do kiedy” mówi, co dalej z różnicą:
 
-- **M3–M5**: ten etap ją usuwa albo rozstrzyga.
+- **M4, M5**: ten etap ją usuwa albo rozstrzyga.
 - **etap nieustalony**: plan nie mówi, kiedy się nią zajmiemy.
 - **stała**: zostaje, bo tak wybraliśmy albo OpenXR nie daje innej możliwości.
 - **oryginał nieznany**: nie wiemy, co robi biblioteka Mety, więc przyjęliśmy bezpieczne zachowanie. Zmienimy je, gdy poznamy oryginał.
 
 ## Czego jeszcze nie ma
 
-55 funkcji zwraca -1009 z tekstem „is not supported yet” i zostawia wpis w dzienniku. Pierwsze trzy wiersze tabeli mówią, które to są.
+23 funkcje zwracają -1009 z tekstem „is not supported” i zostawiają wpis w dzienniku. Mówią o nich trzy pierwsze wiersze tabeli.
 
 | Różnica | Do kiedy |
 |---|---|
-| Przyciski (`ovr_GetInputState`), wibracje, dźwięk, granice pokoju, środek pokoju | M3 |
-| Tekstury i podgląd na monitorze w OpenGL i Vulkan. Kolejka Direct3D 12 w `ovr_CreateTextureSwapChainDX` i w funkcjach podglądu też daje -1009. | M4 |
-| Kamery zewnętrzne, aplikacje hybrydowe, dłonie, opis kolorów gry (`ovr_SetClientColorDesc`) i funkcje spoza publicznych nagłówków | etap nieustalony |
-| Funkcje pomocnicze, które gra zwykle ma wbudowane (macierze, pozycje oczu, `ovrPosef_FlipHandedness`), zwracają zera albo pozycję neutralną i ustawiają ostatni błąd -1009 | M3 |
-| Właściwości sesji (`ovr_GetInt`, `ovr_SetFloat` i podobne): odczyt zwraca wartość domyślną podaną przez grę, zapis zwraca fałsz | M3 |
-| `ovr_GetHmdColorDesc` zwraca zera | etap nieustalony |
+| Tekstury i podgląd na monitorze w OpenGL i Vulkan (16 funkcji). Kolejka Direct3D 12 w `ovr_CreateTextureSwapChainDX` i w funkcjach podglądu też daje -1009. | M4 |
+| `ovr_SetExternalCameraProperties` z poprawnymi argumentami. Oryginał wysyła ustawienia kamery do swojej usługi. | etap nieustalony |
+| Dłonie bez kontrolerów (`ovr_GetCurrentHandInputState`, `ovr_GetHandPose`, `ovr_GetHandSkeleton`, `ovr_GetHandMesh`) i funkcje wewnętrzne `ovr_Lookup` i `ovr_QueryDistortion`. Funkcje dłoni dają -1009 także w oryginale, gdy gogle nie są połączone przez Link. | etap nieustalony |
+| `ovr_SetClientColorDesc` sprawdza argumenty i zwraca 0, ale niczego nie zmienia w obrazie | stała |
+| Właściwości, których wartości w oryginale nie znamy (na przykład `TextureSwapChainDepth`, `PixelPersistence`, `DK2Latency`), dają wartość domyślną podaną przez grę, bez błędu | stała |
+| Ustawienia zapisane przez `ovr_SetInt`, `ovr_SetFloat` i podobne funkcje można odczytać, ale nie zmieniają one obrazu | stała |
 
 ## Zestaw i start
 
@@ -33,7 +33,7 @@ Kolumna „Do kiedy” mówi, co dalej z różnicą:
 | Liczba pikseli na tangens kąta to większa z wartości obu oczu. Oryginał też podaje jedną parę dla obu oczu. | stała |
 | Gogle z obróconymi ekranami i SDK starsze niż 1.17: `DefaultEyeFov` to najmniejsze proste pole, które obejmuje obrócone. W SDK 1.17 i nowszych tak samo liczy stara wersja `ovr_GetRenderDesc`. Nie znamy dokładnego wzoru Mety. | oryginał nieznany |
 | `ovr_GetHmdDesc` bez sesji zapamiętuje wynik do `ovr_Shutdown`. Brak gogli nie jest zapamiętywany. | stała |
-| `ovr_Detect` odpowiada od razu i nie używa podanego limitu czasu | M3 |
+| Zdarzenie `OculusHMDConnected` w grze uruchomionej przez OxiVR zawsze mówi, że gogle są podłączone. Korzysta z niego `ovr_Detect` wbudowane w grę. Brak gogli widać dopiero w `ovr_Create`, które zwraca -1007. | stała |
 | `ovr_Create` nie czeka 500 ms na gogle. Gdy gogle są, a środowisko OpenXR nie zaczyna sesji, czeka na nią do 30 s i zwraca -1006. | stała |
 | Drugie `ovr_Create` przy żywej sesji zwraca -1015 | oryginał nieznany |
 | `ovr_Create` z pustym wskaźnikiem na sesję zwraca -1005, a pusty wskaźnik na LUID pomija. Oryginał zamyka grę. | stała |
@@ -47,7 +47,7 @@ Kolumna „Do kiedy” mówi, co dalej z różnicą:
 | `HmdMounted` jest zawsze takie jak `HmdPresent`, więc zdjęcie gogli nie jest tu widoczne | M5 |
 | `IsVisible` jest prawdą, dopóki sesja OpenXR potrzebuje klatek, żeby ruszyć, także po ponownym starcie. Bez tego gra czekająca na `IsVisible` zostałaby z czarnym obrazem. | stała |
 | `ovr_GetSessionStatus` sam kończy sesję OpenXR, którą zatrzymał system. Dzięki temu wraca też gra, która w tym czasie tylko pyta o stan. Funkcja nadal nie czeka na klatkę. | stała |
-| `ShouldRecenter` ma zawsze wartość 0 | M3 |
+| `ShouldRecenter` ma zawsze wartość 0. Nie znaleźliśmy w oryginale kodu, który je ustawia. | oryginał nieznany |
 | `DepthRequested` ma zawsze wartość 0 | oryginał nieznany |
 
 ## Klatki i statystyki
@@ -69,15 +69,36 @@ Kolumna „Do kiedy” mówi, co dalej z różnicą:
 | Pozycję w przyszłości przewiduje środowisko OpenXR. Limit 0,25 s jest taki sam, ale nie ma dodatkowego ograniczenia dla prawie nieruchomych gogli. | stała |
 | Czas zapisany przy pozycji to czas, o który pytała gra, po ograniczeniu. Oryginał liczy go od ostatniej próbki czujnika. | stała |
 | Przyspieszenia mają zawsze wartość 0, bo OpenXR ich nie podaje | stała |
-| `CalibratedOrigin` jest zawsze pozycją neutralną | M3 |
-| Pozycja dłoni to `aim` z OpenXR. Dokładne przesunięcie względem dłoni w LibOVR zmierzymy na goglach. | M3 |
 | Głowa po utracie śledzenia zostaje w ostatniej pozycji ze stanem 0 | oryginał nieznany |
 | Bez `HasInputFocus` obie dłonie mają pozycję neutralną i stan 0 w każdej grze, także uruchomionej z `ovrInit_FocusAware` lub `ovrInit_Invisible`. Oryginał tym grom zostawia dłonie, ale OpenXR nie daje wtedy danych kontrolerów. | stała |
 | `ovr_GetDevicePoses` bez `HasInputFocus` nadal podaje prawdziwą pozycję głowy. Oryginał może podać neutralną, ale zależy to od nieznanej nam wartości z jego usługi. | oryginał nieznany |
 | `ovr_GetDevicePoses` z pustą listą urządzeń zwraca -1005. Oryginał zamyka grę. | stała |
-| `ovr_GetConnectedControllerTypes` zwraca 0, dopóki gra nie utworzy tekstury i nie dostanie `HasInputFocus`, oraz zawsze, gdy go nie ma. Oryginał zna kontrolery od razu po `ovr_Create`. | M3 |
+| Środek pokoju na podłodze też przesuwa się po wycentrowaniu widoku w menu systemu, nawet gdy środowisko OpenXR przesuwa wtedy tylko środek na wysokości oczu | stała |
 | Gdy środowisko OpenXR nie zna podłogi, przyjmujemy ją 1,675 m poniżej oczu | stała |
 | Sztuczne czujniki mają te same pozycje przy środku na wysokości oczu i na podłodze | oryginał nieznany |
+
+## Kontrolery i wibracje
+
+| Różnica | Do kiedy |
+|---|---|
+| Oba kontrolery Touch liczą się jako podłączone, dopóki OpenXR pierwszy raz nie odpowie, czy są. Odpowiada dopiero, gdy gra ma `HasInputFocus`. Bez niego zostaje ostatnia znana odpowiedź. Oryginał zna kontrolery od razu po `ovr_Create`. | stała |
+| Wskazywanie palcem i kciuk w górę kończą się dopiero, gdy palec dotknie przycisku. W oryginale wystarczy, że się zbliży. | stała |
+| Pola `NoDeadzone` są takie same jak `Raw`, a czas stanu przycisków to bieżący czas. Oryginał wygładza wartości analogowe i podaje czas próbki czujnika. | stała |
+| Gra uruchomiona z `ovrInit_Invisible` nie dostaje bez `HasInputFocus` danych z kontrolerów Touch: `ovr_GetInputState` zwraca 0 i same zera, także dla wskazywania i kciuka w górę. Nie działają też jej wibracje, stałe i z próbek, a funkcje próbek zwracają 1002. OpenXR nie daje wtedy danych i pomija wibracje. Oryginał obsługuje taką grę normalnie. | stała |
+| Wibracje z próbek mają dokładność jednej klatki. Zaczynają się przy następnym `ovr_EndFrame`, a impuls krótszy od klatki trwa całą klatkę. | stała |
+| Limit 2,5 s wibracji pada sprawdzamy przy najbliższym wywołaniu, które kończy klatkę albo pyta o stan sesji lub przyciski. Gdy gra długo nie wywołuje żadnego z nich, pad wibruje dłużej. | stała |
+| Pilota Oculus Remote nigdy nie ma | stała |
+| `ovr_GetControllerPositionUncertainty` podaje dla podłączonego kontrolera zawsze 0, bo OpenXR nie zna tej wartości | stała |
+
+## Granice pokoju i dźwięk
+
+| Różnica | Do kiedy |
+|---|---|
+| Granica pokoju jest prostokątem, takim samym dla obu rodzajów granicy. OpenXR podaje tylko prostokąt. | stała |
+| `ovr_RequestBoundaryVisible` nie pokazuje granicy. O tym, kiedy ją widać, decyduje środowisko OpenXR. | stała |
+| Głośniki i mikrofon to domyślne urządzenia Windows. W oryginale wybiera je aplikacja Mety. | stała |
+| Pusty wskaźnik na wynik w funkcjach dźwięku daje -1005. Oryginał zamyka grę. | stała |
+| `ovr_ReadWavFromBuffer` czyta dane tylko do końca bufora, nawet gdy nagłówek podaje większy rozmiar. Oryginał czyta dalej. | stała |
 
 ## Tekstury
 

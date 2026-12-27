@@ -1,19 +1,107 @@
-//! Controllers: one pose action for both hands.
+//! Controllers: the OpenXR actions, one snapshot of all inputs, and vibration.
+//!
+//! `ovr_WaitToBeginFrame` takes the snapshot once per frame. A question of the game takes a new one
+//! only when it is older than a frame, so a game that sends no frames still sees new input.
 #![cfg(windows)]
 
+use std::ffi::CString;
 use std::ptr;
+use std::sync::MutexGuard;
 
 use openxr_sys::{self as sys, Handle};
+use oxivr_core::abi::{ERROR_SERVICE_ERROR, LOG_INFO, Vector2f};
+use oxivr_core::controls::{Controls, Hand};
+use oxivr_core::haptics::{HandHaptics, PadPulse, Pulse};
 
-use crate::guard::Result;
+use crate::guard::{OvrError, Result};
+use crate::log;
+use crate::pad::Pads;
 use crate::session::{Link, Session};
-use crate::xr::{Xr, check, fixed_name};
+use crate::xr::{Xr, check, fixed_name, now};
+
+/// `aim` is the point that the controller points from. LibOVR's hand lies this far behind it,
+/// in metres.
+const HAND_BEHIND_AIM: f32 = 0.055;
+
+/// The type of an action and where its value goes.
+#[derive(Clone, Copy)]
+enum Kind {
+    Pose,
+    Haptic,
+    Button(fn(&mut Hand) -> &mut bool),
+    Axis(fn(&mut Hand) -> &mut f32),
+    Stick,
+}
+
+struct Action {
+    name: &'static str,
+    label: &'static str,
+    kind: Kind,
+    /// Paths below `/user/hand/left` and `/user/hand/right`; an empty one has no binding.
+    touch: [&'static str; 2],
+    simple: [&'static str; 2],
+}
+
+const fn action(
+    name: &'static str,
+    label: &'static str,
+    kind: Kind,
+    touch: [&'static str; 2],
+    simple: [&'static str; 2],
+) -> Action {
+    Action {
+        name,
+        label,
+        kind,
+        touch,
+        simple,
+    }
+}
+
+const NONE: [&str; 2] = [""; 2];
+
+const HAND_POSE: usize = 0;
+const HAPTIC: usize = 1;
+const INDEX_TRIGGER: usize = 2;
+
+#[rustfmt::skip]
+const ACTIONS: [Action; 14] = [
+    action("hand_pose", "Hand pose", Kind::Pose,
+        ["/input/aim/pose"; 2], ["/input/aim/pose"; 2]),
+    action("haptic", "Vibration", Kind::Haptic,
+        ["/output/haptic"; 2], ["/output/haptic"; 2]),
+    action("index_trigger", "Index trigger", Kind::Axis(|hand| &mut hand.index_trigger),
+        ["/input/trigger/value"; 2], ["/input/select/click"; 2]),
+    action("hand_trigger", "Hand trigger", Kind::Axis(|hand| &mut hand.hand_trigger),
+        ["/input/squeeze/value"; 2], NONE),
+    action("thumbstick", "Thumbstick", Kind::Stick,
+        ["/input/thumbstick"; 2], NONE),
+    action("thumbstick_click", "Thumbstick press", Kind::Button(|hand| &mut hand.stick_click),
+        ["/input/thumbstick/click"; 2], NONE),
+    action("thumbstick_touch", "Thumbstick touch", Kind::Button(|hand| &mut hand.stick_touch),
+        ["/input/thumbstick/touch"; 2], NONE),
+    action("lower", "Button X or A", Kind::Button(|hand| &mut hand.lower),
+        ["/input/x/click", "/input/a/click"], NONE),
+    action("lower_touch", "Button X or A touch", Kind::Button(|hand| &mut hand.lower_touch),
+        ["/input/x/touch", "/input/a/touch"], NONE),
+    action("upper", "Button Y or B", Kind::Button(|hand| &mut hand.upper),
+        ["/input/y/click", "/input/b/click"], NONE),
+    action("upper_touch", "Button Y or B touch", Kind::Button(|hand| &mut hand.upper_touch),
+        ["/input/y/touch", "/input/b/touch"], NONE),
+    action("menu", "Menu", Kind::Button(|hand| &mut hand.menu),
+        ["/input/menu/click", ""], ["/input/menu/click"; 2]),
+    action("trigger_touch", "Index trigger touch", Kind::Button(|hand| &mut hand.trigger_touch),
+        ["/input/trigger/touch"; 2], NONE),
+    action("thumbrest_touch", "Thumb rest touch", Kind::Button(|hand| &mut hand.rest_touch),
+        ["/input/thumbrest/touch"; 2], NONE),
+];
 
 /// Exists once per `XrInstance`; `xrDestroyInstance` destroys it.
 #[derive(Clone, Copy, Debug)]
 pub struct Input {
     action_set: sys::ActionSet,
-    hand_pose: sys::Action,
+    /// In the order of `ACTIONS`.
+    actions: [sys::Action; ACTIONS.len()],
     /// `/user/hand/left` and `/user/hand/right`
     hands: [sys::Path; 2],
 }
@@ -36,32 +124,52 @@ impl Input {
             (xr.functions.create_action_set)(xr.instance, &info, &mut action_set)
         })?;
 
-        let info = sys::ActionCreateInfo {
-            ty: sys::ActionCreateInfo::TYPE,
-            next: ptr::null(),
-            action_name: fixed_name("hand_pose"),
-            action_type: sys::ActionType::POSE_INPUT,
-            count_subaction_paths: hands.len() as u32,
-            subaction_paths: hands.as_ptr(),
-            localized_action_name: fixed_name("Hand pose"),
-        };
-        let mut hand_pose = sys::Action::NULL;
-        check("xrCreateAction", unsafe {
-            (xr.functions.create_action)(action_set, &info, &mut hand_pose)
-        })?;
+        let mut actions = [sys::Action::NULL; ACTIONS.len()];
+        for (out, action) in actions.iter_mut().zip(&ACTIONS) {
+            let info = sys::ActionCreateInfo {
+                ty: sys::ActionCreateInfo::TYPE,
+                next: ptr::null(),
+                action_name: fixed_name(action.name),
+                action_type: match action.kind {
+                    Kind::Pose => sys::ActionType::POSE_INPUT,
+                    Kind::Haptic => sys::ActionType::VIBRATION_OUTPUT,
+                    Kind::Button(_) => sys::ActionType::BOOLEAN_INPUT,
+                    Kind::Axis(_) => sys::ActionType::FLOAT_INPUT,
+                    Kind::Stick => sys::ActionType::VECTOR2F_INPUT,
+                },
+                count_subaction_paths: hands.len() as u32,
+                subaction_paths: hands.as_ptr(),
+                localized_action_name: fixed_name(action.label),
+            };
+            check("xrCreateAction", unsafe {
+                (xr.functions.create_action)(action_set, &info, out)
+            })?;
+        }
 
-        let bindings = [
-            xr.path(c"/user/hand/left/input/aim/pose")?,
-            xr.path(c"/user/hand/right/input/aim/pose")?,
-        ]
-        .map(|binding| sys::ActionSuggestedBinding {
-            action: hand_pose,
-            binding,
-        });
-        for profile in [
-            c"/interaction_profiles/oculus/touch_controller",
-            c"/interaction_profiles/khr/simple_controller",
+        for (profile, paths) in [
+            (
+                c"/interaction_profiles/oculus/touch_controller",
+                ACTIONS.map(|action| action.touch),
+            ),
+            (
+                c"/interaction_profiles/khr/simple_controller",
+                ACTIONS.map(|action| action.simple),
+            ),
         ] {
+            let mut bindings = Vec::new();
+            for (&action, paths) in actions.iter().zip(paths) {
+                for (hand, path) in ["left", "right"].into_iter().zip(paths) {
+                    if path.is_empty() {
+                        continue;
+                    }
+                    let path = CString::new(format!("/user/hand/{hand}{path}"))
+                        .map_err(|e| OvrError::new(ERROR_SERVICE_ERROR, e.to_string()))?;
+                    bindings.push(sys::ActionSuggestedBinding {
+                        action,
+                        binding: xr.path(&path)?,
+                    });
+                }
+            }
             let info = sys::InteractionProfileSuggestedBinding {
                 ty: sys::InteractionProfileSuggestedBinding::TYPE,
                 next: ptr::null(),
@@ -75,7 +183,7 @@ impl Input {
         }
         Ok(Self {
             action_set,
-            hand_pose,
+            actions,
             hands,
         })
     }
@@ -91,14 +199,17 @@ impl Input {
         check("xrAttachSessionActionSets", unsafe {
             (xr.functions.attach_session_action_sets)(session, &info)
         })?;
+        // OpenXR then also gives the velocity of the moved point.
+        let mut hand_in_aim = sys::Posef::IDENTITY;
+        hand_in_aim.position.z = HAND_BEHIND_AIM;
         let mut spaces = [sys::Space::NULL; 2];
         for (space, hand) in spaces.iter_mut().zip(self.hands) {
             let info = sys::ActionSpaceCreateInfo {
                 ty: sys::ActionSpaceCreateInfo::TYPE,
                 next: ptr::null(),
-                action: self.hand_pose,
+                action: self.actions[HAND_POSE],
                 subaction_path: hand,
-                pose_in_action_space: sys::Posef::IDENTITY,
+                pose_in_action_space: hand_in_aim,
             };
             check("xrCreateActionSpace", unsafe {
                 (xr.functions.create_action_space)(session, &info, space)
@@ -107,9 +218,8 @@ impl Input {
         Ok(spaces)
     }
 
-    /// Reads the controllers; once per frame of a running session. A session without focus is not
-    /// an error.
-    pub fn sync(&self, xr: &Xr, session: sys::Session) -> Result<()> {
+    /// Asks the runtime for the new state of all actions. `false`: the session has no focus.
+    fn sync(&self, xr: &Xr, session: sys::Session) -> Result<bool> {
         let active = sys::ActiveActionSet {
             action_set: self.action_set,
             subaction_path: sys::Path::NULL,
@@ -120,40 +230,248 @@ impl Input {
             count_active_action_sets: 1,
             active_action_sets: &active,
         };
-        check("xrSyncActions", unsafe {
-            (xr.functions.sync_actions)(session, &info)
-        })
+        let result = unsafe { (xr.functions.sync_actions)(session, &info) };
+        check("xrSyncActions", result)?;
+        Ok(result == sys::Result::SUCCESS)
+    }
+
+    /// Reads one action of one hand after `sync` into its field. The result is `isActive`.
+    fn read(
+        &self,
+        xr: &Xr,
+        session: sys::Session,
+        side: usize,
+        index: usize,
+        hand: &mut Hand,
+    ) -> Result<bool> {
+        let info = sys::ActionStateGetInfo {
+            ty: sys::ActionStateGetInfo::TYPE,
+            next: ptr::null(),
+            action: self.actions[index],
+            subaction_path: self.hands[side],
+        };
+        let zero = sys::Time::from_nanos(0);
+        let active = match ACTIONS[index].kind {
+            // It has no state.
+            Kind::Haptic => sys::FALSE,
+            Kind::Pose => {
+                let mut state = sys::ActionStatePose {
+                    ty: sys::ActionStatePose::TYPE,
+                    next: ptr::null_mut(),
+                    is_active: sys::FALSE,
+                };
+                check("xrGetActionStatePose", unsafe {
+                    (xr.functions.get_action_state_pose)(session, &info, &mut state)
+                })?;
+                state.is_active
+            }
+            Kind::Button(field) => {
+                let mut state = sys::ActionStateBoolean {
+                    ty: sys::ActionStateBoolean::TYPE,
+                    next: ptr::null_mut(),
+                    current_state: sys::FALSE,
+                    changed_since_last_sync: sys::FALSE,
+                    last_change_time: zero,
+                    is_active: sys::FALSE,
+                };
+                check("xrGetActionStateBoolean", unsafe {
+                    (xr.functions.get_action_state_boolean)(session, &info, &mut state)
+                })?;
+                *field(hand) = state.current_state == sys::TRUE;
+                state.is_active
+            }
+            Kind::Axis(field) => {
+                let mut state = sys::ActionStateFloat {
+                    ty: sys::ActionStateFloat::TYPE,
+                    next: ptr::null_mut(),
+                    current_state: 0.0,
+                    changed_since_last_sync: sys::FALSE,
+                    last_change_time: zero,
+                    is_active: sys::FALSE,
+                };
+                check("xrGetActionStateFloat", unsafe {
+                    (xr.functions.get_action_state_float)(session, &info, &mut state)
+                })?;
+                *field(hand) = state.current_state;
+                state.is_active
+            }
+            Kind::Stick => {
+                let mut state = sys::ActionStateVector2f {
+                    ty: sys::ActionStateVector2f::TYPE,
+                    next: ptr::null_mut(),
+                    current_state: Default::default(),
+                    changed_since_last_sync: sys::FALSE,
+                    last_change_time: zero,
+                    is_active: sys::FALSE,
+                };
+                check("xrGetActionStateVector2f", unsafe {
+                    (xr.functions.get_action_state_vector2f)(session, &info, &mut state)
+                })?;
+                hand.stick = Vector2f {
+                    x: state.current_state.x,
+                    y: state.current_state.y,
+                };
+                state.is_active
+            }
+        };
+        Ok(active == sys::TRUE)
+    }
+
+    fn play(&self, xr: &Xr, session: sys::Session, side: usize, pulse: Pulse) -> Result<()> {
+        let info = sys::HapticActionInfo {
+            ty: sys::HapticActionInfo::TYPE,
+            next: ptr::null(),
+            action: self.actions[HAPTIC],
+            subaction_path: self.hands[side],
+        };
+        match pulse {
+            Pulse::Stop => check("xrStopHapticFeedback", unsafe {
+                (xr.functions.stop_haptic_feedback)(session, &info)
+            }),
+            Pulse::Play {
+                amplitude,
+                frequency,
+                seconds,
+            } => {
+                let vibration = sys::HapticVibration {
+                    ty: sys::HapticVibration::TYPE,
+                    next: ptr::null(),
+                    duration: sys::Duration::from_nanos((seconds * 1e9).round() as i64),
+                    frequency,
+                    amplitude,
+                };
+                check("xrApplyHapticFeedback", unsafe {
+                    (xr.functions.apply_haptic_feedback)(
+                        session,
+                        &info,
+                        (&raw const vibration).cast(),
+                    )
+                })
+            }
+        }
     }
 }
 
-/// The one test whether a hand is there. A hand that is not there must not be located.
-///
-/// It needs both parts:
-///
-/// - Without focus OpenXR makes only action states inactive. The space of the hand may still be
-///   located, because it depends only on the last `xrSyncActions`. LibOVR shows no hands without
-///   input focus.
-/// - `isActive` changes only in `xrSyncActions`, which only a running frame loop calls. A game
-///   that stops sending frames without focus would keep an old "active". The tracker knows the
-///   focus from the events.
-pub fn hand_active(session: &Session, link: &Link, hand: usize) -> bool {
-    if !session.tracker().has_focus() {
-        return false;
+/// The snapshot of all controllers and their vibration.
+#[derive(Default)]
+pub struct Controllers {
+    pub state: Controls,
+    pub hands: [HandHaptics; 2],
+    pub pad: PadPulse,
+    pads: Pads,
+    /// When the snapshot was taken, in LibOVR seconds.
+    synced: f64,
+}
+
+impl Controllers {
+    /// The one test whether a hand can be located. One that cannot must not be.
+    ///
+    /// The focus counts too: without it the space of a hand may still be located, because that
+    /// depends only on the last `xrSyncActions`, but LibOVR shows no hands without input focus.
+    pub fn located(&self, session: &Session) -> [bool; 2] {
+        let focus = session.tracker().has_focus();
+        self.state.hands.map(|hand| focus && hand.located)
     }
-    let info = sys::ActionStateGetInfo {
-        ty: sys::ActionStateGetInfo::TYPE,
-        next: ptr::null(),
-        action: session.input.hand_pose,
-        subaction_path: session.input.hands[hand],
-    };
-    let mut state = sys::ActionStatePose {
-        ty: sys::ActionStatePose::TYPE,
-        next: ptr::null_mut(),
-        is_active: sys::FALSE,
-    };
-    // A failed call is in the log and means "not there".
-    let result = check("xrGetActionStatePose", unsafe {
-        (session.xr.functions.get_action_state_pose)(link.session, &info, &mut state)
-    });
-    session.watch(result).is_ok() && state.is_active == sys::TRUE
+
+    /// The motors of the pad run until somebody stops them, so every path that the game calls
+    /// often comes here.
+    pub fn end_pad_pulse(&mut self, now: f64) {
+        if self.pad.expired(now) {
+            self.pads.stop();
+        }
+    }
+
+    pub fn stop_haptics(&mut self) {
+        self.hands = Default::default();
+        if self.pad.reset() {
+            self.pads.stop();
+        }
+    }
+
+    pub fn focus_lost(&mut self) {
+        self.state.release_hands();
+        self.stop_haptics();
+    }
+
+    fn refresh(&mut self, session: &Session, link: &Link) {
+        let now = now();
+        self.synced = now;
+        let before = self.state.connected();
+
+        // A statement of its own, so its lock ends before `watch` may need it.
+        let focus = session.tracker().has_focus();
+        // Every error is in the log and means "no input".
+        let synced = focus
+            && session
+                .watch(session.input.sync(&session.xr, link.session))
+                .unwrap_or(false);
+        if synced {
+            for (side, out) in self.state.hands.iter_mut().enumerate() {
+                let mut hand = Hand {
+                    sensed: true,
+                    ..Default::default()
+                };
+                let mut active = [false; ACTIONS.len()];
+                for (index, active) in active.iter_mut().enumerate() {
+                    let result =
+                        session
+                            .input
+                            .read(&session.xr, link.session, side, index, &mut hand);
+                    *active = session.watch(result).unwrap_or(false);
+                }
+                hand.located = active[HAND_POSE];
+                hand.connected = active[HAND_POSE] || active[INDEX_TRIGGER];
+                *out = hand;
+            }
+        } else {
+            self.state.release_hands();
+        }
+
+        self.state.pad = self.pads.read(now);
+        self.end_pad_pulse(now);
+        self.state.update_active(now);
+
+        let connected = self.state.connected();
+        if connected != before {
+            log::write(
+                LOG_INFO,
+                &format!("connected controllers: {before:#x} -> {connected:#x}"),
+            );
+        }
+    }
+}
+
+/// Takes a new snapshot.
+pub fn refresh(session: &Session, link: &Link) {
+    session.controllers.lock().unwrap().refresh(session, link);
+}
+
+/// The snapshot, not older than one frame.
+pub fn controllers<'a>(session: &'a Session, link: &Link) -> MutexGuard<'a, Controllers> {
+    let mut controllers = session.controllers.lock().unwrap();
+    if now() - controllers.synced >= session.info.period {
+        controllers.refresh(session, link);
+    }
+    controllers
+}
+
+/// Sends the vibration for the frame that has just ended. `period` is the length of a frame.
+pub fn vibrate(session: &Session, link: &Link, period: f64) {
+    let mut controllers = session.controllers.lock().unwrap();
+    // The runtime ends the vibration of a session without focus by itself.
+    if !session.tracker().has_focus() {
+        controllers.stop_haptics();
+        return;
+    }
+    let now = now();
+    for (side, hand) in controllers.hands.iter_mut().enumerate() {
+        if let Some(pulse) = hand.next(now, period) {
+            // The error is in the log; a lost pulse must not stop the game.
+            let _ = session.watch(session.input.play(&session.xr, link.session, side, pulse));
+        }
+    }
+    if let Some(motors) = controllers.pad.due(now) {
+        controllers.pads.set(motors);
+    }
+    controllers.end_pad_pulse(now);
 }

@@ -18,4 +18,5 @@ oxivr-core.workspace = true
 [target.'cfg(windows)'.dependencies]
 minhook.workspace = true
 openxr-sys.workspace = true
+oxivr-inject.workspace = true
 windows.workspace = true

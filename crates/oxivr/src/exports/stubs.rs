@@ -1,24 +1,12 @@
-//! The exports that are not supported yet, and the small ones with a fixed answer.
+//! The exports that are not supported, and the small ones with a fixed answer.
+#![cfg(windows)]
 
 use std::ffi::{c_char, c_void};
 
 use oxivr_core::abi::*;
 
-use crate::guard::{OvrError, guard, guard_result};
-
-fn not_supported(name: &str) -> OvrError {
-    OvrError::new(ERROR_UNSUPPORTED, format!("{name} is not supported yet"))
-}
-
-/// Exports without parameters. That is safe, because on x64 the caller cleans the stack.
-macro_rules! unsupported {
-    ($($name:ident)+) => {$(
-        #[unsafe(no_mangle)]
-        pub extern "C" fn $name() -> OvrResult {
-            guard_result(|| Err(not_supported(stringify!($name))))
-        }
-    )+};
-}
+use crate::guard::{OvrError, Result, guard_result, short_text};
+use crate::session::find;
 
 // Mirror and swapchains of the other graphics APIs, Vulkan setup
 unsupported! {
@@ -40,40 +28,18 @@ unsupported! {
     ovr_SetSynchronizationQueueVk
 }
 
-// Sound, room, cameras
+// Hands from cameras, internal functions
 unsupported! {
-    ovr_GetAudioDeviceInGuid
-    ovr_GetAudioDeviceInGuidStr
-    ovr_GetAudioDeviceInWaveId
-    ovr_GetAudioDeviceOutGuid
-    ovr_GetAudioDeviceOutGuidStr
-    ovr_GetAudioDeviceOutWaveId
-    ovr_ReadWavFromBuffer
-    ovr_GenHapticsFromAudioData
-    ovr_GetBoundaryDimensions
-    ovr_GetBoundaryGeometry
-    ovr_GetBoundaryVisible
-    ovr_RequestBoundaryVisible
-    ovr_ResetBoundaryLookAndFeel
-    ovr_SetBoundaryLookAndFeel
-    ovr_TestBoundary
-    ovr_TestBoundaryPoint
-    ovr_GetExternalCameras
-    ovr_SetExternalCameraProperties
-}
-
-// Controllers, tracking origin, hybrid apps, internal functions
-unsupported! {
-    ovr_GetInputState
-    ovr_SetControllerVibration
-    ovr_SubmitControllerVibration
-    ovr_GetControllerVibrationState
-    ovr_GetControllerPositionUncertainty
-    ovr_RecenterTrackingOrigin
-    ovr_SpecifyTrackingOrigin
-    ovr_SetClientColorDesc
     ovr_Lookup
     ovr_QueryDistortion
+    ovr_GetCurrentHandInputState
+    ovr_GetHandMesh
+    ovr_GetHandPose
+    ovr_GetHandSkeleton
+}
+
+// Hybrid apps. The original gives this error to every app that did not ask for them.
+unsupported! { ERROR_SERVICE_ERROR:
     ovr_InitDesktopWindow
     ovr_ShowDesktopWindow
     ovr_HideDesktopWindow
@@ -81,157 +47,146 @@ unsupported! {
     ovr_ShowAvatarHands
     ovr_EnableHybridRaycast
     ovr_GetHybridInputFocus
-    ovr_GetCurrentHandInputState
-    ovr_GetHandMesh
-    ovr_GetHandPose
-    ovr_GetHandSkeleton
-}
-
-// Properties: getters give the caller's default, setters say "not set". No pointer is read.
-
-macro_rules! properties {
-    ($($name:ident: $type:ident = ($($value:ident: $value_type:ty),+) -> $result:ty { $answer:expr })+) => {$(
-        const _: $type = $name;
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $name(
-            _: Session,
-            _name: *const c_char,
-            $($value: $value_type),+
-        ) -> $result {
-            $answer
-        }
-    )+};
-}
-
-properties! {
-    ovr_GetBool: FnGetBool = (default: Bool) -> Bool { default }
-    ovr_SetBool: FnSetBool = (_value: Bool) -> Bool { 0 }
-    ovr_GetInt: FnGetInt = (default: i32) -> i32 { default }
-    ovr_SetInt: FnSetInt = (_value: i32) -> Bool { 0 }
-    ovr_GetFloat: FnGetFloat = (default: f32) -> f32 { default }
-    ovr_SetFloat: FnSetFloat = (_value: f32) -> Bool { 0 }
-    ovr_GetFloatArray: FnGetFloatArray = (_values: *mut f32, _capacity: u32) -> u32 { 0 }
-    ovr_SetFloatArray: FnSetFloatArray = (_values: *const f32, _count: u32) -> Bool { 0 }
-    ovr_GetString: FnGetString = (default: *const c_char) -> *const c_char { default }
-    ovr_SetString: FnSetString = (_value: *const c_char) -> Bool { 0 }
-}
-
-const _: FnGetTouchHapticsDesc = ovr_GetTouchHapticsDesc;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovr_GetTouchHapticsDesc(_: Session, _type: i32) -> TouchHapticsDesc {
-    TouchHapticsDesc {
-        sample_rate_hz: 320,
-        sample_size_bytes: 1,
-        queue_min_size: 6,
-        submit_min_samples: 1,
-        submit_max_samples: 256,
-        submit_optimal_samples: 20,
-    }
 }
 
 const _: FnGetHmdColorDesc = ovr_GetHmdColorDesc;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ovr_GetHmdColorDesc(_: Session) -> HmdColorDesc {
-    HmdColorDesc::default()
-}
-
-// These are normally compiled into the game. Their large results need the real signatures.
-
-const _: FnMatrix4fProjection = ovrMatrix4f_Projection;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovrMatrix4f_Projection(
-    _fov: FovPort,
-    _near: f32,
-    _far: f32,
-    _flags: u32,
-) -> Matrix4f {
-    guard(Matrix4f::default(), || {
-        Err(not_supported("ovrMatrix4f_Projection"))
-    })
-}
-
-const _: FnMatrix4fOrthoSubProjection = ovrMatrix4f_OrthoSubProjection;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovrMatrix4f_OrthoSubProjection(
-    _projection: Matrix4f,
-    _ortho_scale: Vector2f,
-    _ortho_distance: f32,
-    _hmd_to_eye_offset_x: f32,
-) -> Matrix4f {
-    guard(Matrix4f::default(), || {
-        Err(not_supported("ovrMatrix4f_OrthoSubProjection"))
-    })
-}
-
-const _: FnTimewarpProjectionDescFromProjection = ovrTimewarpProjectionDesc_FromProjection;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovrTimewarpProjectionDesc_FromProjection(
-    _projection: Matrix4f,
-    _flags: u32,
-) -> TimewarpProjectionDesc {
-    guard(TimewarpProjectionDesc::default(), || {
-        Err(not_supported("ovrTimewarpProjectionDesc_FromProjection"))
-    })
-}
-
-const _: FnPosefFlipHandedness = ovrPosef_FlipHandedness;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovrPosef_FlipHandedness(_input: *const Posef, output: *mut Posef) {
-    guard((), || {
-        if !output.is_null() {
-            unsafe { output.write(Posef::IDENTITY) };
-        }
-        Err(not_supported("ovrPosef_FlipHandedness"))
-    })
-}
-
-const _: FnCalcEyePoses = ovr_CalcEyePoses;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovr_CalcEyePoses(
-    _head_pose: Posef,
-    _hmd_to_eye_offsets: *const Vector3f,
-    eye_poses: *mut Posef,
-) {
-    guard((), || {
-        unsafe { write_identity_eyes(eye_poses) };
-        Err(not_supported("ovr_CalcEyePoses"))
-    })
-}
-
-const _: FnGetEyePoses = ovr_GetEyePoses;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovr_GetEyePoses(
-    _: Session,
-    _frame_index: i64,
-    _latency_marker: Bool,
-    _hmd_to_eye_offsets: *const Vector3f,
-    eye_poses: *mut Posef,
-    sample_time: *mut f64,
-) {
-    guard((), || {
-        unsafe { write_identity_eyes(eye_poses) };
-        if !sample_time.is_null() {
-            unsafe { sample_time.write(0.0) };
-        }
-        Err(not_supported("ovr_GetEyePoses"))
-    })
-}
-
-unsafe fn write_identity_eyes(eye_poses: *mut Posef) {
-    if !eye_poses.is_null() {
-        // SAFETY: LibOVR defines this output as an array of two poses.
-        unsafe { eye_poses.cast::<[Posef; 2]>().write([Posef::IDENTITY; 2]) };
+    HmdColorDesc {
+        color_space: COLOR_SPACE_RIFT_CV1,
     }
 }
 
-const _: FnReleaseAudioChannelData = ovr_ReleaseAudioChannelData;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovr_ReleaseAudioChannelData(_data: *mut c_void) {
-    guard((), || Err(not_supported("ovr_ReleaseAudioChannelData")))
+fn check_color(desc: Option<&HmdColorDesc>) -> Result<OvrResult> {
+    // The last colour space of LibOVR is 8.
+    if desc.is_some_and(|desc| (0..=8).contains(&desc.color_space)) {
+        // OpenXR has no place for it.
+        Ok(SUCCESS)
+    } else {
+        Err(OvrError::new(
+            ERROR_INVALID_PARAMETER,
+            "ovr_SetClientColorDesc: the input is NULL or the colour space is unknown",
+        ))
+    }
 }
 
-const _: FnReleaseHapticsClip = ovr_ReleaseHapticsClip;
+const _: FnSetClientColorDesc = ovr_SetClientColorDesc;
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovr_ReleaseHapticsClip(_clip: *mut c_void) {
-    guard((), || Err(not_supported("ovr_ReleaseHapticsClip")))
+pub unsafe extern "C" fn ovr_SetClientColorDesc(
+    session: Session,
+    desc: *const HmdColorDesc,
+) -> OvrResult {
+    guard_result(|| {
+        find(session)?;
+        // SAFETY: see the contract in `exports`.
+        check_color(unsafe { desc.as_ref() })
+    })
+}
+
+const _: FnGetExternalCameras = ovr_GetExternalCameras;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ovr_GetExternalCameras(
+    session: Session,
+    _cameras: *mut c_void,
+    count: *mut u32,
+) -> OvrResult {
+    guard_result(|| {
+        // SAFETY: see the contract in `exports`.
+        let count = unsafe { count.as_mut() }.ok_or_else(|| {
+            OvrError::new(
+                ERROR_INVALID_PARAMETER,
+                "ovr_GetExternalCameras: the count is NULL",
+            )
+        })?;
+        find(session)?;
+        *count = 0;
+        Err(OvrError::new(
+            ERROR_NO_EXTERNAL_CAMERA_INFO,
+            "there is no external camera",
+        ))
+    })
+}
+
+/// The error for a camera with this name. There is always one.
+///
+/// # Safety
+///
+/// See the contract in `exports`.
+unsafe fn camera_error(name: *const c_char) -> OvrError {
+    if name.is_null() {
+        return OvrError::new(
+            ERROR_INVALID_PARAMETER,
+            "ovr_SetExternalCameraProperties: the name is NULL",
+        );
+    }
+    // SAFETY: the caller vouches for it.
+    if unsafe { short_text(name) }.is_none_or(|name| name.len() >= 32) {
+        return OvrError::new(
+            ERROR_EXTERNAL_CAMERA_NAME_WRONG_SIZE,
+            "ovr_SetExternalCameraProperties: the name is longer than 31 bytes",
+        );
+    }
+    OvrError::new(
+        ERROR_UNSUPPORTED,
+        "ovr_SetExternalCameraProperties is not supported",
+    )
+}
+
+const _: FnSetExternalCameraProperties = ovr_SetExternalCameraProperties;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ovr_SetExternalCameraProperties(
+    session: Session,
+    name: *const c_char,
+    _intrinsics: *const c_void,
+    _extrinsics: *const c_void,
+) -> OvrResult {
+    guard_result(|| {
+        find(session)?;
+        // SAFETY: see the contract in `exports`.
+        Err(unsafe { camera_error(name) })
+    })
+}
+
+// Not through `guard`: its own panic test stops all exports of this process.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr;
+
+    #[test]
+    fn colors() {
+        // SAFETY: the session is not used.
+        let desc = unsafe { ovr_GetHmdColorDesc(ptr::null_mut()) };
+        assert_eq!(desc.color_space, 2);
+
+        let code =
+            |desc: Option<&HmdColorDesc>| check_color(desc).unwrap_or_else(|error| error.code);
+        for (color_space, expected) in [
+            (0, SUCCESS),
+            (8, SUCCESS),
+            (-1, ERROR_INVALID_PARAMETER),
+            (9, ERROR_INVALID_PARAMETER),
+        ] {
+            assert_eq!(code(Some(&HmdColorDesc { color_space })), expected);
+        }
+        assert_eq!(code(None), ERROR_INVALID_PARAMETER);
+    }
+
+    #[test]
+    fn camera_names() {
+        for (name, expected) in [
+            (ptr::null(), ERROR_INVALID_PARAMETER),
+            (
+                c"12345678901234567890123456789012".as_ptr(),
+                ERROR_EXTERNAL_CAMERA_NAME_WRONG_SIZE,
+            ),
+            (
+                c"1234567890123456789012345678901".as_ptr(),
+                ERROR_UNSUPPORTED,
+            ),
+        ] {
+            // SAFETY: the name is NULL or a text.
+            assert_eq!(unsafe { camera_error(name) }.code, expected);
+        }
+    }
 }

@@ -68,6 +68,7 @@ dependencies = [
  "minhook",
  "openxr-sys",
  "oxivr-core",
+ "oxivr-inject",
  "windows",
 ]
 
@@ -76,10 +77,19 @@ name = "oxivr-core"
 version = "0.1.0"
 
 [[package]]
+name = "oxivr-inject"
+version = "0.1.0"
+dependencies = [
+ "oxivr-core",
+ "windows",
+]
+
+[[package]]
 name = "oxivr-launch"
 version = "0.1.0"
 dependencies = [
  "oxivr-core",
+ "oxivr-inject",
  "windows",
 ]
 

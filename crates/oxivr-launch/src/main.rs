@@ -16,29 +16,29 @@ fn main() {}
 
 #[cfg(windows)]
 mod launch {
-    use std::ffi::c_void;
     use std::path::Path;
 
-    use oxivr_core::names::{STALL_LIMIT, after_first_argument};
-    use windows::Win32::Foundation::{
-        ERROR_ELEVATION_REQUIRED, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    };
+    use oxivr_core::names::{after_first_argument, ready_event};
+    use oxivr_inject::inject;
+    use windows::Win32::Foundation::{ERROR_ELEVATION_REQUIRED, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::Storage::FileSystem::GetBinaryTypeW;
-    use windows::Win32::System::Diagnostics::Debug::WriteProcessMemory;
     use windows::Win32::System::Environment::GetCommandLineW;
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx};
-    use windows::Win32::System::Threading::{
-        CREATE_SUSPENDED, CreateEventW, CreateProcessW, CreateRemoteThread, GetExitCodeProcess,
-        INFINITE, LPTHREAD_START_ROUTINE, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW,
-        TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
     };
-    use windows::core::{Error, HSTRING, PWSTR, s, w};
+    use windows::Win32::System::Threading::{
+        CREATE_SUSPENDED, CreateProcessW, GetExitCodeProcess, INFINITE, OpenEventW, OpenProcess,
+        PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, ResumeThread, STARTUPINFOW,
+        SYNCHRONIZATION_SYNCHRONIZE, TerminateProcess, WaitForSingleObject,
+    };
+    use windows::core::{Error, HSTRING, Owned, PWSTR};
 
     /// `SCS_64BIT_BINARY` of the Windows headers.
     const BINARY_64_BIT: u32 = 6;
 
-    /// Starts the game, waits for its end and returns its exit code.
+    /// Starts the game and returns its exit code, after every process with OxiVR in it has ended.
     pub fn run() -> Result<u32, String> {
         let game = std::env::args_os()
             .nth(1)
@@ -63,26 +63,25 @@ mod launch {
         }
 
         let process = create_suspended(&game)?;
-        let started =
-            inject(&process, &dll).and_then(|()| match unsafe { ResumeThread(process.hThread) } {
+        let started = inject(process.hProcess, process.dwProcessId, &HSTRING::from(&*dll))
+            .and_then(|()| create_job(process.hProcess))
+            .and_then(|job| match unsafe { ResumeThread(process.hThread) } {
                 u32::MAX => Err(failed("ResumeThread", Error::from_thread())),
-                _ => Ok(()),
+                _ => Ok(job),
             });
-        if let Err(text) = started {
-            let _ = unsafe { TerminateProcess(process.hProcess, 1) };
-            return Err(format!("the game was not started: {text}"));
-        }
+        let job = match started {
+            Ok(job) => job,
+            Err(text) => {
+                let _ = unsafe { TerminateProcess(process.hProcess, 1) };
+                return Err(format!("the game was not started: {text}"));
+            }
+        };
 
-        if unsafe { WaitForSingleObject(process.hProcess, INFINITE) } != WAIT_OBJECT_0 {
-            return Err(failed("waiting for the game", Error::from_thread()));
-        }
+        wait_for_end(process.hProcess)?;
         let mut code = 0;
         unsafe { GetExitCodeProcess(process.hProcess, &mut code) }
             .map_err(|e| failed("GetExitCodeProcess", e))?;
-        eprintln!(
-            "oxivr-launch: the game process has ended. If the game still runs, it started \
-             another process; OxiVR does not follow those yet."
-        );
+        wait_for_children(*job)?;
         Ok(code)
     }
 
@@ -132,68 +131,86 @@ mod launch {
         Ok(process)
     }
 
-    /// Loads our DLL in the suspended game and checks that its hook is ready.
-    fn inject(process: &PROCESS_INFORMATION, dll: &Path) -> Result<(), String> {
-        let name = HSTRING::from(format!(r"Local\OxiVR-ready-{}", process.dwProcessId));
-        let ready = unsafe { CreateEventW(None, true, false, &name) }
-            .map_err(|e| failed("CreateEventW", e))?;
-
-        // The game frees this memory when it ends.
-        let path = HSTRING::from(dll);
-        let size = (path.len() + 1) * size_of::<u16>();
-        let remote = unsafe {
-            VirtualAllocEx(
-                process.hProcess,
-                None,
-                size,
-                MEM_COMMIT | MEM_RESERVE,
-                PAGE_READWRITE,
+    /// Puts the suspended game into a job, which Windows then also gives to every process that the
+    /// game starts. Closing the job ends none of them.
+    fn create_job(game: HANDLE) -> Result<Owned<HANDLE>, String> {
+        // SAFETY: the new handle belongs only to us.
+        let job = unsafe { CreateJobObjectW(None, None).map(|h| Owned::new(h)) }
+            .map_err(|e| failed("CreateJobObjectW", e))?;
+        // Without this limit, a game that starts a process outside of its job would fail.
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        unsafe {
+            SetInformationJobObject(
+                *job,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
             )
-        };
-        if remote.is_null() {
-            return Err(failed("VirtualAllocEx", Error::from_thread()));
         }
-        unsafe { WriteProcessMemory(process.hProcess, remote, path.as_ptr().cast(), size, None) }
-            .map_err(|e| failed("WriteProcessMemory", e))?;
+        .map_err(|e| failed("SetInformationJobObject", e))?;
+        unsafe { AssignProcessToJobObject(*job, game) }
+            .map_err(|e| failed("AssignProcessToJobObject", e))?;
+        Ok(job)
+    }
 
-        // Windows loads kernel32.dll at the same address in every 64-bit process.
-        let kernel32 = unsafe { GetModuleHandleW(w!("kernel32.dll")) }
-            .map_err(|e| failed("GetModuleHandleW", e))?;
-        let load_library = unsafe { GetProcAddress(kernel32, s!("LoadLibraryW")) }
-            .ok_or_else(|| failed("GetProcAddress", Error::from_thread()))?;
-        // SAFETY: LoadLibraryW takes one pointer and returns a pointer-sized value,
-        // of which the thread keeps the lower half.
-        let start = unsafe {
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, LPTHREAD_START_ROUTINE>(
-                load_library,
-            )
-        };
-        let parameter: *const c_void = remote;
-        let thread = unsafe {
-            CreateRemoteThread(process.hProcess, None, 0, start, Some(parameter), 0, None)
-        }
-        .map_err(|e| failed("CreateRemoteThread", e))?;
-
-        wait_until_loaded(thread, process.hProcess)?;
-        if unsafe { WaitForSingleObject(ready, 0) } != WAIT_OBJECT_0 {
-            return Err(format!(
-                "{} did not load or its hook failed; see %LOCALAPPDATA%\\OxiVR\\logs",
-                dll.display()
-            ));
+    /// Waits until OxiVR is in no process of the job. Others, such as a VR runtime that the game
+    /// started, do not count.
+    fn wait_for_children(job: HANDLE) -> Result<(), String> {
+        // A parent waits in its own CreateProcess call until OxiVR is ready in the child. So when a
+        // process has ended, the next one can already be found.
+        while let Some(process) = processes(job)?.into_iter().find_map(open_with_oxivr) {
+            wait_for_end(*process)?;
         }
         Ok(())
     }
 
-    fn wait_until_loaded(thread: HANDLE, game: HANDLE) -> Result<(), String> {
-        let limit = STALL_LIMIT.as_millis() as u32;
-        match unsafe { WaitForMultipleObjects(&[thread, game], false, limit) } {
+    /// The ids of all processes in the job.
+    fn processes(job: HANDLE) -> Result<Vec<u32>, String> {
+        /// `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for more than one id.
+        #[repr(C)]
+        struct List {
+            assigned: u32,
+            listed: u32,
+            ids: [usize; 1024],
+        }
+        let mut list = List {
+            assigned: 0,
+            listed: 0,
+            ids: [0; 1024],
+        };
+        unsafe {
+            QueryInformationJobObject(
+                Some(job),
+                JobObjectBasicProcessIdList,
+                (&raw mut list).cast(),
+                size_of::<List>() as u32,
+                None,
+            )
+        }
+        .map_err(|e| failed("QueryInformationJobObject", e))?;
+        let ids = list.ids.iter().take(list.listed as usize);
+        Ok(ids.map(|&id| id as u32).collect())
+    }
+
+    /// Opens the process for waiting, if OxiVR is in it.
+    fn open_with_oxivr(id: u32) -> Option<Owned<HANDLE>> {
+        let name = HSTRING::from(ready_event(id));
+        // SAFETY: both new handles belong only to us. The event is closed at once, because it must
+        // end together with its process.
+        unsafe {
+            drop(Owned::new(
+                OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &name).ok()?,
+            ));
+            let process = OpenProcess(PROCESS_SYNCHRONIZE, false, id).ok()?;
+            Some(Owned::new(process))
+        }
+    }
+
+    fn wait_for_end(process: HANDLE) -> Result<(), String> {
+        match unsafe { WaitForSingleObject(process, INFINITE) } {
             WAIT_OBJECT_0 => Ok(()),
-            WAIT_TIMEOUT => Err(format!(
-                "oxivr.dll did not load within {} s",
-                STALL_LIMIT.as_secs()
-            )),
-            WAIT_FAILED => Err(failed("WaitForMultipleObjects", Error::from_thread())),
-            _ => Err("the game ended while oxivr.dll was loading".to_owned()),
+            _ => Err(failed("waiting for the game", Error::from_thread())),
         }
     }
 

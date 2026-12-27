@@ -16,11 +16,20 @@
 //!   blue bytes that belong there; `x` and `y` are parts of the picture of eye 0 (left) or 1, from
 //!   its upper left corner
 //! - `sleep_before_ms`: median of `Sleep(1)` before the first texture, only for information
+//! - `audio {out, in}`, each `{devices, results [3], guid, text, wave_id, name}`: how many devices
+//!   Windows counts, and what the library says about the speaker and the microphone; `wave_id` is
+//!   null without a device, `name` when no wave device belongs to it
+//! - `vibration {once, repeated, stop, tick, clip}`, each `[begin, end]`: the phases of the suite
+//!   `vibrate`
+//! - `boundary [width, depth]`: the play area in metres, null without one
+//! - `left_running`: process id of the program that `--starts` left running
 
 use std::fmt::Debug;
 use std::path::Path;
 
-use oxivr_core::abi::{FovPort, PoseStatef, Posef, Sizei, Vector3f};
+use oxivr_core::abi::{
+    FovPort, InputState, OvrResult, PoseStatef, Posef, Sizei, Vector2f, Vector3f,
+};
 use serde_json::{Map, Value, json};
 
 pub struct Report {
@@ -137,6 +146,27 @@ pub fn pose_state(state: &PoseStatef) -> Value {
     })
 }
 
+/// The answer of `ovr_GetInputState`, with the left hand first.
+pub fn input_state(result: OvrResult, state: &InputState) -> Value {
+    let sticks = |sticks: [Vector2f; 2]| sticks.map(|v| [v.x, v.y]);
+    json!({
+        "result": result,
+        "time": state.time,
+        "type": state.controller_type,
+        "buttons": state.buttons,
+        "touches": state.touches,
+        "index_trigger": state.index_trigger,
+        "hand_trigger": state.hand_trigger,
+        "thumbstick": sticks(state.thumbstick),
+        "index_trigger_no_deadzone": state.index_trigger_no_deadzone,
+        "hand_trigger_no_deadzone": state.hand_trigger_no_deadzone,
+        "thumbstick_no_deadzone": sticks(state.thumbstick_no_deadzone),
+        "index_trigger_raw": state.index_trigger_raw,
+        "hand_trigger_raw": state.hand_trigger_raw,
+        "thumbstick_raw": sticks(state.thumbstick_raw),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +178,25 @@ mod tests {
         assert_eq!([2, 10, 14, 18, 22, 34].map(number), [62, 54, 40, 1, -2, 8]);
         assert_eq!(file[26..30], [1, 0, 32, 0]);
         assert_eq!(file[54..], [3, 2, 1, 255, 6, 5, 4, 255]);
+    }
+
+    #[test]
+    fn input_of_both_hands() {
+        let state = InputState {
+            buttons: 0x101,
+            hand_trigger: [0.25, 0.5],
+            thumbstick_raw: [Vector2f { x: 1.0, y: -1.0 }, Vector2f::default()],
+            controller_type: 3,
+            ..Default::default()
+        };
+        let value = input_state(1002, &state);
+        assert_eq!(value["result"], 1002);
+        assert_eq!(
+            (&value["buttons"], &value["type"]),
+            (&json!(0x101), &json!(3))
+        );
+        assert_eq!(value["hand_trigger"], json!([0.25, 0.5]));
+        assert_eq!(value["thumbstick_raw"], json!([[1.0, -1.0], [0.0, 0.0]]));
     }
 
     #[test]

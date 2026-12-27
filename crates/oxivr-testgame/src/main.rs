@@ -6,19 +6,27 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 #[cfg(windows)]
+mod answers;
+#[cfg(windows)]
 mod checks;
+#[cfg(windows)]
+mod controls;
 #[cfg(windows)]
 mod d3d11;
 #[cfg(windows)]
 mod libovr;
 #[cfg(windows)]
 mod picture;
+#[cfg(windows)]
+mod play;
 #[cfg(any(windows, test))]
 mod report;
 #[cfg(windows)]
 mod room;
 #[cfg(windows)]
 mod scene;
+#[cfg(windows)]
+mod space;
 #[cfg(windows)]
 mod stencil;
 
@@ -27,6 +35,13 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let code = match options::parse(&arguments) {
         Ok(options) if options.mode == options::Mode::ProbeGpu => d3d11::probe(),
+        Ok(options) if options.starts > 0 => match starts::next(options.starts, &arguments) {
+            Ok(()) => 0,
+            Err(text) => {
+                eprintln!("oxivr-testgame: {text}");
+                2
+            }
+        },
         Ok(options) => play(&options, &arguments),
         Err(text) => {
             eprintln!("oxivr-testgame: {text}");
@@ -39,10 +54,17 @@ fn main() {
 #[cfg(not(windows))]
 fn main() {}
 
-/// Runs a suite, the scene or the room. Exit code: 0 no failure, 1 failures, 2 could not start.
+/// Runs a suite or one of the rooms for a person. Exit code: 0 no failure, 1 failures, 2 could not start.
 #[cfg(windows)]
 fn play(options: &options::Options, arguments: &[String]) -> i32 {
     let mut report = report::Report::new(arguments, options.minor);
+    if let Some(code) = options.child_code {
+        report.group = "starts";
+        report.equal("exit code of a 32-bit program", starts::CHILD_CODE, code);
+    }
+    if let Some(id) = options.left_running {
+        report.sample("left_running", id.into());
+    }
     let started = match libovr::open(options.check_signature, &mut report) {
         Some(library) => {
             match options.mode {
@@ -53,6 +75,7 @@ fn play(options: &options::Options, arguments: &[String]) -> i32 {
                     let picture = beside.with_file_name("mirror.bmp");
                     room::run(library.api, options.minor, &picture, &mut report);
                 }
+                options::Mode::Play => play::run(library.api, options.minor, &mut report),
                 _ => scene::run(library.api, options.minor, &mut report),
             }
             true
@@ -67,6 +90,89 @@ fn play(options: &options::Options, arguments: &[String]) -> i32 {
         (false, _) => 2,
         (true, 0) => 0,
         (true, _) => 1,
+    }
+}
+
+/// `--starts <n>`: the game behind a chain of small starter programs.
+#[cfg(windows)]
+mod starts {
+    use std::process::Command;
+
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Environment::GetCommandLineA;
+    use windows::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CreateProcessA, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOA,
+    };
+    use windows::core::{PCSTR, PSTR};
+
+    /// What the 32-bit program returns.
+    pub const CHILD_CODE: i32 = 7;
+
+    /// Starts this program again with `n - 1`. The options are added at the end, where they
+    /// replace the ones before.
+    pub fn next(n: u32, arguments: &[String]) -> Result<(), String> {
+        let mut more = vec!["--starts".to_owned(), (n - 1).to_string()];
+        if n == 1 {
+            let code = Command::new(r"C:\Windows\SysWOW64\cmd.exe")
+                .args(["/c", "exit", &CHILD_CODE.to_string()])
+                .status()
+                .map_err(|e| format!("cannot start the 32-bit cmd.exe: {e}"))?
+                .code()
+                .unwrap_or(-1);
+            more.extend(["--child-code".to_owned(), code.to_string()]);
+            // It gets no handle and no console of ours, so nobody who reads our output waits
+            // for it.
+            let ping = br"C:\Windows\SysWOW64\PING.EXE -n 120 127.0.0.1";
+            let id = create_ansi(ping, false, CREATE_NO_WINDOW)?;
+            more.extend(["--left-running".to_owned(), id.to_string()]);
+        }
+        if n % 2 == 1 {
+            // This is CreateProcessW.
+            let program = std::env::current_exe().map_err(|e| format!("my own path: {e}"))?;
+            Command::new(program)
+                .args(arguments)
+                .args(more)
+                .spawn()
+                .map_err(|e| format!("cannot start myself: {e}"))?;
+        } else {
+            let typed = unsafe { GetCommandLineA() };
+            let typed = unsafe { typed.as_bytes() };
+            let line = [typed, b" ", more.join(" ").as_bytes()].concat();
+            create_ansi(&line, true, PROCESS_CREATION_FLAGS(0))?;
+        }
+        Ok(())
+    }
+
+    /// Returns the process id.
+    fn create_ansi(
+        line: &[u8],
+        inherit: bool,
+        flags: PROCESS_CREATION_FLAGS,
+    ) -> Result<u32, String> {
+        let mut text = [line, b"\0"].concat();
+        let startup = STARTUPINFOA {
+            cb: size_of::<STARTUPINFOA>() as u32,
+            ..Default::default()
+        };
+        let mut process = PROCESS_INFORMATION::default();
+        unsafe {
+            CreateProcessA(
+                PCSTR::null(),
+                Some(PSTR(text.as_mut_ptr())),
+                None,
+                None,
+                inherit,
+                flags,
+                None,
+                PCSTR::null(),
+                &startup,
+                &mut process,
+            )
+            .map_err(|e| format!("CreateProcessA {}: {e}", String::from_utf8_lossy(line)))?;
+            let _ = CloseHandle(process.hThread);
+            let _ = CloseHandle(process.hProcess);
+        }
+        Ok(process.dwProcessId)
     }
 }
 
@@ -85,6 +191,7 @@ mod options {
         AlwaysSending,
         NoHeadset,
         Follow,
+        Vibrate,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,6 +199,7 @@ mod options {
         Suite(Suite),
         Scene,
         Room,
+        Play,
         ProbeGpu,
     }
 
@@ -104,10 +212,17 @@ mod options {
         /// Time limit of the suites that run until `ShouldQuit`.
         pub seconds: u64,
         pub check_signature: bool,
+        /// How many times the program starts itself before it does its work.
+        pub starts: u32,
+        /// Given by the starter before: the exit code of its 32-bit program.
+        pub child_code: Option<i32>,
+        /// Given by the starter before: the process id of a program that still runs.
+        pub left_running: Option<u32>,
     }
 
     pub fn parse(arguments: &[String]) -> Result<Options, String> {
-        let (mut auto, mut scene, mut room, mut probe_gpu) = (false, false, false, false);
+        let (mut auto, mut scene, mut room) = (false, false, false);
+        let (mut play, mut probe_gpu) = (false, false);
         let mut suite = None;
         let mut options = Options {
             mode: Mode::Scene,
@@ -115,6 +230,9 @@ mod options {
             report: None,
             seconds: 10,
             check_signature: false,
+            starts: 0,
+            child_code: None,
+            left_running: None,
         };
         let mut rest = arguments.iter();
         while let Some(name) = rest.next() {
@@ -124,11 +242,15 @@ mod options {
                 "--auto" => auto = true,
                 "--scene" => scene = true,
                 "--room" => room = true,
+                "--play" => play = true,
                 "--probe-gpu" => probe_gpu = true,
                 "--check-signature" => options.check_signature = true,
                 "--suite" => suite = Some(parse_suite(value()?)?),
                 "--minor" => options.minor = number(name, value()?)?,
                 "--seconds" => options.seconds = number(name, value()?)?,
+                "--starts" => options.starts = number(name, value()?)?,
+                "--child-code" => options.child_code = Some(number(name, value()?)?),
+                "--left-running" => options.left_running = Some(number(name, value()?)?),
                 "--report" => options.report = Some(value()?.into()),
                 // No effect: the text only appears in `arguments` of the report.
                 "--echo" => {
@@ -137,12 +259,17 @@ mod options {
                 _ => return Err(format!("unknown option {name}")),
             }
         }
-        options.mode = match (auto, scene, room, probe_gpu, suite) {
-            (true, false, false, false, Some(suite)) => Mode::Suite(suite),
-            (false, true, false, false, None) => Mode::Scene,
-            (false, false, true, false, None) => Mode::Room,
-            (false, false, false, true, None) => Mode::ProbeGpu,
-            _ => return Err("use --auto --suite <name>, --scene, --room or --probe-gpu".into()),
+        options.mode = match (auto, scene, room, play, probe_gpu, suite) {
+            (true, false, false, false, false, Some(suite)) => Mode::Suite(suite),
+            (false, true, false, false, false, None) => Mode::Scene,
+            (false, false, true, false, false, None) => Mode::Room,
+            (false, false, false, true, false, None) => Mode::Play,
+            (false, false, false, false, true, None) => Mode::ProbeGpu,
+            _ => {
+                return Err(
+                    "use --auto --suite <name>, --scene, --room, --play or --probe-gpu".into(),
+                );
+            }
         };
         if options.mode == Mode::Suite(Suite::Follow) && options.report.is_none() {
             return Err("the suite follow needs --report".into());
@@ -161,6 +288,7 @@ mod options {
             "always-sending" => Suite::AlwaysSending,
             "no-headset" => Suite::NoHeadset,
             "follow" => Suite::Follow,
+            "vibrate" => Suite::Vibrate,
             _ => return Err(format!("unknown suite {name}")),
         })
     }
@@ -205,8 +333,22 @@ mod options {
                     report: Some("a b.json".into()),
                     seconds: 150,
                     check_signature: true,
+                    starts: 0,
+                    child_code: None,
+                    left_running: None,
                 })
             );
+        }
+
+        #[test]
+        fn starters_add_their_options_at_the_end() {
+            let line = ["--scene", "--starts", "2"];
+            assert_eq!(parse_line(&line).unwrap().starts, 2);
+            let more = ["--starts", "0", "--child-code", "7", "--left-running", "99"];
+            let options = parse_line(&[&line[..], &more].concat()).unwrap();
+            assert_eq!(options.starts, 0);
+            assert_eq!(options.child_code, Some(7));
+            assert_eq!(options.left_running, Some(99));
         }
 
         #[test]
@@ -215,7 +357,10 @@ mod options {
             assert_eq!(picture.mode, Mode::Suite(Suite::Picture));
             let room = parse_line(&["--auto", "--suite", "room"]).unwrap();
             assert_eq!(room.mode, Mode::Suite(Suite::Room));
+            let vibrate = parse_line(&["--auto", "--suite", "vibrate"]).unwrap();
+            assert_eq!(vibrate.mode, Mode::Suite(Suite::Vibrate));
             assert_eq!(parse_line(&["--room"]).unwrap().mode, Mode::Room);
+            assert_eq!(parse_line(&["--play"]).unwrap().mode, Mode::Play);
             assert_eq!(parse_line(&["--scene"]).unwrap().mode, Mode::Scene);
             assert_eq!(parse_line(&["--probe-gpu"]).unwrap().mode, Mode::ProbeGpu);
         }
@@ -229,9 +374,11 @@ mod options {
                 &["--auto", "--suite", "other"],
                 &["--auto", "--suite", "core", "--echo"],
                 &["--auto", "--suite", "core", "--minor", "x"],
+                &["--scene", "--starts", "-1"],
                 &["--auto", "--suite", "core", "--scene"],
                 &["--auto", "--suite", "room", "--room"],
                 &["--scene", "--room"],
+                &["--room", "--play"],
                 &["--auto", "--suite", "follow"],
                 &["--scene", "--unknown"],
                 &["--scene", "word"],
@@ -390,6 +537,25 @@ mod math {
         }
     }
 
+    /// The pose that the point between the eyes has when the player looks straight ahead: the head
+    /// turns about the neck until only its yaw is left.
+    pub fn level(eyes: Posef) -> Posef {
+        let ahead = rotate(
+            eyes.orientation,
+            Vector3f {
+                x: 0.0,
+                y: 0.0,
+                z: -1.0,
+            },
+        );
+        let heading = yaw((-ahead.x).atan2(-ahead.z).to_degrees());
+        let neck = Posef {
+            position: compose(eyes, at(0.0, -0.075, 0.0805)).position,
+            ..heading
+        };
+        compose(neck, at(0.0, 0.075, -0.0805))
+    }
+
     /// The tangents to the right of and above the view direction at which a view sees a point.
     pub fn tangent(view: Posef, point: Vector3f) -> [f32; 2] {
         let p = compose(invert(view), at(point.x, point.y, point.z)).position;
@@ -529,6 +695,23 @@ mod math {
                 vector(m[0][0] + m[0][3], m[1][0] + m[1][3], m[2][0] + m[2][3]),
                 vector(1.0, 2.0, 1.0)
             ));
+        }
+
+        #[test]
+        fn a_level_head() {
+            let head = compose(at(1.0, 2.0, 3.0), yaw(-140.0));
+            let level_head = level(head);
+            assert!(near(level_head.position, head.position));
+            let (a, b) = (level_head.orientation, head.orientation);
+            assert!((a.y - b.y).abs() < 1e-5 && (a.w - b.w).abs() < 1e-5);
+
+            // From the lengths 0.075 and 0.0805: 30 degrees down, and the same turned to the left.
+            let moved = level(pitch(-30.0)).position;
+            assert!((moved.y - 0.0503).abs() < 1e-4 && (moved.z - 0.0267).abs() < 1e-4);
+            let turned = level(compose(yaw(90.0), pitch(-30.0)));
+            let expected = vector(moved.z, moved.y, 0.0);
+            assert!(near(turned.position, expected));
+            assert!((turned.orientation.y - yaw(90.0).orientation.y).abs() < 1e-5);
         }
 
         #[test]

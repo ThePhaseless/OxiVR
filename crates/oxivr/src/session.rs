@@ -9,15 +9,18 @@
 //! 2. `Session::wait_lock`: `xrWaitFrame`, or the sleep of a frame without a session.
 //! 3. `Session::submit_lock`: `xrBeginFrame`, drawing the picture, `xrEndFrame`.
 //! 4. `Session::link`: reading for a few short OpenXR calls or for the picture with
-//!    `xrEndFrame`, never across `xrWaitFrame`; writing to replace or destroy the OpenXR session.
+//!    `xrEndFrame`, never across `xrWaitFrame`; writing to replace or destroy the OpenXR session
+//!    or the spaces of the tracking origins.
 //! 5. `Session::outputs`: the whole of drawing the picture. Taken only by a thread that has
 //!    `submit_lock`.
 //! 6. `Session::chains` or `Session::mirror`: field access, never one while the other is held.
 //! 7. `Session::poll_lock`: `xrPollEvent`, and each session call with its tracker update.
-//! 8. `Session::frames`: field access. Only this lock may be held while waiting on
+//! 8. `Session::controllers`: field access and the short calls that read input or start a
+//!    vibration.
+//! 9. `Session::frames`: field access. Only this lock may be held while waiting on
 //!    `frame_changed`.
-//! 9. `Session::tracker`, `stats`, `memory`, `wait_returned` and `LIVE`: field access. `memory` is locked only
-//!    after `xrLocateSpace` has returned.
+//! 10. `Session::tracker`, `stats`, `memory`, `wait_returned`, `origins`, `announced` and `LIVE`:
+//!     field access. `memory` is locked only after `xrLocateSpace` has returned.
 //!
 //! `xrBeginSession`, `xrEndSession`, replacing and destroying a session need `wait_lock` and
 //! `submit_lock` together, so a session never ends between a check and a frame call.
@@ -26,24 +29,28 @@
 #![cfg(windows)]
 
 use std::collections::BTreeMap;
-use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
+use std::{mem, ptr};
 
 use openxr_sys::{self as sys, Handle};
 use oxivr_core::abi::{
     self, ERROR_DISPLAY_LOST, ERROR_INVALID_OPERATION, ERROR_INVALID_SESSION,
     ERROR_NOT_INITIALIZED, ERROR_SERVICE_ERROR, FovPort, GraphicsLuid, HMD_CV1, HmdDesc,
-    INIT_INVISIBLE, LOG_INFO, Posef, Sizei, TRACKING_CAP_MAG_YAW_CORRECTION,
-    TRACKING_CAP_ORIENTATION, TRACKING_CAP_POSITION, Vector2f,
+    INIT_INVISIBLE, LOG_INFO, Posef, STATUS_ORIENTATION_VALID, STATUS_POSITION_VALID, Sizei,
+    TRACKING_CAP_MAG_YAW_CORRECTION, TRACKING_CAP_ORIENTATION, TRACKING_CAP_POSITION, Vector2f,
+    Vector3f,
 };
+use oxivr_core::boundary::Boundary;
+use oxivr_core::compose::transform;
 use oxivr_core::frame::FrameLoop;
 use oxivr_core::lifecycle::{SessionState, SessionTracker};
 use oxivr_core::names::STALL_LIMIT;
 use oxivr_core::optics;
+use oxivr_core::origin::{inverse, level, moved, old_in_new};
 use oxivr_core::stats::PerfQueue;
-use oxivr_core::tracking::{HandMemory, HeadMemory, Location};
+use oxivr_core::tracking::{self, HandMemory, HeadMemory, Location, SpaceChange};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -58,10 +65,11 @@ use windows::core::Interface;
 
 use crate::d3d11::{self, Chain, Mirror};
 use crate::guard::{OvrError, Result};
-use crate::input::Input;
+use crate::input::{Controllers, Input};
 use crate::log;
 use crate::output::Outputs;
-use crate::xr::{Luid, Xr, check, enumerate, now, pose_from_xr, vector_from_xr};
+use crate::swap::runtime_call;
+use crate::xr::{Luid, Xr, check, enumerate, now, pose_from_xr, pose_to_xr, vector_from_xr};
 
 /// LibOVR's default eye height in metres, for a runtime that does not know the floor.
 const DEFAULT_EYE_HEIGHT: f32 = 1.675;
@@ -92,9 +100,14 @@ pub fn requested_minor() -> u32 {
 
 /// The session with this handle. The handle is only compared, never followed.
 pub fn find(handle: abi::Session) -> Result<Arc<Session>> {
-    live()
-        .filter(|session| Arc::as_ptr(session).cast() == handle.cast_const())
+    lookup(handle)
         .ok_or_else(|| OvrError::new(ERROR_INVALID_SESSION, "this ovrSession does not exist"))
+}
+
+/// Like `find`, for calls where a bad handle is no mistake: making an `OvrError` would also set
+/// the last error of the game.
+pub fn lookup(handle: abi::Session) -> Option<Arc<Session>> {
+    live().filter(|session| Arc::as_ptr(session).cast() == handle.cast_const())
 }
 
 fn live() -> Option<Arc<Session>> {
@@ -251,8 +264,8 @@ pub enum LinkKind {
     Game,
 }
 
-/// One `XrSession` and what belongs to it. `xrDestroySession` destroys all of it, so nothing here
-/// is destroyed on its own.
+/// One `XrSession` and what belongs to it. `xrDestroySession` destroys all of it, so only the
+/// spaces of the origins are ever destroyed on their own, when others replace them.
 pub struct Link {
     pub kind: LinkKind,
     pub session: sys::Session,
@@ -262,7 +275,54 @@ pub struct Link {
     pub view_space: sys::Space,
     pub eye_level_space: sys::Space,
     pub floor_space: sys::Space,
+    /// The STAGE space itself, null when the runtime does not know the floor.
+    pub stage_space: sys::Space,
     pub hand_spaces: [sys::Space; 2],
+}
+
+/// The origins, first eye level, then floor level.
+const EYE: usize = 0;
+const FLOOR: usize = 1;
+
+/// The reference spaces that they stand on, in the order of `Session::announced`.
+const LOCAL: usize = 0;
+const STAGE: usize = 1;
+
+/// Where the tracking origins are.
+#[derive(Clone, Copy)]
+struct Origins {
+    /// What the game changed, eye level and floor level. The player's recentering drops it.
+    app: [Posef; 2],
+    /// Where the player's recentering put the floor origin in STAGE. The runtime may move only
+    /// LOCAL, but the floor origin follows.
+    floor_base: Posef,
+}
+
+impl Default for Origins {
+    fn default() -> Self {
+        Self {
+            app: [Posef::IDENTITY; 2],
+            floor_base: Posef::IDENTITY,
+        }
+    }
+}
+
+impl Origins {
+    /// Both origins in the reference spaces that they stand on.
+    fn in_reference(&self, has_stage: bool) -> [Posef; 2] {
+        let floor = if has_stage {
+            self.floor_base
+        } else {
+            Posef {
+                position: Vector3f {
+                    y: -DEFAULT_EYE_HEIGHT,
+                    ..Default::default()
+                },
+                ..Posef::IDENTITY
+            }
+        };
+        [self.app[EYE], transform(floor, self.app[FLOOR])]
+    }
 }
 
 /// The last poses of the head and both hands.
@@ -288,6 +348,8 @@ pub struct Session {
     /// `ovrTrackingOrigin`
     pub origin: AtomicI32,
     pub enabled_caps: AtomicU32,
+    /// `ovr_RequestBoundaryVisible`
+    pub boundary_requested: AtomicBool,
     /// Holds the time at which the last wait returned, in LibOVR seconds.
     pub wait_lock: Mutex<f64>,
     pub submit_lock: Mutex<()>,
@@ -299,12 +361,17 @@ pub struct Session {
     /// The only mirror texture. Only a link of kind `Game` has one.
     pub mirror: Mutex<Option<Mirror>>,
     poll_lock: Mutex<()>,
+    pub controllers: Mutex<Controllers>,
     pub frames: Mutex<FrameLoop>,
     /// Notified when `frames` changes or `closing` is set.
     pub frame_changed: Condvar,
     tracker: Mutex<SessionTracker>,
     pub stats: Mutex<PerfQueue>,
     pub memory: Mutex<Memory>,
+    /// Changes only together with the spaces in `link`.
+    origins: Mutex<Origins>,
+    /// Moves of LOCAL and STAGE that no frame has reached yet.
+    announced: Mutex<[Option<SpaceChange>; 2]>,
     /// When the wait of the begun and of the waited frame returned.
     pub wait_returned: Mutex<[f64; 2]>,
 }
@@ -324,6 +391,7 @@ impl Session {
             timer_raised: AtomicBool::new(false),
             origin: AtomicI32::new(abi::TRACKING_ORIGIN_EYE_LEVEL),
             enabled_caps: AtomicU32::new(0),
+            boundary_requested: AtomicBool::new(false),
             wait_lock: Mutex::default(),
             submit_lock: Mutex::default(),
             link: RwLock::default(),
@@ -331,11 +399,14 @@ impl Session {
             chains: Mutex::default(),
             mirror: Mutex::default(),
             poll_lock: Mutex::default(),
+            controllers: Mutex::default(),
             frames: Mutex::default(),
             frame_changed: Condvar::new(),
             tracker: Mutex::new(SessionTracker::new(runtime.flags & INIT_INVISIBLE != 0)),
             stats: Mutex::default(),
             memory: Mutex::default(),
+            origins: Mutex::default(),
+            announced: Mutex::default(),
             wait_returned: Mutex::default(),
         };
         let info = {
@@ -359,6 +430,8 @@ impl Session {
         self.chains.lock().unwrap().clear();
         *self.mirror.lock().unwrap() = None;
         self.close_link(&mut link);
+        // The motors of the pad would run on without us.
+        self.controllers.lock().unwrap().stop_haptics();
         if self.timer_raised.swap(false, Ordering::SeqCst) {
             unsafe { timeEndPeriod(1) };
         }
@@ -430,6 +503,7 @@ impl Session {
         };
         let mut session = sys::Session::NULL;
         let _poll = self.poll_lock.lock().unwrap();
+        let _mark = runtime_call();
         let result = check("xrCreateSession", unsafe {
             (self.xr.functions.create_session)(self.xr.instance, &info, &mut session)
         });
@@ -478,6 +552,7 @@ impl Session {
             // The error is in the log; the handle is gone in any case.
             let _ = check("xrDestroySession", result);
             self.tracker().replace_session(0);
+            self.controllers.lock().unwrap().state.release_hands();
         }
     }
 
@@ -497,6 +572,7 @@ impl Session {
             view_space: sys::Space::NULL,
             eye_level_space: sys::Space::NULL,
             floor_space: sys::Space::NULL,
+            stage_space: sys::Space::NULL,
             hand_spaces: [sys::Space::NULL; 2],
         });
         let result = self.watch(self.make_spaces(new));
@@ -508,21 +584,6 @@ impl Session {
 
     fn make_spaces(&self, link: &mut Link) -> Result<()> {
         link.hand_spaces = self.input.attach(&self.xr, link.session)?;
-        let create = |space_type, height| {
-            let mut pose = sys::Posef::IDENTITY;
-            pose.position.y = height;
-            let info = sys::ReferenceSpaceCreateInfo {
-                ty: sys::ReferenceSpaceCreateInfo::TYPE,
-                next: ptr::null(),
-                reference_space_type: space_type,
-                pose_in_reference_space: pose,
-            };
-            let mut space = sys::Space::NULL;
-            check("xrCreateReferenceSpace", unsafe {
-                (self.xr.functions.create_reference_space)(link.session, &info, &mut space)
-            })?;
-            Ok(space)
-        };
         let known = enumerate(
             "xrEnumerateReferenceSpaces",
             sys::ReferenceSpaceType::VIEW,
@@ -535,18 +596,195 @@ impl Session {
                 )
             },
         )?;
-        let view = create(sys::ReferenceSpaceType::VIEW, 0.0)?;
-        let eye_level = create(sys::ReferenceSpaceType::LOCAL, 0.0)?;
-        let floor = if known.contains(&sys::ReferenceSpaceType::STAGE) {
-            create(sys::ReferenceSpaceType::STAGE, 0.0)?
+        let create = |kind| self.reference_space(link.session, kind, Posef::IDENTITY);
+        link.view_space = create(sys::ReferenceSpaceType::VIEW)?;
+        if known.contains(&sys::ReferenceSpaceType::STAGE) {
+            link.stage_space = create(sys::ReferenceSpaceType::STAGE)?;
         } else {
             crate::once!(LOG_INFO, "the runtime does not know the floor");
-            create(sys::ReferenceSpaceType::LOCAL, -DEFAULT_EYE_HEIGHT)?
-        };
-        link.view_space = view;
-        link.eye_level_space = eye_level;
-        link.floor_space = floor;
+        }
+        // The game may have moved them while the probe ran.
+        let origins = *self.origins.lock().unwrap();
+        [link.eye_level_space, link.floor_space] = self.origin_spaces(link, &origins)?;
         Ok(())
+    }
+
+    fn reference_space(
+        &self,
+        session: sys::Session,
+        kind: sys::ReferenceSpaceType,
+        pose: Posef,
+    ) -> Result<sys::Space> {
+        let info = sys::ReferenceSpaceCreateInfo {
+            ty: sys::ReferenceSpaceCreateInfo::TYPE,
+            next: ptr::null(),
+            reference_space_type: kind,
+            pose_in_reference_space: pose_to_xr(pose),
+        };
+        let mut space = sys::Space::NULL;
+        check("xrCreateReferenceSpace", unsafe {
+            (self.xr.functions.create_reference_space)(session, &info, &mut space)
+        })?;
+        Ok(space)
+    }
+
+    fn destroy_space(&self, space: sys::Space) {
+        let result = unsafe { (self.xr.functions.destroy_space)(space) };
+        // The error is in the log; the handle is not used any more in any case.
+        let _ = check("xrDestroySpace", result);
+    }
+
+    /// New spaces for both origins. None is left behind on an error.
+    fn origin_spaces(&self, link: &Link, origins: &Origins) -> Result<[sys::Space; 2]> {
+        let has_stage = link.stage_space != sys::Space::NULL;
+        let [eye, floor] = origins.in_reference(has_stage);
+        let below_floor = if has_stage {
+            sys::ReferenceSpaceType::STAGE
+        } else {
+            sys::ReferenceSpaceType::LOCAL
+        };
+        let eye = self.reference_space(link.session, sys::ReferenceSpaceType::LOCAL, eye)?;
+        let floor = self
+            .reference_space(link.session, below_floor, floor)
+            .inspect_err(|_| self.destroy_space(eye))?;
+        Ok([eye, floor])
+    }
+
+    /// Moves the tracking origins and takes the held poses of lost devices along. `change` holds
+    /// the moves of LOCAL and STAGE themselves, `None` for an unknown one. Nothing changes on an
+    /// error.
+    fn set_origins(&self, link: &mut Link, new: Origins, change: [Option<Posef>; 2]) -> Result<()> {
+        let spaces = self.watch(self.origin_spaces(link, &new))?;
+        self.destroy_space(mem::replace(&mut link.eye_level_space, spaces[EYE]));
+        self.destroy_space(mem::replace(&mut link.floor_space, spaces[FLOOR]));
+        let old = mem::replace(&mut *self.origins.lock().unwrap(), new);
+
+        let has_stage = link.stage_space != sys::Space::NULL;
+        let current = self.current_origin();
+        let reference = if current == FLOOR && has_stage {
+            STAGE
+        } else {
+            LOCAL
+        };
+        // After an unknown move the held poses stay until the devices are back.
+        if let Some(change) = change[reference] {
+            let [before, after] =
+                [old, new].map(|origins| origins.in_reference(has_stage)[current]);
+            let old_origin = old_in_new(before, change, after);
+            let mut memory = self.memory.lock().unwrap();
+            memory.head.rebase(old_origin);
+            for hand in &mut memory.hands {
+                hand.rebase(old_origin);
+            }
+        }
+        Ok(())
+    }
+
+    /// `ovr_RecenterTrackingOrigin` without a target, else `ovr_SpecifyTrackingOrigin`. The target
+    /// is in the current origin. `false`: it looks too far up or down, and nothing changed.
+    pub fn move_origin(&self, target: Option<Posef>) -> Result<bool> {
+        let mut link = self.link.write().unwrap();
+        let link = match &mut *link {
+            Some(link) if !self.is_closing() => link,
+            _ => return Err(display_lost()),
+        };
+        let time = self.watch(self.xr.to_xr_time(now()))?;
+        // An older recentering of the player must not undo this one at the next frame.
+        self.apply_change(link, time);
+
+        let current = self.current_origin();
+        let spaces = [link.eye_level_space, link.floor_space];
+        let pose = target.unwrap_or_else(|| {
+            let location = self.locate_in(link.view_space, spaces[current], time);
+            self.memory.lock().unwrap().head.update(&location).0.pose
+        });
+        let Some(pose) = level(pose) else {
+            return Ok(false);
+        };
+        let other = 1 - current;
+        let mut by = [None; 2];
+        by[current] = Some(pose);
+        by[other] = self
+            .pose_in(spaces[current], spaces[other], time)
+            .map(|current_in_other| transform(current_in_other, pose));
+        if by[other].is_none() {
+            log::write(LOG_INFO, "only the current tracking origin could be moved");
+        }
+        let mut new = *self.origins.lock().unwrap();
+        for kind in [EYE, FLOOR] {
+            if let Some(by) = by[kind] {
+                new.app[kind] = moved(new.app[kind], by, kind == FLOOR);
+            }
+        }
+        self.set_origins(link, new, [Some(Posef::IDENTITY); 2])?;
+        Ok(true)
+    }
+
+    /// Lets the origins follow the player's recentering in the menu of the runtime, once `time`
+    /// has reached it.
+    pub fn follow_runtime(&self, time: sys::Time) {
+        // An ordinary frame must not wait for `xrEndFrame` on another thread.
+        let is_due = self.announced.lock().unwrap()[LOCAL]
+            .is_some_and(|change| change.time <= time.as_nanos());
+        if is_due && let Some(link) = &mut *self.link.write().unwrap() {
+            self.apply_change(link, time);
+        }
+    }
+
+    fn apply_change(&self, link: &mut Link, time: sys::Time) {
+        let change = tracking::take_change(&mut self.announced.lock().unwrap(), time.as_nanos());
+        let Some(change) = change else {
+            return;
+        };
+        log::write(LOG_INFO, "the player recentered, so the origins move");
+        let old = *self.origins.lock().unwrap();
+        let mut new = Origins {
+            floor_base: old.floor_base,
+            ..Default::default()
+        };
+        // Asked at `time`, because an earlier one could still give the old place.
+        if link.stage_space != sys::Space::NULL
+            && let Some(eye_level) = self.pose_in(link.eye_level_space, link.stage_space, time)
+            && let Some(mut local) = level(transform(eye_level, inverse(old.app[EYE])))
+        {
+            local.position.y = 0.0;
+            new.floor_base = local;
+        }
+        // The error is in the log, and the origins stay where the game had them.
+        let _ = self.set_origins(link, new, change);
+    }
+
+    /// `CalibratedOrigin`: the origin without the game's changes, seen from the one with them.
+    pub fn calibrated_origin(&self) -> Posef {
+        inverse(self.origins.lock().unwrap().app[self.current_origin()])
+    }
+
+    /// The play area in the current origin, `None` when the player has none.
+    pub fn boundary(&self, link: &Link) -> Option<Boundary> {
+        if link.stage_space == sys::Space::NULL {
+            return None;
+        }
+        let mut size = sys::Extent2Df::default();
+        let result = unsafe {
+            (self.xr.functions.get_reference_space_bounds_rect)(
+                link.session,
+                sys::ReferenceSpaceType::STAGE,
+                &mut size,
+            )
+        };
+        self.watch(check("xrGetReferenceSpaceBoundsRect", result))
+            .ok()?;
+        let has_area = result != sys::Result::SPACE_BOUNDS_UNAVAILABLE
+            && size.width > 0.0
+            && size.height > 0.0;
+        if !has_area {
+            return None;
+        }
+        let time = self.watch(self.xr.to_xr_time(now())).ok()?;
+        Some(Boundary {
+            place: self.pose_in(link.stage_space, self.base_space(link), time)?,
+            size: [size.width, size.height],
+        })
     }
 
     /// Starts a session on our own device and asks it about the headset. LibOVR must know the view
@@ -687,8 +925,9 @@ impl Session {
         Ok(())
     }
 
-    /// Reads all waiting events. It only updates the tracker and never changes the session. With
-    /// `try_only` it does nothing while another thread reads events or makes a session call.
+    /// Reads all waiting events. It only updates the tracker and the controllers and never changes
+    /// the session. With `try_only` it does nothing while another thread reads events or makes a
+    /// session call.
     pub fn pump(&self, try_only: bool) {
         let _poll = if try_only {
             match self.poll_lock.try_lock() {
@@ -698,7 +937,12 @@ impl Session {
         } else {
             self.poll_lock.lock().unwrap()
         };
+        // Whoever holds the lock does the same check.
+        if let Ok(mut controllers) = self.controllers.try_lock() {
+            controllers.end_pad_pulse(now());
+        }
         while !self.is_closing() {
+            let had_focus = self.tracker().has_focus();
             let mut event = sys::EventDataBuffer {
                 ty: sys::EventDataBuffer::TYPE,
                 next: ptr::null(),
@@ -726,13 +970,54 @@ impl Session {
                         }
                     }
                 }
+                sys::StructureType::EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING => {
+                    // SAFETY: the type says which struct the runtime wrote into the buffer.
+                    let event = unsafe {
+                        (&raw const event)
+                            .cast::<sys::EventDataReferenceSpaceChangePending>()
+                            .read()
+                    };
+                    self.announce(&event);
+                }
                 sys::StructureType::EVENT_DATA_INSTANCE_LOSS_PENDING => {
                     log::write(LOG_INFO, "the OpenXR runtime goes away");
                     self.lose();
                 }
                 _ => {}
             }
+            if had_focus && !self.tracker().has_focus() {
+                self.controllers.lock().unwrap().focus_lost();
+            }
         }
+    }
+
+    /// Remembers a move of LOCAL or STAGE until a frame reaches its time.
+    fn announce(&self, event: &sys::EventDataReferenceSpaceChangePending) {
+        let space = match event.reference_space_type {
+            sys::ReferenceSpaceType::LOCAL => LOCAL,
+            sys::ReferenceSpaceType::STAGE => STAGE,
+            _ => return,
+        };
+        if !self.tracker().is_current(event.session.into_raw()) {
+            return;
+        }
+        let pose =
+            (event.pose_valid == sys::TRUE).then(|| pose_from_xr(event.pose_in_previous_space));
+        log::write(
+            LOG_INFO,
+            &format!(
+                "{:?} moves at {:?}: {pose:?}",
+                event.reference_space_type, event.change_time
+            ),
+        );
+        // LOCAL stays where it is, so nobody recentered.
+        if space == LOCAL && pose == Some(Posef::IDENTITY) {
+            return;
+        }
+        self.announced.lock().unwrap()[space] = Some(SpaceChange {
+            time: event.change_time.as_nanos(),
+            pose,
+        });
     }
 
     /// Ends a session that OpenXR stops, so that it can start again also for a game that only asks
@@ -752,6 +1037,25 @@ impl Session {
     /// Where `space` is at `seconds`, seen from the current tracking origin. No flags when the
     /// runtime cannot tell.
     pub fn locate(&self, link: &Link, space: sys::Space, seconds: f64) -> Location {
+        let location = self
+            .watch(self.xr.to_xr_time(seconds))
+            .map(|time| self.locate_in(space, self.base_space(link), time))
+            .unwrap_or_default();
+        Location {
+            time: seconds,
+            ..location
+        }
+    }
+
+    /// Where `space` is in `base`, `None` when the runtime does not know all of it.
+    fn pose_in(&self, space: sys::Space, base: sys::Space, time: sys::Time) -> Option<Posef> {
+        const VALID: u32 = STATUS_ORIENTATION_VALID | STATUS_POSITION_VALID;
+        let location = self.locate_in(space, base, time);
+        (tracking::status(location.flags) & VALID == VALID).then_some(location.pose)
+    }
+
+    /// Like `locate`, for any base and the exact time of OpenXR. `Location::time` stays 0.
+    fn locate_in(&self, space: sys::Space, base: sys::Space, time: sys::Time) -> Location {
         let mut velocity = sys::SpaceVelocity {
             ty: sys::SpaceVelocity::TYPE,
             next: ptr::null_mut(),
@@ -765,16 +1069,11 @@ impl Session {
             location_flags: sys::SpaceLocationFlags::EMPTY,
             pose: sys::Posef::IDENTITY,
         };
-        let result = self.xr.to_xr_time(seconds).and_then(|time| {
-            check("xrLocateSpace", unsafe {
-                (self.xr.functions.locate_space)(space, self.base_space(link), time, &mut location)
-            })
+        let result = check("xrLocateSpace", unsafe {
+            (self.xr.functions.locate_space)(space, base, time, &mut location)
         });
         if self.watch(result).is_err() {
-            return Location {
-                time: seconds,
-                ..Default::default()
-            };
+            return Location::default();
         }
         Location {
             flags: location.location_flags.into_raw(),
@@ -782,16 +1081,20 @@ impl Session {
             velocity_flags: velocity.velocity_flags.into_raw(),
             linear_velocity: vector_from_xr(velocity.linear_velocity),
             angular_velocity: vector_from_xr(velocity.angular_velocity),
-            time: seconds,
+            time: 0.0,
         }
     }
 
     /// The space of the current tracking origin.
     pub fn base_space(&self, link: &Link) -> sys::Space {
+        [link.eye_level_space, link.floor_space][self.current_origin()]
+    }
+
+    fn current_origin(&self) -> usize {
         if self.origin.load(Ordering::Relaxed) == abi::TRACKING_ORIGIN_FLOOR_LEVEL {
-            link.floor_space
+            FLOOR
         } else {
-            link.eye_level_space
+            EYE
         }
     }
 

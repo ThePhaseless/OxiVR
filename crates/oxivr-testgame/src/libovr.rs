@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicI64, AtomicPtr, Ordering};
 
 use oxivr_core::abi::*;
 use serde_json::json;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
@@ -18,7 +18,10 @@ use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetProcAddress, 
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY, RegGetValueW,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenEventW, OpenProcessToken, SYNCHRONIZATION_SYNCHRONIZE,
+    WaitForSingleObject,
+};
 use windows::core::{GUID, HSTRING, Interface, PCSTR, PCWSTR, w};
 
 use crate::d3d11::{GREEN, Gpu, RED, WHITE};
@@ -28,8 +31,10 @@ use crate::report::Report;
 /// The one library file name a 64-bit game asks for.
 pub const FILE_NAME: &str = "LibOVRRT64_1.dll";
 
-/// `ovr_RecenterTrackingOrigin`; it has no type in `abi`, because milestone 1 does not support it.
-type FnRecenterTrackingOrigin = unsafe extern "C" fn(Session) -> OvrResult;
+// These functions are not in the public headers, so they have no type in `abi`; the call only checks
+// the answer. On x64 the caller cleans the stack, so a wrong number of arguments does no harm.
+pub type FnHandFunction = unsafe extern "C" fn(Session, i32, *mut c_void) -> OvrResult;
+pub type FnHybridFunction = unsafe extern "C" fn(Session) -> OvrResult;
 
 macro_rules! api {
     ($($field:ident: $function:ident = $name:literal,)*) => {
@@ -42,7 +47,7 @@ macro_rules! api {
                     $($field: {
                         let name = PCSTR(concat!($name, "\0").as_ptr());
                         let address = unsafe { GetProcAddress(module, name) }.ok_or($name)?;
-                        // `abi` holds the signature that belongs to this name.
+                        // The type next to the name in the list below belongs to it.
                         unsafe {
                             std::mem::transmute::<unsafe extern "system" fn() -> isize, $function>(
                                 address,
@@ -75,11 +80,27 @@ api! {
     set_enabled_caps: FnSetEnabledCaps = "ovr_SetEnabledCaps",
     get_tracking_origin_type: FnGetTrackingOriginType = "ovr_GetTrackingOriginType",
     set_tracking_origin_type: FnSetTrackingOriginType = "ovr_SetTrackingOriginType",
-    recenter_tracking_origin: FnRecenterTrackingOrigin = "ovr_RecenterTrackingOrigin",
+    recenter: FnRecenterTrackingOrigin = "ovr_RecenterTrackingOrigin",
+    specify_origin: FnSpecifyTrackingOrigin = "ovr_SpecifyTrackingOrigin",
+    test_boundary: FnTestBoundary = "ovr_TestBoundary",
+    test_boundary_point: FnTestBoundaryPoint = "ovr_TestBoundaryPoint",
+    get_boundary_geometry: FnGetBoundaryGeometry = "ovr_GetBoundaryGeometry",
+    get_boundary_dimensions: FnGetBoundaryDimensions = "ovr_GetBoundaryDimensions",
+    get_boundary_visible: FnGetBoundaryVisible = "ovr_GetBoundaryVisible",
+    request_boundary_visible: FnRequestBoundaryVisible = "ovr_RequestBoundaryVisible",
+    set_boundary_look: FnSetBoundaryLookAndFeel = "ovr_SetBoundaryLookAndFeel",
+    reset_boundary_look: FnResetBoundaryLookAndFeel = "ovr_ResetBoundaryLookAndFeel",
     get_tracking_state: FnGetTrackingState = "ovr_GetTrackingState",
     get_device_poses: FnGetDevicePoses = "ovr_GetDevicePoses",
     get_connected_controller_types: FnGetConnectedControllerTypes =
         "ovr_GetConnectedControllerTypes",
+    get_input_state: FnGetInputState = "ovr_GetInputState",
+    get_position_uncertainty: FnGetControllerPositionUncertainty =
+        "ovr_GetControllerPositionUncertainty",
+    get_haptics_desc: FnGetTouchHapticsDesc = "ovr_GetTouchHapticsDesc",
+    set_vibration: FnSetControllerVibration = "ovr_SetControllerVibration",
+    submit_vibration: FnSubmitControllerVibration = "ovr_SubmitControllerVibration",
+    get_vibration_state: FnGetControllerVibrationState = "ovr_GetControllerVibrationState",
     get_fov_texture_size: FnGetFovTextureSize = "ovr_GetFovTextureSize",
     get_render_desc: FnGetRenderDesc = "ovr_GetRenderDesc",
     get_render_desc2: FnGetRenderDesc2 = "ovr_GetRenderDesc2",
@@ -106,6 +127,48 @@ api! {
     get_viewport_stencil: FnGetViewportStencil = "ovr_GetViewportStencil",
     is_extension_supported: FnIsExtensionSupported = "ovr_IsExtensionSupported",
     enable_extension: FnEnableExtension = "ovr_EnableExtension",
+    get_bool: FnGetBool = "ovr_GetBool",
+    set_bool: FnSetBool = "ovr_SetBool",
+    get_int: FnGetInt = "ovr_GetInt",
+    set_int: FnSetInt = "ovr_SetInt",
+    get_float: FnGetFloat = "ovr_GetFloat",
+    set_float: FnSetFloat = "ovr_SetFloat",
+    get_float_array: FnGetFloatArray = "ovr_GetFloatArray",
+    set_float_array: FnSetFloatArray = "ovr_SetFloatArray",
+    get_string: FnGetString = "ovr_GetString",
+    set_string: FnSetString = "ovr_SetString",
+    projection: FnMatrix4fProjection = "ovrMatrix4f_Projection",
+    ortho_projection: FnMatrix4fOrthoSubProjection = "ovrMatrix4f_OrthoSubProjection",
+    timewarp_projection: FnTimewarpProjectionDescFromProjection =
+        "ovrTimewarpProjectionDesc_FromProjection",
+    flip_handedness: FnPosefFlipHandedness = "ovrPosef_FlipHandedness",
+    calc_eye_poses: FnCalcEyePoses = "ovr_CalcEyePoses",
+    get_eye_poses: FnGetEyePoses = "ovr_GetEyePoses",
+    read_wav: FnReadWavFromBuffer = "ovr_ReadWavFromBuffer",
+    gen_haptics: FnGenHapticsFromAudioData = "ovr_GenHapticsFromAudioData",
+    release_audio: FnReleaseAudioChannelData = "ovr_ReleaseAudioChannelData",
+    release_haptics: FnReleaseHapticsClip = "ovr_ReleaseHapticsClip",
+    get_audio_out_wave_id: FnGetAudioDeviceOutWaveId = "ovr_GetAudioDeviceOutWaveId",
+    get_audio_out_guid: FnGetAudioDeviceOutGuid = "ovr_GetAudioDeviceOutGuid",
+    get_audio_out_guid_str: FnGetAudioDeviceOutGuidStr = "ovr_GetAudioDeviceOutGuidStr",
+    get_audio_in_wave_id: FnGetAudioDeviceInWaveId = "ovr_GetAudioDeviceInWaveId",
+    get_audio_in_guid: FnGetAudioDeviceInGuid = "ovr_GetAudioDeviceInGuid",
+    get_audio_in_guid_str: FnGetAudioDeviceInGuidStr = "ovr_GetAudioDeviceInGuidStr",
+    get_hmd_color_desc: FnGetHmdColorDesc = "ovr_GetHmdColorDesc",
+    set_client_color_desc: FnSetClientColorDesc = "ovr_SetClientColorDesc",
+    get_external_cameras: FnGetExternalCameras = "ovr_GetExternalCameras",
+    set_external_camera: FnSetExternalCameraProperties = "ovr_SetExternalCameraProperties",
+    init_desktop_window: FnHybridFunction = "ovr_InitDesktopWindow",
+    show_desktop_window: FnHybridFunction = "ovr_ShowDesktopWindow",
+    hide_desktop_window: FnHybridFunction = "ovr_HideDesktopWindow",
+    show_keyboard: FnHybridFunction = "ovr_ShowKeyboard",
+    show_avatar_hands: FnHybridFunction = "ovr_ShowAvatarHands",
+    enable_hybrid_raycast: FnHybridFunction = "ovr_EnableHybridRaycast",
+    get_hybrid_input_focus: FnHybridFunction = "ovr_GetHybridInputFocus",
+    get_hand_input_state: FnHandFunction = "ovr_GetCurrentHandInputState",
+    get_hand_pose: FnHandFunction = "ovr_GetHandPose",
+    get_hand_skeleton: FnHandFunction = "ovr_GetHandSkeleton",
+    get_hand_mesh: FnHandFunction = "ovr_GetHandMesh",
 }
 
 impl Api {
@@ -149,6 +212,20 @@ impl Api {
         })?;
         Ok((session, luid))
     }
+}
+
+/// The copy of `ovr_Detect` that the SDK compiles into a game. It needs no library: the event
+/// exists while the service runs, and it is signalled while a headset is connected.
+pub fn detect(timeout_ms: u32) -> DetectResult {
+    let mut result = DetectResult::default();
+    let name = w!("OculusHMDConnected");
+    if let Ok(event) = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, name) } {
+        result.service_running = 1;
+        let waited = unsafe { WaitForSingleObject(event, timeout_ms) };
+        result.hmd_connected = (waited == WAIT_OBJECT_0).into();
+        let _ = unsafe { CloseHandle(event) };
+    }
+    result
 }
 
 pub struct Library {
@@ -360,6 +437,42 @@ impl Game {
 
     pub fn tracking(&self, time: f64) -> TrackingState {
         unsafe { (self.api.get_tracking_state)(self.session(), time, 0) }
+    }
+
+    /// `ovr_GetInputState`. Fields that the requested SDK version does not have stay 0.
+    pub fn input(&self, controller: u32) -> (OvrResult, InputState) {
+        let mut state = InputState::default();
+        let result =
+            unsafe { (self.api.get_input_state)(self.session(), controller as i32, &mut state) };
+        (result, state)
+    }
+
+    /// `ovr_SetControllerVibration`
+    pub fn vibrate(&self, controller: u32, frequency: f32, amplitude: f32) -> OvrResult {
+        let controller = controller as i32;
+        unsafe { (self.api.set_vibration)(self.session(), controller, frequency, amplitude) }
+    }
+
+    /// `ovr_SubmitControllerVibration`
+    pub fn submit_samples(&self, controller: u32, samples: &[u8]) -> OvrResult {
+        let buffer = HapticsBuffer {
+            samples: samples.as_ptr().cast(),
+            count: samples.len() as i32,
+            submit_mode: 0,
+        };
+        unsafe { (self.api.submit_vibration)(self.session(), controller as i32, &buffer) }
+    }
+
+    /// `ovr_GetControllerVibrationState`. The numbers are -1 when the library writes none.
+    pub fn vibration_state(&self, controller: u32) -> (OvrResult, HapticsPlaybackState) {
+        let mut state = HapticsPlaybackState {
+            remaining: -1,
+            queued: -1,
+        };
+        let result = unsafe {
+            (self.api.get_vibration_state)(self.session(), controller as i32, &mut state)
+        };
+        (result, state)
     }
 
     pub fn set_origin(&self, origin: i32) -> OvrResult {

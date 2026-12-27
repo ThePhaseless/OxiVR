@@ -231,9 +231,11 @@ loose thread synchronisation, strongest first:
   - What the head pose does when tracking is lost is decided in the tracking plugin of the service, not in the DLL. [U]
   - No input focus: for apps without ovrInit_FocusAware/Invisible, and when the service has set the matching policy bit,
     both hand poses become identity with status 0.
-- ovr_GetInputState [O] 18005a900 -> 18016f120: struct zeroed first. NULL -> -1005.
-  Bytes: minor < 7: 0x34; 7-10: 0x54; >= 11: 0x78. ControllerType returned = what is really connected among those asked for
-  (Touch: 1, 2 or 3). None connected -> zeroed struct and 1002 (DeviceUnavailable, a success code). Without input focus: buttons and axes zero, ControllerType still set. Private button bits are masked.
+- ovr_GetInputState [O] 18005a900 -> 18016f120: bad session -> -1002 (output untouched), then NULL -> -1005, then the
+  struct is zeroed and TimeInSeconds is set, also when the call then ends with 1002 or -1005.
+  Bytes: minor < 7: 0x34; 7-10: 0x54; >= 11: 0x78. A Touch request (1, 2 or 3) returns the connected ones of the asked hands
+  in ControllerType, or 1002 (DeviceUnavailable, a success code) when there is none. Mixes such as Touch + Xbox -> -1005.
+  Without input focus: code 0, everything zero, ControllerType still set. All rules: section 11.
 
 ## 4. Create, HMD description, render description
 
@@ -329,17 +331,20 @@ them, are logged here and then fail the layer check with -1005 (section 10).
 
 **Constant vibration** [O] 18010a570, 18010a5d0, 18016eba0; RIFT 1800a7f00, 18033a830
 - ovr_SetControllerVibration only stores the values and returns 0. **It takes effect at the next EndFrame/SubmitFrame.**
-- At each EndFrame: a changed value is sent at most every 15 ms; an unchanged value is **re-sent every 1 s**. So a
-  constant vibration does not stop after 2.5 s while the game keeps submitting frames. LTouch+RTouch in one Set -> -1005.
-- The service can clear stored values (`SignalClearTouchConstantVibration`); when it does so: [U].
-- The 2.5 s limit is in neither the DLL nor the host code read in Rift.dll; probably controller firmware. [I]
+- At an EndFrame a waiting value is sent when at least 15 ms passed since the last send and it differs from the last sent
+  value or 1 s passed. **Sending clears the "waiting" mark, and only the next Set puts it back.** So one Set is one pulse of
+  at most 2.5 s. A game that sets the same value in every frame is re-sent every 1 s and vibrates on.
+  LTouch+RTouch in one Set -> -1005.
+- The service clears the stored values of all clients when the app with VR focus changes (section 11).
+- The 2.5 s limit is part of the public documentation of the function. It is in neither the DLL nor the host code read in
+  Rift.dll, so where it is enforced is not known; probably in the controller firmware. [I]
 - CV1 Touch mapping: frequency <= 0 off; 0 < f < 0.5 -> 160 Hz; f >= 0.5 -> 320 Hz; amplitude rounded to 0..255, clamped.
 - The service ignores vibration calls from a process without VR focus and input focus (unless Invisible). SRV 140071d70
 
 **Buffered vibration** [O] 180147860; RIFT 18033a910, 180251530, 180339650
 - one hand only, else -1005; NULL buffer or samples -> -1005; more than 256 samples -> -1005
 - synchronous IPC. Queue holds 256 samples per hand; the whole submission is rejected if it does not fit.
-- rejected or controller missing -> ovrSuccess_DeviceUnavailable (1002), a success code
+- rejected, controller missing or no VR and input focus (unless Invisible) -> ovrSuccess_DeviceUnavailable (1002), a success code
 - **constant vibration empties the sample queue**; a submitted buffer does not cancel a stored constant value
 - GetControllerVibrationState: RemainingQueueSpace / SamplesQueued from the same 256-sample queue; NULL -> -1005
 
@@ -362,14 +367,17 @@ them, are logged here and then fail the layer check with -1005 (section 10).
 - bad session -1002; bad type or both outputs NULL -> -1005; no boundary configured -> ovrSuccess_BoundaryInvalid (1001)
 - count is always written when its pointer is given; points are in the order the service stores them, converted to the
   app's current origin (yaw and position), y relative to the floor. The public header says clockwise.
-- TestBoundary: none of the asked devices usable -> 1002; IsTriggering when distance <= 0.25 m; with several devices the nearest result wins; needs position-valid
-- Dimensions = max - min per axis of the stored box
+- TestBoundary: none of the asked devices usable -> 1002; IsTriggering when distance <= 0.25 m; with several devices the
+  nearest result wins. The distance is signed: negative outside. The **head's** position-valid flag decides for all devices.
+- Dimensions = max - min per axis of the stored box, not turned with the app's yaw
+- Walls, closest point and the other calls: section 11.
 
 **Tracking origin** [O] 18016e310, 180153b40, 180154040
 - Only yaw and position are kept; pitch and roll are removed.
 - Looking direction within 20 degrees of straight up/down is refused: Recenter -> -1011, Specify -> -1005.
 - One call updates **both** origins. For floor level the previous height is kept.
-- Recentering uses a point behind the eyes (profile eye-to-neck distance), not the eye midpoint. [I]
+- The new origin is the levelled eye point: where the point between the eyes would be if the player looked straight ahead. The
+  neck joint is only a step of the calculation (section 11).
 - Both calls also clear ShouldRecenter.
 
 **FOV stencil** [O] 1801830a0
@@ -398,7 +406,7 @@ ovr_GenHapticsFromAudioData, ovr_ReleaseAudioChannelData, ovr_ReleaseHapticsClip
 ## 8. Only a real machine can answer
 - IsVisible sequence and delay around the first frame; delay of HasInputFocus and ShouldQuit
 - real numbers from frame pacing (start offset, jitter, behaviour when the app is not visible)
-- head pose on tracking loss; 2.5 s vibration limit
+- head pose on tracking loss; which part of the system enforces the documented 2.5 s vibration limit
 - which candidate it was in Dance Central VR and AirMech (needs the games)
 
 ## 9. Textures, render description, device poses, trace messages
@@ -632,3 +640,188 @@ texel y = Viewport.y + SizeUp   - y' * (y<0 ? (1+WarpDown)*SizeDown : (1+WarpUp)
 | 3 VisibleRectangle | top-left, top-right, bottom-right, bottom-left; indices 0,1,2,0,2,3 | the full square |
 
 - `ovr_GetViewportStencil` is the older name, with a description without the flags field. [O] 180074c20
+
+## 11. Controls, vibration, sound, room, properties
+
+Read in the code of IMPL, SRV and RIFT, not measured on a running system.
+
+**ovr_GetInputState** [O] 18005a900, 18016f120, 18016f5a0. Checks and sizes: section 3. Then, in this order:
+1. Type -1 (Active) is replaced by the last active type. There is none -> 1002.
+2. The focus rule. An app without ovrInit_Invisible and without input focus gets **code 0** and zeros. ControllerType = the
+   connected Touch bits when any Touch is connected, **whatever was asked for**; otherwise the asked type is echoed.
+3. The type:
+
+| Asked type | Result |
+|---|---|
+| 1, 2, 3 (Touch) | the connected ones of the asked hands, named in ControllerType; none -> 1002. The other hand's fields stay 0. |
+| 0x10 (Xbox) | the pad, or 1002 |
+| 4 (Remote) | buttons only, or 1002 |
+| 0x20, 0x40 | code 0, type echoed, data only from tracked hands |
+| **everything else, also 0, 7 and 0x13** | **-1005** |
+
+- An app without ovrInit_Invisible and ovrInit_FocusAware can instead get 1002 without focus, and connected types 0, when the
+  service has set a policy bit for its process. The bit starts at 0 and comes from the Meta desktop app. [O] 18010f420,
+  18010f450, SRV 1400cf550. Which games get it: [U].
+- TimeInSeconds is the time of the head's newest sensor sample, on the clock of ovr_GetTimeInSeconds. For the pad it is the
+  time of its last change.
+
+**Buttons and touches of Touch** [O] 18016f5a0, RIFT 18021cb90, 18021e100
+
+| Hand | Buttons | Touches |
+|---|---|---|
+| right | A 1, B 2, RThumb 4 | A 1, B 2, RThumb 4, RThumbRest 8, RIndexTrigger 0x10, RIndexPointing 0x20, RThumbUp 0x40 |
+| left | X 0x100, Y 0x200, LThumb 0x400, Enter 0x100000 (menu) | the same, shifted left by 8 bits |
+
+- **Triggers never set a button.** Shoulders, Back and the D-pad are never set for Touch, and Home is hidden from games.
+- Every sensor has a "touch" and a lower "near" limit. Pointing: the trigger finger is not even near. ThumbUp: none of
+  A/X, B/Y, stick and thumb rest is near. A hovering finger ends the gesture without setting a touch bit.
+- A disconnected hand has neither gesture.
+
+**Analogue values of Touch** [O] RIFT 18019e880, 18019ef90, 18019e340
+- Trigger pull p in 0..1: Raw = p, NoDeadzone = smoothed p, the plain field = smoothed `clamp01((p - 0.025) / 0.925)`.
+- Stick v, r = length(v), d = 0.05 (more when the calibration says so): r < d -> 0. Else `r2 = min(r, 0.975) / 0.975` and
+  the result is `v / r2 * (r2 - d) / (1 - d)`, with each axis cut to -1..1. There is no limit to the unit circle.
+- ThumbstickRaw = v; ThumbstickNoDeadzone = smoothed v. X is positive to the right, Y upwards.
+- The smoothing is the published "1 euro" filter at 500 Hz. Raw fields skip it.
+
+**Xbox pad** [O] SRV 140299880, 14029b0a0
+- Stick axis: Raw and NoDeadzone `(v + 32768) / 32767.5 - 1`. Plain field: 0 for |v| < 9000, else `(|v| - 9000) / 23767` with
+  the sign of v, per axis.
+- Trigger: Raw and NoDeadzone `v / 255`. Plain field: `(v - 30) / 225`, 0 below 30. HandTrigger stays 0.
+- A 1, B 2, X 0x100, Y 0x200; up, down, left, right 0x10000, 0x20000, 0x40000, 0x80000; Start = Enter 0x100000, View = Back
+  0x200000; shoulders 8 (right) and 0x800 (left); stick press 4 and 0x400.
+
+**Active controller** [O] SRV 14028e400, 14028e620, 14028e700, RIFT 18021cb90
+- One value for the whole service. A pad or Remote **button** makes that type active; sticks and triggers do not.
+- A Touch hand becomes active by a button, by a trigger or stick above 0.5, or after 150 samples (0.3 s) of touch. It goes idle
+  after 500 samples (1 s) without touch, or when it is disconnected. Both hands active: 3.
+
+**ovr_GetConnectedControllerTypes** [O] 18005ac70, 18016fad0
+- LTouch 1, RTouch 2, Remote 4, Xbox 0x10, from the same shared memory. Bad session -> 0.
+- No focus rule, except the policy bit above. The answer is right already after ovr_Create. A sleeping Touch counts as not
+  connected. [I]
+
+**Hand pose compared with OpenXR** [O] 1801ca370, 180308d80, 1802b4b60
+- LibOVR gives the tracked pose of the controller model without an offset of its own. Meta's OpenXR runtime is in the same DLL and builds its
+  poses on it, equal for both hands:
+
+| OpenXR pose, seen from the LibOVR hand (x right, y up, z back) | Rotation | Position in m |
+|---|---|---|
+| aim | none | (0, 0, -0.055) |
+| grip | +60 deg about +X | (0, -0.03, 0.04) |
+
+- Turned round: **LibOVR hand = aim * {no rotation, (0, 0, +0.055)}**. -Z is the pointing direction, and the origin lies
+  5.5 cm behind the aim point.
+- Whether another runtime's aim points the same way as Meta's: [U].
+
+**Constant vibration**, in addition to section 6 [O] 18010a570, 18010a5d0, 18010f1a0; SRV 1400698f0, 140088090
+- Set: bad session -1002; both hands in one call -1005; else 0, also for type 0, for the Remote, without focus and for a
+  missing controller. Values are kept only for LTouch, RTouch and Xbox.
+- When the app with VR focus changes, the stored value becomes 0, nothing waits any more, and the last sent value is forgotten,
+  so the next Set is always sent.
+- Pad motors [O] SRV 14029b8f0, 1402993b0: `s = clamp01(ln(4 f) / ln 4)`, left `sqrt((1 - s) a)`, right `sqrt(s a)`, times 65535.
+  An amplitude not above 0 stops both.
+
+**Samples** [O] 180147860, 18016ece0; SRV 140071e20, 140071f30; RIFT 18033a910, 18033bb40, 18033b7c0, 180251530
+- Submit, in order: session -1002; not exactly one hand -1005, which covers the pad; NULL buffer or samples -1005; more than 256 -1005.
+  SubmitMode is not checked. Then **1002** without VR and input focus (unless ovrInit_Invisible), without the
+  controller, for a count <= 0, or without room. Nothing of a refused buffer is kept.
+- First in, first out. Playback starts at once, 320 samples per second, and is quiet when the queue is dry. There is no loop.
+- The host queue holds 256 samples; up to 236 more wait on the controller. RemainingQueueSpace = free places of the host queue.
+  SamplesQueued = both together, so it can be above 256. Without focus or controller both are 0, with 1002.
+- ovr_GetTouchHapticsDesc [O] 18005ad30, 1801474a0: zeros for a bad session and for every type except LTouch and RTouch. It does
+  not ask for focus or for a connected controller.
+- ovr_GetControllerPositionUncertainty [O] 18016f9b0: NULL -> -1005; the output becomes 0; no usable device -> 1002; else the
+  uncertainty in metres.
+
+**Clips** [O] 18003d740, 18003dbd0, 18003dd40, 18003dd70
+- ovr_ReadWavFromBuffer: NULL or a size below 45 -> -1005. Only the plain 44-byte header is known (RIFF at 0, WAVE at 8, "fmt "
+  at 12, "data" at 36), else -1015. Format 1 (integer) or 3 (float), 1 or 2 channels, 8, 16 or 32 bits, else -1009.
+- 8 bit `v / 255 * 2 - 1`, 16 bit `v / 32767`, 32 bit `v / 2^31`, float unchanged; the low end is cut at -1. In stereo
+  channel 1 is the right one and every other number the left one. **The data size in the header is not compared with the buffer size.**
+- ovr_GenHapticsFromAudioData: NULL, mode other than 0, frequency or count below 1, or NULL samples -> -1005. The clip has
+  `ceil(count / (frequency / 320))` bytes; byte i = `min(255, round(|sample[floor(i * frequency / 320)]| * 255))`.
+- The release functions zero the struct and ignore NULL and empty structs.
+
+**Recentering**, in addition to section 6 [O] 18016e310, 180153b40, 180154040, 180148c40, 180181ad0
+- With `e = (0, 0.075, -0.0805)` from the profile, the head pose (p, R) and R_yaw = its heading:
+  `origin = p - R * e + R_yaw * e`, turned by the yaw only. For a level head that is exactly the head position.
+- Recenter takes the newest head sample without prediction. Specify reads the given pose in the **current** origin and uses the same formula.
+- EyeLevel takes x, y and z. FloorLevel takes x and z and keeps its height. A refused direction changes nothing.
+- `CalibratedOrigin` = the service's origin seen from the app's current origin: identity until the app recenters, then the
+  inverse of the change.
+- Recentering in the system menu moves the service's origin and drops the app's own. [O] SRV 1400d4e60, 140087bb0; IMPL
+  18016d650, 180155ea0
+- The service has a signal that sets ShouldRecenter, but no code that sends it was found. Its start value is 0. Who sends it: [U].
+
+**Boundary**, in addition to section 6 [O] 180161610, 180161e00, 180162e30, 180163060, 1801640e0, 1801626c0
+- The type must be 1 (outer) or 0x100 (play area), else -1005. Without a boundary: 1001, and Geometry sets the count to 0.
+  Points are made clockwise as seen from above when they are loaded.
+- The walls stand on the polygon's edges, from the floor to 2.5 m. ClosestDistance is the 3D distance to the nearest wall,
+  **negative outside**, so a point outside always triggers. The closest point has the height of the tested point, limited to
+  0..2.5 m. The normal is horizontal and points into the room.
+- TestBoundary counts a hand only when it belongs to the active controller type. TestBoundaryPoint: NULL point or result -> -1005.
+- GetBoundaryVisible: true after a Request, else true when a device is within 0.25 m of the outer boundary. The user's setting
+  "off" wins over both.
+- Set and ResetBoundaryLookAndFeel do nothing. A bad session gives -1002, a NULL argument -1005, no boundary 1001.
+
+**Properties** [O] 180063900, 180063cc0, 1800640a0, 180064440, 180064820, 180064bd0, 180064fc0, 180065420, 180065900,
+180065f20, 180104450; tables 180176df0 and SRV 140081390
+- A getter returns the game's default for a NULL name (silently) and for an unknown key or a key of another type (last error
+  -1005). A setter returns 1 only for a writable key of its type, else 0 with -1005.
+- GetFloatArray returns how many floats it wrote: the smaller of the property's length and the capacity. Unknown: 0, output untouched.
+- GetString returns a copy that belongs to the thread and lasts until its next call. Keys are case-sensitive and cut at 63 characters. The
+  prefix `server:` asks the service directly. A bad session is not an error by itself.
+
+| Kind | Read and write | Read only |
+|---|---|---|
+| Int | PerfHudMode, PerfHudModeAll, LayerHudMode, LayerHudCurrentLayer, DebugHudStereoMode: 0 | TextureSwapChainDepth [U], TrackingTrackerCountForHmd [U], EyeReliefDial 0 or 10 |
+| Bool | LayerHudShowAll, DebugHudStereoGuideInfoEnable, QueueAheadEnabled: service settings | HSWVisible and CustomEyeRender false; UseFovStencil, PlayspaceIs360, ForceMipGenOnAllLayers: service settings |
+| Float | ClientFovTanAngleMultiplierX and Y, PixelsPerDisplayPixelOverride: 0 = not set | PlayerHeight 1.778, EyeHeight 1.675, IPD 0.064 (default profile); LensSeparation = distance of the eye offsets; VsyncToNextVsync = 1 / refresh rate; PixelPersistence from the panel; CpuStartToGpuEndSeconds 0 before frames; AdaptiveGpuPerformanceScale 1; PixelsPerDisplayPixel 0 |
+| Floats | DebugHudStereoGuideSize2f, Position3f, YawPitchRoll3f, Color4f (all four names start with DebugHudStereoGuide), DistortionClearColor (4) | NeckEyeDistance {0.0805, 0.075}; EyeToNoseDist {0.032, 0.032}; NeckModelVector3f {0, 0.075, -0.0805}; EyeLevelCenteredFromWorld and FloorLevelCenteredFromWorld, 7 values each; MaxEyeToPlateDist, ScreenSize (2) and DK2Latency [U] |
+| Text | | Gender "Unknown". User and Name are unknown keys in 210. |
+
+**Sound devices** [O] 180067760, 180067480, 180067ce0, 180067a40, 180068140, 180067f80, 18010f130
+- The service sends one output and one input device with name, endpoint id and GUID. The Meta desktop app chooses them; the DLL
+  lists no devices itself. Only ovr_Initialize is needed, no session. **The output pointer is not checked for NULL.**
+- GuidStr is the endpoint id, at most 128 characters with its end. Guid is the GUID of the endpoint as DirectSound lists it. [I]
+- WaveId is the first waveOut or waveIn device whose name (at most 31 characters) is contained in the device's full name. No
+  match: 0xFFFFFFFF and **code 0**.
+- No device: **-2001** for all six. The GUID is zeroed, the string is emptied and the wave id is untouched.
+
+**Formulas that games usually have built in** [O] 18003d300, 18003d3c0, 18003d410, 18003d490, 18003d660, 18003d6f0
+- The public utility sources describe the same formulas. None depends on the requested minor. Entries that are not named are 0.
+- ovrMatrix4f_Projection, with h = 1 for left-handed (flag 1), else -1: M00 = 2/(L+R), M02 = h(L-R)/(L+R), M11 = 2/(U+D),
+  M12 = h(D-U)/(U+D), M32 = h. Flag 2 reverses the depth range; flag 4 (far plane at infinity) counts only together with flag 2.
+
+| Case | M22 | M23 |
+|---|---|---|
+| D3D | -h f/(n-f) | f n/(n-f) |
+| D3D, reversed | h n/(n-f) | -f n/(n-f) |
+| D3D, reversed, infinite | 0 | n |
+| OpenGL (flag 8) | -h (n+f)/(n-f) | 2 f n/(n-f) |
+| OpenGL, reversed | h (n+f)/(n-f) | -2 f n/(n-f) |
+| OpenGL, reversed, infinite | -h | 2 n |
+
+- ovrTimewarpProjectionDesc_FromProjection: {P22, P23, P32}; with flag 8 {(P22 + P32)/2, P23/2, P32}.
+- ovrMatrix4f_OrthoSubProjection: M00 = P00 sx, M03 = -P02 - eye_x/distance * P00, M11 = -P11 sy, M13 = -P12, M33 = 1.
+- ovrPosef_FlipHandedness: orientation (-x, y, z, -w), position (-x, y, z). Input and output may be the same.
+- ovr_CalcEyePoses: head orientation, and head position + R * offset. NULL offsets or outputs: nothing. ovr_GetEyePoses does
+  it for the predicted time of the frame; its sample time is the current time.
+
+**ovr_Detect** [O] 18003d280, SRV 140250900, 1402503e0
+- The function and its copy in games open the event `OculusHMDConnected`. The event exists: the service runs. It is signalled
+  within the timeout: a headset is there. Without the event the answer comes at once. 0 asks once, a negative number waits for ever.
+- The service creates the event unsignalled, sets it while a headset is attached, and lets other users only wait on it.
+
+**Small answers**
+
+| Export | Answer |
+|---|---|
+| ovr_GetHmdColorDesc [O] 180058a50, 18016e850 | the value of the headset, also without a session; 2 on a CV1 [I] |
+| ovr_SetClientColorDesc [O] 18016e860 | bad session -1002; NULL or a colour space above 8 -1005; else stored, 0 |
+| ovr_GetExternalCameras [O] 1800663f0 | NULL count -1005; bad session -1002; the count is always set; no camera **-1017**; too little room -1016; NULL list -1005 |
+| ovr_SetExternalCameraProperties [O] 1800669c0 | bad session -1002; NULL name -1005; name too long -1024; else sent to the service |
+| ovr_GetCurrentHandInputState, GetHandPose, GetHandSkeleton, GetHandMesh [O] 18005b480 | **-1009** on every headset without Link, output untouched |
+| ovr_InitDesktopWindow, ShowDesktopWindow, HideDesktopWindow, ShowKeyboard, ShowAvatarHands, EnableHybridRaycast, GetHybridInputFocus [O] 18007e350 | **-1006** without the undocumented init flag 0x80 |
+| ovr_Lookup [O] 18014dd70 | a failure value for an unknown name or NULL; the list is normally empty |

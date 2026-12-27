@@ -1,5 +1,5 @@
-//! Rules about names that Windows gives us as raw UTF-16, and the time limit
-//! that the DLL and the launcher share.
+//! Rules about names that Windows gives us as raw UTF-16, and the event name and time limit
+//! that the DLL and the injection share.
 
 use std::time::Duration;
 
@@ -13,6 +13,17 @@ pub fn is_libovr(path: &[u16]) -> bool {
     let name = path.rsplit(is_separator).next().unwrap_or_default();
     let name = String::from_utf16_lossy(name);
     name.eq_ignore_ascii_case("LibOVRRT64_1.dll") || name.eq_ignore_ascii_case("LibOVRRT64_1")
+}
+
+/// The event that exists as long as OxiVR is in the process with this id.
+pub fn ready_event(id: u32) -> String {
+    format!(r"Local\OxiVR-ready-{id}")
+}
+
+/// Is this the event by which the `ovr_Detect` inside a game looks for a headset?
+/// The names of Windows' objects are case-sensitive.
+pub fn is_hmd_event(name: &[u16]) -> bool {
+    name.iter().copied().eq("OculusHMDConnected".encode_utf16())
 }
 
 /// Skips the first argument of a raw command line and the blanks behind it.
@@ -73,6 +84,22 @@ mod tests {
         }
         // Not valid UTF-16.
         assert!(!is_libovr(&[0xD800]));
+    }
+
+    #[test]
+    fn event_names() {
+        assert_eq!(ready_event(4_294_967_295), r"Local\OxiVR-ready-4294967295");
+
+        assert!(is_hmd_event(&wide("OculusHMDConnected")));
+        for name in [
+            "",
+            "oculushmdconnected",
+            r"Global\OculusHMDConnected",
+            "OculusHMDConnected2",
+            "OculusHMDConnecte",
+        ] {
+            assert!(!is_hmd_event(&wide(name)), "{name}");
+        }
     }
 
     #[test]

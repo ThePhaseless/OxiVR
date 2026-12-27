@@ -4,6 +4,8 @@
 use std::ffi::c_char;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use oxivr_core::abi::*;
 
@@ -17,6 +19,8 @@ const NEWEST_MINOR: u32 = 210;
 const VERSION: &std::ffi::CStr = c"1.210.0";
 /// A game may trace in every frame, because the original writes these texts to no file.
 const MAX_TRACE_LINES: u32 = 1000;
+/// Between two questions of `ovr_Detect`, because OpenXR has no event for a new headset.
+const DETECT_PAUSE: Duration = Duration::from_millis(100);
 
 const _: FnInitialize = ovr_Initialize;
 #[unsafe(no_mangle)]
@@ -155,22 +159,37 @@ pub unsafe extern "C" fn ovr_ReportCompilerInfo(_: u32) -> OvrResult {
 
 const _: FnDetect = ovr_Detect;
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovr_Detect(_timeout_ms: i32) -> DetectResult {
+pub unsafe extern "C" fn ovr_Detect(timeout_ms: i32) -> DetectResult {
     guard(DetectResult::default(), || {
-        let detect = |xr: &Xr| DetectResult {
-            service_running: 1,
-            hmd_connected: xr.system().is_ok().into(),
-        };
-        // Held for the whole call: the OpenXR loader allows one instance at a time.
-        let runtime = runtime();
-        if let Some(runtime) = &*runtime {
-            return Ok(detect(&runtime.xr));
+        let start = Instant::now();
+        // A negative number has no limit.
+        let limit = u64::try_from(timeout_ms).ok().map(Duration::from_millis);
+        loop {
+            let result = detect()?;
+            let left = limit.map(|limit| limit.saturating_sub(start.elapsed()));
+            if result.hmd_connected != 0 || left == Some(Duration::ZERO) {
+                return Ok(result);
+            }
+            thread::sleep(left.map_or(DETECT_PAUSE, |left| left.min(DETECT_PAUSE)));
         }
-        let xr = Xr::create()?;
-        let result = detect(&xr);
-        xr.destroy();
-        Ok(result)
     })
+}
+
+/// Asks OpenXR once whether there is a headset. An error means that no runtime answers.
+fn detect() -> guard::Result<DetectResult> {
+    let ask = |xr: &Xr| DetectResult {
+        service_running: 1,
+        hmd_connected: xr.system().is_ok().into(),
+    };
+    // Held for the whole question: the OpenXR loader allows one instance at a time.
+    let runtime = runtime();
+    if let Some(runtime) = &*runtime {
+        return Ok(ask(&runtime.xr));
+    }
+    let xr = Xr::create()?;
+    let result = ask(&xr);
+    xr.destroy();
+    Ok(result)
 }
 
 const _: FnCreate = ovr_Create;

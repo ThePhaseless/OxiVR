@@ -24,14 +24,16 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_FLAGS, LoadLibraryA, LoadLibraryExA, LoadLibraryExW, LoadLibraryW,
 };
-use windows::Win32::System::Threading::Sleep;
+use windows::Win32::System::Threading::{OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, Sleep};
 use windows::core::{HSTRING, Interface, PCSTR, w};
 
 use crate::d3d11::{GREEN, Gpu, at, texture_desc};
-use crate::libovr::{Api, Chain, Eyes, FILE_NAME, Game, Layer, Library, color, guid, plain};
+use crate::libovr::{
+    Api, Chain, Eyes, FILE_NAME, Game, Layer, Library, color, detect, guid, plain,
+};
 use crate::options::{Options, Suite};
 use crate::report::{self, Report};
-use crate::{picture, room, stencil};
+use crate::{answers, controls, picture, room, space, stencil};
 
 /// `Err` ends a group of checks early and counts as a failure.
 pub type Outcome = Result<(), String>;
@@ -78,7 +80,12 @@ pub fn run(suite: Suite, options: &Options, library: &Library, report: &mut Repo
                 ("statistics", statistics),
                 ("time", time),
             ];
-            for (name, check) in checks {
+            for (name, check) in checks
+                .into_iter()
+                .chain(answers::GROUPS)
+                .chain(controls::GROUPS)
+                .chain(space::GROUPS)
+            {
                 group(name, &mut |r| check(api, minor, r));
             }
         }
@@ -104,12 +111,28 @@ pub fn run(suite: Suite, options: &Options, library: &Library, report: &mut Repo
             let report_file = options.report.as_deref().ok_or("no report file")?;
             follow(api, minor, limit, report_file, r)
         }),
+        Suite::Vibrate => group("vibrate", &mut |r| controls::vibrate(api, minor, limit, r)),
     }
 }
 
 // Suite `load`: the swap, without an OpenXR runtime
 
 fn load(library: &Library, r: &mut Report) -> Outcome {
+    // First, like a game that looks for a headset before it does anything else. The later calls
+    // also prove that the handle of the call before could be closed.
+    let connected = DetectResult {
+        service_running: 1,
+        hmd_connected: 1,
+    };
+    for timeout in [0, 100, 0] {
+        let name = format!("detection compiled into the game, {timeout} ms");
+        r.equal(&name, connected, detect(timeout));
+    }
+    let unknown = w!("OxiVRNoSuchEvent");
+    let unknown = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, unknown) };
+    let ok = unknown.is_err();
+    r.check("another event is not there", ok, "an error", unknown);
+
     let api = library.api;
     let names = include_str!("../../../docs/eksporty-libovr.txt");
     // `libovr::open` has already found every name of this list.
@@ -242,10 +265,10 @@ fn errors(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         let here = api.last_error().0;
         r.equal("last error of this thread", ERROR_INVALID_SESSION, here);
 
-        let result = (api.recenter_tracking_origin)(game.session());
+        let result = (api.get_hand_pose)(game.session(), 0, null_mut());
         r.equal("function without support", ERROR_UNSUPPORTED, result);
         let (code, text) = api.last_error();
-        let ok = code == ERROR_UNSUPPORTED && text.contains("ovr_RecenterTrackingOrigin");
+        let ok = code == ERROR_UNSUPPORTED && text.contains("ovr_GetHandPose");
         r.check("its error text", ok, "-1009 and the function's name", text);
 
         let trace = |length: usize| {
@@ -551,7 +574,7 @@ fn render_description(api: &'static Api, minor: u32, r: &mut Report) -> Outcome 
 const GUARD: u8 = 0xAA;
 
 fn sizes(api: &'static Api, _: u32, r: &mut Report) -> Outcome {
-    for minor in [3, 10, 11, 13, 14, 16, 17, 20, 21, 64] {
+    for minor in [3, 6, 7, 10, 11, 13, 14, 16, 17, 20, 21, 64] {
         let game = Game::start(api, minor)?;
         let expected = match minor {
             0..17 => 6,
@@ -566,6 +589,24 @@ fn sizes(api: &'static Api, _: u32, r: &mut Report) -> Outcome {
         let written = status.iter().filter(|&&b| b != GUARD).count();
         let ok = written == expected && status[expected..].iter().all(|&b| b == GUARD);
         let name = format!("status size, minor {minor}");
+        r.check(&name, ok, &expected.to_string(), written);
+
+        let expected = match minor {
+            0..7 => 0x34,
+            7..11 => 0x54,
+            _ => 0x78,
+        };
+        // Aligned like the struct.
+        let mut input = [u64::from_ne_bytes([GUARD; 8]); 17];
+        let touch = CONTROLLER_TOUCH as i32;
+        let result =
+            unsafe { (api.get_input_state)(game.session(), touch, input.as_mut_ptr().cast()) };
+        r.equal(&format!("input, minor {minor}"), SUCCESS, result);
+        // Behind the time all bytes are 0 or part of the type, because there is no focus yet.
+        let bytes: Vec<u8> = input.iter().flat_map(|word| word.to_ne_bytes()).collect();
+        let written = 8 + bytes[8..].iter().filter(|&&b| b != GUARD).count();
+        let ok = written == expected && bytes[expected..].iter().all(|&b| b == GUARD);
+        let name = format!("input size, minor {minor}");
         r.check(&name, ok, &expected.to_string(), written);
 
         let stats = Stats::read(&game);
@@ -1726,7 +1767,7 @@ fn stale_index(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
 }
 
 /// Poses, picture and layer of one frame of a normal game.
-fn game_layer(game: &Game, eyes: &Eyes, time: f64) -> Result<Layer, String> {
+pub fn game_layer(game: &Game, eyes: &Eyes, time: f64) -> Result<Layer, String> {
     eyes.draw()?;
     let head = game.tracking(time).head.pose;
     Ok(eyes.layer(game.eye_poses(head)))
@@ -1862,9 +1903,19 @@ fn no_headset(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let result = api.initialize_with(INIT_REQUEST_VERSION, minor);
     r.equal("ovr_Initialize", SUCCESS, result);
     unsafe {
-        let detected = (api.detect)(0);
-        r.equal("detect: service", 1, detected.service_running);
-        r.equal("detect: headset", 0, detected.hmd_connected);
+        for wait in [0, 300] {
+            let begin = Instant::now();
+            let detected = (api.detect)(wait);
+            let time = begin.elapsed();
+            r.equal("detect: service", 1, detected.service_running);
+            r.equal("detect: headset", 0, detected.hmd_connected);
+            let limit = Duration::from_millis(300);
+            let (ok, expected) = match wait {
+                0 => (time < limit, "at once"),
+                _ => (time >= limit, "at least 300 ms"),
+            };
+            r.check(&format!("detect: time for {wait} ms"), ok, expected, time);
+        }
         let hmd = (api.get_hmd_desc)(null_mut());
         r.equal("ovr_GetHmdDesc", HmdDesc::default(), hmd);
         create_without_session(api, ERROR_NO_HMD, r);
@@ -1880,6 +1931,10 @@ fn no_headset(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
 ///   should_quit, should_recenter, input_focus, overlay_present, depth_requested}`
 /// - `head` and `hands [left, right]`: a pose state and `status` bits
 /// - `device_poses {result, poses [left hand, right hand]}`, `controllers`
+/// - `input {left, right, touch, remote, xbox, active}`: the answer of `ovr_GetInputState` for each
+///   of these types: `result`, `time`, `type`, `buttons`, `touches`, and as `[left, right]`
+///   `index_trigger`, `hand_trigger` and `thumbstick` (`[x, y]` per hand), each also with
+///   `_no_deadzone` and `_raw`
 /// - `eyes [{fov, pose}; 2]`: the FOV and the render pose of the layer
 ///
 /// A pose state is `{pose {orientation [x, y, z, w], position [x, y, z]}, linear_velocity,
@@ -1922,6 +1977,10 @@ fn follow(
             )
         };
         api.ok("ovr_GetDevicePoses", result)?;
+        let input = |controller| {
+            let (result, state) = game.input(controller);
+            report::input_state(result, &state)
+        };
         let render_poses = game.eye_poses(tracking.head.pose);
 
         let tracked = |state: &PoseStatef, status: u32| {
@@ -1955,6 +2014,14 @@ fn follow(
             "hands": hands,
             "device_poses": { "result": result, "poses": poses },
             "controllers": controllers,
+            "input": {
+                "left": input(CONTROLLER_LTOUCH),
+                "right": input(CONTROLLER_RTOUCH),
+                "touch": input(CONTROLLER_TOUCH),
+                "remote": input(CONTROLLER_REMOTE),
+                "xbox": input(CONTROLLER_XBOX),
+                "active": input(CONTROLLER_ACTIVE),
+            },
             "eyes": eye_views,
         });
         // One write per line and no buffer of our own, so the driver sees it before the end call.

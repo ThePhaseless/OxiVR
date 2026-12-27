@@ -26,6 +26,7 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::core::{HSTRING, PCWSTR, s};
 
 use crate::guard::{OvrError, Result};
+use crate::swap::runtime_call;
 
 pub const VIEWS: sys::ViewConfigurationType = sys::ViewConfigurationType::PRIMARY_STEREO;
 
@@ -71,6 +72,8 @@ functions! {
     end_frame: EndFrame,
     enumerate_reference_spaces: EnumerateReferenceSpaces,
     create_reference_space: CreateReferenceSpace,
+    destroy_space: DestroySpace,
+    get_reference_space_bounds_rect: GetReferenceSpaceBoundsRect,
     locate_space: LocateSpace,
     locate_views: LocateViews,
     string_to_path: StringToPath,
@@ -80,7 +83,12 @@ functions! {
     attach_session_action_sets: AttachSessionActionSets,
     create_action_space: CreateActionSpace,
     sync_actions: SyncActions,
+    get_action_state_boolean: GetActionStateBoolean,
+    get_action_state_float: GetActionStateFloat,
+    get_action_state_vector2f: GetActionStateVector2f,
     get_action_state_pose: GetActionStatePose,
+    apply_haptic_feedback: ApplyHapticFeedback,
+    stop_haptic_feedback: StopHapticFeedback,
     enumerate_swapchain_formats: EnumerateSwapchainFormats,
     create_swapchain: CreateSwapchain,
     destroy_swapchain: DestroySwapchain,
@@ -205,6 +213,7 @@ pub struct Xr {
 
 impl Xr {
     pub fn create() -> Result<Self> {
+        let _mark = runtime_call();
         let get = load_loader()?;
         let create = function(get, sys::Instance::NULL, "xrCreateInstance\0")?;
         // SAFETY: OpenXR defines the type of the function with this name.
@@ -293,6 +302,7 @@ impl Xr {
             form_factor: sys::FormFactor::HEAD_MOUNTED_DISPLAY,
         };
         let mut system = sys::SystemId::NULL;
+        let _mark = runtime_call();
         check("xrGetSystem", unsafe {
             (self.functions.get_system)(self.instance, &info, &mut system)
         })?;

@@ -53,8 +53,13 @@ impl SessionTracker {
         self.reached_visible = false;
     }
 
+    /// Events of a session that was replaced may still come.
+    pub fn is_current(&self, handle: u64) -> bool {
+        handle == self.current
+    }
+
     pub fn on_event(&mut self, handle: u64, state: SessionState) {
-        if handle != self.current {
+        if !self.is_current(handle) {
             return;
         }
         self.state = state;
@@ -295,6 +300,7 @@ mod tests {
             assert_eq!(tracker.state(), Idle);
         }
         assert!(!tracker.is_lost());
+        assert!(tracker.is_current(9) && !tracker.is_current(GAME));
         tracker.on_event(9, Ready);
         assert!(tracker.must_begin());
     }

@@ -14,6 +14,7 @@ mod trace;
 mod judge {
     use std::f64::consts::FRAC_PI_4;
 
+    use oxivr_core::abi::{self, SUCCESS, SUCCESS_DEVICE_UNAVAILABLE};
     use serde_json::Value;
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,15 +46,58 @@ mod judge {
         (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
     }
 
+    fn multiply([ax, ay, az, aw]: [f64; 4], [bx, by, bz, bw]: [f64; 4]) -> [f64; 4] {
+        [
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz,
+        ]
+    }
+
+    fn conjugate([x, y, z, w]: [f64; 4]) -> [f64; 4] {
+        [-x, -y, -z, w]
+    }
+
+    fn rotate(q: [f64; 4], [x, y, z]: [f64; 3]) -> [f64; 3] {
+        let [x, y, z, _] = multiply(multiply(q, [x, y, z, 0.0]), conjugate(q));
+        [x, y, z]
+    }
+
+    /// The pose `child`, given in `parent`, in the space of `parent`.
+    pub fn compose(parent: Pose, child: Pose) -> Pose {
+        let moved = rotate(parent.orientation, child.position);
+        Pose {
+            orientation: multiply(parent.orientation, child.orientation),
+            position: [0, 1, 2].map(|i| parent.position[i] + moved[i]),
+        }
+    }
+
+    /// The pose as an observer at `origin` sees it: inverse(origin) * pose.
+    pub fn seen_from(origin: Pose, pose: Pose) -> Pose {
+        let back = conjugate(origin.orientation);
+        let apart = [0, 1, 2].map(|i| pose.position[i] - origin.position[i]);
+        Pose {
+            orientation: multiply(back, pose.orientation),
+            position: rotate(back, apart),
+        }
+    }
+
+    /// The floor origin after a recentering: under the head, turned like the head. Only for a head
+    /// without roll, where the yaw is left when x and z of the rotation are 0.
+    pub fn floor_origin(head: Pose) -> Pose {
+        let ([_, y, _, w], [x, _, z]) = (head.orientation, head.position);
+        let length = y.hypot(w);
+        Pose {
+            orientation: [0.0, y / length, 0.0, w / length],
+            position: [x, 0.0, z],
+        }
+    }
+
     /// The angle in degrees between two rotations.
     pub fn angle(a: [f64; 4], b: [f64; 4]) -> f64 {
-        let [ax, ay, az, aw] = a;
-        let [bx, by, bz, bw] = b;
-        // inverse(a) * b; the arc tangent stays exact for small angles.
-        let x = aw * bx - ax * bw - ay * bz + az * by;
-        let y = aw * by + ax * bz - ay * bw - az * bx;
-        let z = aw * bz - ax * by + ay * bx - az * bw;
-        let w = aw * bw + ax * bx + ay * by + az * bz;
+        let [x, y, z, w] = multiply(conjugate(a), b);
+        // The arc tangent stays exact for small angles.
         let sine = (x * x + y * y + z * z).sqrt();
         2.0 * sine.atan2(w.abs()).to_degrees()
     }
@@ -79,10 +123,219 @@ mod judge {
     /// The complete lines of the frame file; the game may be writing the last one.
     pub fn frame_lines(text: &str) -> Result<Vec<Value>, String> {
         let complete = text.rfind('\n').map_or("", |end| &text[..end]);
-        complete
-            .lines()
-            .map(|line| serde_json::from_str(line).map_err(|e| format!("{e} in {line}")))
-            .collect()
+        complete.lines().map(frame_line).collect()
+    }
+
+    /// The last complete line, without a look at the others: the file grows fast.
+    pub fn last_frame_line(text: &str) -> Result<Option<Value>, String> {
+        let complete = text.rfind('\n').map_or("", |end| &text[..end]);
+        complete.lines().next_back().map(frame_line).transpose()
+    }
+
+    fn frame_line(line: &str) -> Result<Value, String> {
+        serde_json::from_str(line).map_err(|e| format!("{e} in {line}"))
+    }
+
+    /// What `ovr_GetInputState` must say about one Touch controller.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Hand {
+        /// For the left hand too, these are the bits that the right hand has.
+        pub buttons: u32,
+        pub touches: u32,
+        /// Index trigger, hand trigger, and x and y of the stick
+        pub raw: [f64; 4],
+        /// The same behind the dead zones
+        pub plain: [f64; 4],
+    }
+
+    /// Checks one answer; `hands` are the left and the right part of it.
+    fn answer(
+        actual: &Value,
+        result: i32,
+        controller_type: u32,
+        hands: [Hand; 2],
+    ) -> Result<(), String> {
+        // The menu button lies above both hands, so it has the same bit in each.
+        let both = |[left, right]: [u32; 2]| (left & 0xFF) << 8 | left & !0xFF | right;
+        let numbers = [
+            ("result", i64::from(result)),
+            ("type", controller_type.into()),
+            ("buttons", both(hands.map(|hand| hand.buttons)).into()),
+            ("touches", both(hands.map(|hand| hand.touches)).into()),
+        ];
+        for (key, expected) in numbers {
+            if actual[key] != expected {
+                return Err(format!("{key} is not {expected:#x}: {actual}"));
+            }
+        }
+        // It is set also when nothing else is.
+        if !actual["time"].as_f64().is_some_and(|time| time > 0.0) {
+            return Err(format!("no time: {actual}"));
+        }
+        let (plain, raw) = (hands.map(|hand| hand.plain), hands.map(|hand| hand.raw));
+        for (suffix, expected) in [("", plain), ("_no_deadzone", raw), ("_raw", raw)] {
+            let part = |name: &str| &actual[format!("{name}{suffix}")];
+            for (side, expected) in expected.iter().enumerate() {
+                let [x, y] = list(&part("thumbstick")[side]);
+                let [index, hand] = ["index_trigger", "hand_trigger"]
+                    .map(|name| part(name)[side].as_f64().unwrap_or(f64::NAN));
+                let found = [index, hand, x, y];
+                if !near(&found, expected, 1e-4) {
+                    return Err(format!(
+                        "side {side}{suffix}: {found:?} is not {expected:?}: {actual}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the `input` of a frame line of a game with focus. `None` is a controller that is not
+    /// connected. The active type may be any of the connected ones or none, because it depends on
+    /// what happened before, but its answer must belong to it.
+    pub fn inputs(input: &Value, hands: [Option<Hand>; 2]) -> Result<(), String> {
+        let active = input["active"]["type"].as_u64().unwrap_or(0) as u32;
+        for (key, asked) in [
+            ("left", abi::CONTROLLER_LTOUCH),
+            ("right", abi::CONTROLLER_RTOUCH),
+            ("touch", abi::CONTROLLER_TOUCH),
+            ("remote", abi::CONTROLLER_REMOTE),
+            ("xbox", abi::CONTROLLER_XBOX),
+            ("active", active),
+        ] {
+            let shown = [0, 1].map(|side| hands[side].filter(|_| asked & 1 << side != 0));
+            let found = u32::from(shown[0].is_some()) | u32::from(shown[1].is_some()) << 1;
+            let result = match found {
+                0 => SUCCESS_DEVICE_UNAVAILABLE,
+                _ => SUCCESS,
+            };
+            answer(
+                &input[key],
+                result,
+                found,
+                shown.map(Option::unwrap_or_default),
+            )
+            .map_err(|e| format!("{key}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Checks the `input` of a frame line without focus while both controllers are connected: a
+    /// good answer without any input, and it names Touch, whatever was asked for.
+    pub fn inputs_without_focus(input: &Value) -> Result<(), String> {
+        let (touch, nothing) = (abi::CONTROLLER_TOUCH, [Hand::default(); 2]);
+        for key in ["left", "right", "touch", "remote", "xbox"] {
+            answer(&input[key], SUCCESS, touch, nothing).map_err(|e| format!("{key}: {e}"))?;
+        }
+        // The hands go idle only some time after the focus.
+        let active = &input["active"];
+        answer(active, SUCCESS, touch, nothing)
+            .or_else(|_| answer(active, SUCCESS_DEVICE_UNAVAILABLE, 0, nothing))
+            .map_err(|e| format!("active: {e}"))
+    }
+
+    /// A vibration that the simulator got. A stop has only a time.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Vibration {
+        /// Seconds of the clock that `ovr_GetTimeInSeconds` has too
+        pub time: f64,
+        pub amplitude: f64,
+        pub frequency: f64,
+        pub seconds: f64,
+    }
+
+    /// Reads the `history` of one hand. The simulator drops old entries, which is an error here.
+    pub fn history(haptics: &Value) -> Result<Vec<Vibration>, String> {
+        let list = haptics["history"].as_array().ok_or("no history")?;
+        let read = |(i, entry): (usize, &Value)| {
+            let number = |key: &str| entry[key].as_f64();
+            let read = || {
+                let time = number("time_ns")? / 1e9;
+                if entry["stop"] == true {
+                    return Some(Vibration {
+                        time,
+                        ..Default::default()
+                    });
+                }
+                Some(Vibration {
+                    time,
+                    amplitude: number("amplitude").filter(|&amplitude| amplitude > 0.0)?,
+                    frequency: number("frequency")?,
+                    seconds: number("duration_ns")? / 1e9,
+                })
+            };
+            read()
+                .filter(|_| entry["seq"] == i + 1)
+                .ok_or_else(|| format!("entry {i} of the history: {entry}"))
+        };
+        list.iter().enumerate().map(read).collect()
+    }
+
+    /// The part of the history that belongs to each of these phases of the suite `vibrate`. Nothing
+    /// may lie outside of them.
+    fn by_phase<const N: usize>(
+        history: &[Vibration],
+        phases: &Value,
+        names: [&str; N],
+    ) -> Result<[Vec<Vibration>; N], String> {
+        let parts = names.map(|name| {
+            let [from, to] = list(&phases[name]);
+            let inside = |v: &&Vibration| (from..=to).contains(&v.time);
+            history.iter().filter(inside).copied().collect::<Vec<_>>()
+        });
+        if parts.iter().map(Vec::len).sum::<usize>() == history.len() {
+            Ok(parts)
+        } else {
+            Err(format!("not only in {names:?} {phases}: {history:?}"))
+        }
+    }
+
+    /// Judges the left hand: one value set once, one set in every frame, and the value 0.
+    pub fn constant_vibration(history: &[Vibration], phases: &Value) -> Result<(), String> {
+        let [once, repeated, stop] = by_phase(history, phases, ["once", "repeated", "stop"])?;
+        let same = |v: &Vibration, amplitude| {
+            near(
+                &[v.amplitude, v.frequency, v.seconds],
+                &[amplitude, 320.0, 2.5],
+                1e-6,
+            )
+        };
+        if once.len() != 1 || !same(&once[0], 0.5) {
+            return Err(format!("not one pulse of 0.5: {once:?}"));
+        }
+        let gaps = repeated.windows(2).map(|pair| pair[1].time - pair[0].time);
+        // A repetition waits for the end of a frame.
+        let in_time = gaps.into_iter().all(|gap| (0.99..1.2).contains(&gap));
+        if repeated.len() != 3 || !repeated.iter().all(|v| same(v, 0.25)) || !in_time {
+            return Err(format!("not a pulse of 0.25 per second: {repeated:?}"));
+        }
+        if stop.len() != 1 || stop[0].amplitude != 0.0 {
+            return Err(format!("not one stop: {stop:?}"));
+        }
+        Ok(())
+    }
+
+    /// The amplitude of the byte 128, the last part of the clip.
+    pub const HALF: f64 = 0.502;
+
+    /// Judges the right hand: a tick that is shorter than its frame, then a clip of 128 full
+    /// samples, 64 of silence and 64 of half strength.
+    pub fn sample_vibration(history: &[Vibration], phases: &Value) -> Result<(), String> {
+        let [tick, clip] = by_phase(history, phases, ["tick", "clip"])?;
+        if tick.len() != 1 || tick[0].amplitude != 1.0 || tick[0].seconds >= 0.05 {
+            return Err(format!("not one short full pulse: {tick:?}"));
+        }
+        let mut order: Vec<f64> = clip.iter().map(|v| v.amplitude).collect();
+        order.dedup();
+        if !near(&order, &[1.0, 0.0, HALF], 0.001) {
+            return Err(format!("the amplitudes {order:?} in {clip:?}"));
+        }
+        let last = clip[clip.len() - 1];
+        let length = last.time + last.seconds - clip[0].time;
+        if !near(&[length], &[0.8], 0.06) {
+            return Err(format!("the clip lasts {length} s: {clip:?}"));
+        }
+        Ok(())
     }
 
     /// Judges the lines after line number `start`; the first of them is compared with that line.
@@ -461,11 +714,250 @@ mod judge {
         }
 
         #[test]
+        fn origins() {
+            // A quarter turn to the left: "ahead" is -X and "right" is -Z.
+            let origin = Pose {
+                orientation: rotation(2.0 * FRAC_PI_4, 0.0),
+                position: [1.0, 0.0, 3.0],
+            };
+            let ahead = Pose {
+                position: [-1.0, 1.5, 2.0],
+                ..origin
+            };
+            let seen = Pose {
+                position: [1.0, 1.5, -2.0],
+                ..IDENTITY
+            };
+            assert!(same_pose(seen_from(origin, ahead), seen));
+            assert!(same_pose(compose(origin, seen), ahead));
+            assert!(same_pose(seen_from(IDENTITY, ahead), ahead));
+
+            for (yaw, pitch) in [(0.7, 0.2), (-2.5, -1.0), (3.1, 0.0)] {
+                let head = Pose {
+                    orientation: rotation(yaw, pitch),
+                    position: [0.6, 1.5, -0.4],
+                };
+                let origin = floor_origin(head);
+                assert_eq!(origin.position, [0.6, 0.0, -0.4]);
+                let level = Pose {
+                    orientation: rotation(0.0, pitch),
+                    position: [0.0, 1.5, 0.0],
+                };
+                assert!(same_pose(seen_from(origin, head), level), "{yaw} {pitch}");
+            }
+        }
+
+        /// An answer as the game writes it; every part of the triggers and sticks is `values`.
+        fn answered(result: i32, kind: u32, buttons: u32, touches: u32, values: [f64; 2]) -> Value {
+            let mut value = json!({
+                "result": result, "time": 5.0, "type": kind, "buttons": buttons, "touches": touches,
+            });
+            for suffix in ["", "_no_deadzone", "_raw"] {
+                value[format!("index_trigger{suffix}")] = json!(values);
+                value[format!("hand_trigger{suffix}")] = json!([0.0, 0.0]);
+                value[format!("thumbstick{suffix}")] = json!([[0.0, values[0]], [0.0, values[1]]]);
+            }
+            value
+        }
+
+        #[test]
+        fn inputs_of_a_frame_line() {
+            let hand = |buttons, touches, value| Hand {
+                buttons,
+                touches,
+                raw: [value, 0.0, 0.0, value],
+                plain: [value, 0.0, 0.0, value],
+            };
+            let hands = [hand(0x10_0001, 0x60, 0.5), hand(2, 0x12, 1.0)];
+            let none = || answered(1002, 0, 0, 0, [0.0; 2]);
+            let left = || answered(0, 1, 0x10_0100, 0x6000, [0.5, 0.0]);
+            let right = || answered(0, 2, 2, 0x12, [0.0, 1.0]);
+            let good = json!({
+                "left": left(), "right": right(),
+                "touch": answered(0, 3, 0x10_0102, 0x6012, [0.5, 1.0]),
+                "remote": none(), "xbox": none(), "active": right(),
+            });
+            let both = hands.map(Some);
+            assert_eq!(inputs(&good, both), Ok(()));
+            let mut idle = good.clone();
+            idle["active"] = none();
+            assert_eq!(inputs(&idle, both), Ok(()));
+
+            // One hand is missing.
+            let one = json!({
+                "left": none(), "right": right(), "touch": right(),
+                "remote": none(), "xbox": none(), "active": none(),
+            });
+            assert_eq!(inputs(&one, [None, both[1]]), Ok(()));
+            assert!(inputs(&one, both).unwrap_err().starts_with("left"));
+            assert!(inputs(&good, [None, both[1]]).is_err());
+
+            // One wrong number is found, wherever it is.
+            for (key, part, wrong) in [
+                ("left", "result", json!(1002)),
+                ("left", "time", json!(0.0)),
+                ("right", "touches", json!(0x32)),
+                ("touch", "buttons", json!(0x102)),
+                ("touch", "index_trigger", json!([0.5, 0.99])),
+                ("touch", "thumbstick_raw", json!([[0.5, 0.0], [0.0, 1.0]])),
+                ("remote", "type", json!(4)),
+                ("xbox", "hand_trigger_no_deadzone", json!([0.0])),
+                ("active", "type", json!(16)),
+                ("active", "type", json!(1)),
+            ] {
+                let mut bad = good.clone();
+                bad[key][part] = wrong;
+                let text = inputs(&bad, both).unwrap_err();
+                assert!(text.starts_with(key), "{key} {part}: {text}");
+            }
+            assert!(inputs(&Value::Null, both).is_err());
+        }
+
+        #[test]
+        fn inputs_of_a_game_without_focus() {
+            let touch = answered(0, 3, 0, 0, [0.0; 2]);
+            let mut line = json!({
+                "left": touch, "right": touch, "touch": touch,
+                "remote": touch, "xbox": touch, "active": touch,
+            });
+            assert_eq!(inputs_without_focus(&line), Ok(()));
+            line["active"] = answered(1002, 0, 0, 0, [0.0; 2]);
+            assert_eq!(inputs_without_focus(&line), Ok(()));
+            // Touch bits of a hand that nobody can feel
+            line["touch"] = answered(0, 3, 0, 0x6060, [0.0; 2]);
+            let text = inputs_without_focus(&line).unwrap_err();
+            assert!(text.starts_with("touch: touches"), "{text}");
+        }
+
+        #[test]
+        fn history_of_the_simulator() {
+            let pulse = json!({
+                "seq": 1, "time_ns": 2_500_000_000_i64,
+                "amplitude": 0.5, "frequency": 320.0, "duration_ns": 12_500_000,
+            });
+            let stop = json!({ "seq": 2, "time_ns": 3_000_000_000_i64, "stop": true });
+            let expected = [
+                Vibration {
+                    time: 2.5,
+                    amplitude: 0.5,
+                    frequency: 320.0,
+                    seconds: 0.0125,
+                },
+                Vibration {
+                    time: 3.0,
+                    ..Default::default()
+                },
+            ];
+            let read = |list: Value| history(&json!({ "history": list }));
+            assert_eq!(read(json!([pulse, stop])).unwrap(), expected);
+            assert_eq!(read(json!([])), Ok(Vec::new()));
+            // The first entry is gone; no end; no amplitude.
+            assert!(read(json!([stop])).is_err());
+            for (key, wrong) in [("duration_ns", json!(null)), ("amplitude", json!(0.0))] {
+                let mut bad = pulse.clone();
+                bad[key] = wrong;
+                assert!(read(json!([bad])).is_err(), "{key}");
+            }
+            assert!(history(&Value::Null).is_err());
+        }
+
+        fn pulse(time: f64, amplitude: f64, seconds: f64) -> Vibration {
+            Vibration {
+                time,
+                amplitude,
+                frequency: 320.0,
+                seconds,
+            }
+        }
+
+        fn stop(time: f64) -> Vibration {
+            Vibration {
+                time,
+                ..Default::default()
+            }
+        }
+
+        #[test]
+        fn vibration_with_constant_values() {
+            let phases = json!({ "once": [1.0, 4.0], "repeated": [4.0, 6.5], "stop": [6.5, 6.6] });
+            let good = [
+                pulse(1.01, 0.5, 2.5),
+                pulse(4.01, 0.25, 2.5),
+                pulse(5.02, 0.25, 2.5),
+                pulse(6.03, 0.25, 2.5),
+                stop(6.51),
+            ];
+            assert_eq!(constant_vibration(&good, &phases), Ok(()));
+
+            for (i, wrong) in [
+                (0, pulse(1.01, 0.5, 2.4)),
+                (0, stop(1.01)),
+                (2, pulse(4.5, 0.25, 2.5)),
+                (3, pulse(6.03, 0.5, 2.5)),
+                (4, pulse(6.51, 0.25, 2.5)),
+                // Outside of every phase
+                (4, stop(6.7)),
+            ] {
+                let mut bad = good;
+                bad[i] = wrong;
+                assert!(constant_vibration(&bad, &phases).is_err(), "{i} {wrong:?}");
+            }
+            // The one call works again after a second.
+            let mut twice = good.to_vec();
+            twice.insert(1, pulse(2.02, 0.5, 2.5));
+            assert!(constant_vibration(&twice, &phases).is_err());
+            for missing in 0..good.len() {
+                let mut bad = good.to_vec();
+                bad.remove(missing);
+                assert!(constant_vibration(&bad, &phases).is_err(), "{missing}");
+            }
+            assert!(constant_vibration(&good, &Value::Null).is_err());
+        }
+
+        #[test]
+        fn vibration_with_samples() {
+            let phases = json!({ "tick": [1.0, 1.5], "clip": [1.5, 2.5] });
+            let half = 128.0 / 255.0;
+            let good = [
+                pulse(1.01, 1.0, 0.0125),
+                pulse(1.51, 1.0, 0.025),
+                pulse(1.89, 1.0, 0.025),
+                stop(1.915),
+                stop(2.09),
+                pulse(2.11, half, 0.025),
+                pulse(2.3, half, 0.005),
+            ];
+            assert_eq!(sample_vibration(&good, &phases), Ok(()));
+
+            for (i, wrong) in [
+                (0, pulse(1.01, half, 0.0125)),
+                (0, pulse(1.01, 1.0, 0.05)),
+                (2, pulse(1.89, half, 0.025)),
+                (3, pulse(1.915, half, 0.025)),
+                // Too short and too long
+                (6, pulse(2.2, half, 0.005)),
+                (6, pulse(2.37, half, 0.025)),
+            ] {
+                let mut bad = good;
+                bad[i] = wrong;
+                assert!(sample_vibration(&bad, &phases).is_err(), "{i} {wrong:?}");
+            }
+            assert!(sample_vibration(&good[1..], &phases).is_err());
+            assert!(sample_vibration(&good[..1], &phases).is_err());
+            assert!(sample_vibration(&good[..5], &phases).is_err());
+        }
+
+        #[test]
         fn an_incomplete_frame_line_is_left_out() {
             let lines = frame_lines("{\"frame\":1}\n{\"frame\":2}\n{\"fra").unwrap();
             assert_eq!(lines.len(), 2);
             assert_eq!(frame_lines("{").unwrap(), Vec::<Value>::new());
             assert!(frame_lines("{\n").is_err());
+
+            let last = last_frame_line("{\n{\"frame\":2}\n{\"fra");
+            assert_eq!(last, Ok(Some(json!({ "frame": 2 }))));
+            assert_eq!(last_frame_line("{"), Ok(None));
+            assert!(last_frame_line("{\n").is_err());
         }
     }
 }
@@ -714,6 +1206,7 @@ mod run {
 mod swap {
     use std::fs;
     use std::path::Path;
+    use std::process::Command;
 
     use serde_json::json;
 
@@ -755,6 +1248,34 @@ mod swap {
         assert!(program.decoy.is_unchanged());
     }
 
+    /// The game behind two starter programs, one for each of `CreateProcessW` and `CreateProcessA`.
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
+    fn follows_children() {
+        let folder = folder("follows_children");
+        let mut arguments = arguments("load", 64, &folder);
+        arguments.extend(["--starts", "2"].map(str::to_owned));
+        // The report comes from the last program, so it is there only when the launcher waited.
+        let (code, report) = Program::start(target(), true, folder, &arguments, None).finish();
+
+        // First, so a failed test does not leave the program behind. It has no OxiVR in it, so the
+        // launcher must not have waited for its end.
+        let id = report["samples"]["left_running"].to_string();
+        let end = Command::new("taskkill")
+            .args(["/PID", &id, "/F"])
+            .output()
+            .unwrap();
+        assert!(end.status.success(), "process {id} has ended: {end:?}");
+
+        assert_passed(&report);
+        assert_eq!(code, 0);
+        let path = Path::new(report["library"]["path"].as_str().unwrap());
+        assert_eq!(path.file_name().unwrap(), "oxivr.dll");
+        let mut tests = report["tests"].as_array().unwrap().iter();
+        let child = tests.find(|test| test["name"] == "starts: exit code of a 32-bit program");
+        assert_eq!(child.expect("a test of the 32-bit program")["actual"], "7");
+    }
+
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
     fn unicode_path_and_quotes() {
@@ -792,12 +1313,14 @@ mod xr {
     use std::path::Path;
     use std::time::Duration;
 
-    use oxivr_core::abi::{CONTROLLER_LTOUCH, CONTROLLER_RTOUCH, FovPort, Quatf};
+    use oxivr_core::abi::{self, CONTROLLER_RTOUCH, CONTROLLER_TOUCH, FovPort, Quatf};
     use oxivr_core::optics;
     use serde_json::Value;
 
     use crate::control::Control;
-    use crate::judge::{self, IDENTITY, list, near, pose, same_pose, tangents};
+    use crate::judge::{
+        self, Hand, IDENTITY, compose, list, near, pose, same_pose, seen_from, tangents,
+    };
     use crate::run::{
         Program, arguments, assert_passed, calls, copied_programs, folder, read, target,
     };
@@ -805,7 +1328,7 @@ mod xr {
 
     /// The angles are the tangents 1.20, 0.95, 1.10 and 1.15 for the left eye; the right eye is
     /// its mirror image. Small eyes keep the software renderer fast. The empty `extensions` line
-    /// switches off every optional extension.
+    /// switches off every optional extension. The play area is wider than deep.
     const DEVICE: &str = "\
 name=OxiVR CI headset
 eye_width=512
@@ -818,8 +1341,12 @@ ipd_mm=64
 eye_height_m=1.6
 refresh_rates=90
 default_refresh=90
+play_area_m=3x2.5
 extensions=
 ";
+
+    /// The one of `DEVICE`
+    const PLAY_AREA: Option<[f64; 2]> = Some([3.0, 2.5]);
 
     const SIGNAL_LIMIT: Duration = Duration::from_secs(60);
 
@@ -871,16 +1398,25 @@ extensions=
     }
 
     #[track_caller]
-    fn assert_pose(what: &str, actual: &Value, expected: judge::Pose) {
-        let actual = pose(actual);
+    fn assert_pose(what: &str, actual: judge::Pose, expected: judge::Pose) {
         assert!(
             same_pose(actual, expected),
             "{what}: {actual:?} is not {expected:?}"
         );
     }
 
-    fn core(name: &str, programs: &Path, minor: u32, refresh_rate: f64) {
-        let device = DEVICE.replace("=90", &format!("={refresh_rate}"));
+    /// `play_area` is width and depth in metres; it replaces the one of `DEVICE`.
+    fn core(
+        name: &str,
+        programs: &Path,
+        minor: u32,
+        refresh_rate: f64,
+        play_area: Option<[f64; 2]>,
+    ) {
+        let room = play_area.map_or("0".to_owned(), |[width, depth]| format!("{width}x{depth}"));
+        let device = DEVICE
+            .replace("=90", &format!("={refresh_rate}"))
+            .replace("=3x2.5", &format!("={room}"));
         let (report, calls) = run(name, programs, "core", minor, &device, &[]);
         let samples = &report["samples"];
         // Up, down, left, right
@@ -898,6 +1434,11 @@ extensions=
         assert_near("head height", &[floor[1] - eye[1]], &[1.6], 0.001);
         let rate = samples["refresh_rate"].as_f64().unwrap();
         assert_near("refresh rate", &[rate], &[refresh_rate], 0.01);
+        match play_area {
+            Some(size) => assert_near("play area", &list::<2>(&samples["boundary"]), &size, 0.001),
+            // Null, and not only absent
+            None => assert_eq!(samples.get("boundary"), Some(&Value::Null)),
+        }
         let luid = &report["adapter"]["luid"];
         let part = |key: &str| luid[key].as_i64().unwrap() as u32;
         assert_eq!(trace::adapter(&calls), Some((part("high"), part("low"))));
@@ -906,31 +1447,31 @@ extensions=
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn core_minor_3() {
-        core("core_minor_3", target(), 3, 72.0);
+        core("core_minor_3", target(), 3, 72.0, None);
     }
 
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn core_minor_16() {
-        core("core_minor_16", target(), 16, 90.0);
+        core("core_minor_16", target(), 16, 90.0, PLAY_AREA);
     }
 
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn core_minor_20() {
-        core("core_minor_20", target(), 20, 90.0);
+        core("core_minor_20", target(), 20, 90.0, PLAY_AREA);
     }
 
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn core_minor_24() {
-        core("core_minor_24", target(), 24, 90.0);
+        core("core_minor_24", target(), 24, 90.0, PLAY_AREA);
     }
 
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn core_minor_37() {
-        core("core_minor_37", target(), 37, 90.0);
+        core("core_minor_37", target(), 37, 90.0, PLAY_AREA);
     }
 
     /// Also loads the OpenXR loader through a path that no Windows code page can hold.
@@ -938,7 +1479,7 @@ extensions=
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn core_minor_64() {
         const NAME: &str = "core_minor_64";
-        core(NAME, &copied_programs(NAME), 64, 90.0);
+        core(NAME, &copied_programs(NAME), 64, 90.0, PLAY_AREA);
     }
 
     /// All layers of a game reach the runtime as one projection layer with a view for each eye.
@@ -995,6 +1536,9 @@ extensions=
         let allowed = ["ERROR_FORM_FACTOR_UNAVAILABLE"];
         run("no_headset", target(), "no-headset", 64, &device, &allowed);
     }
+
+    /// Where the suite `follow` writes its frame lines.
+    const FRAME_FILE: &str = "report.json.frames.jsonl";
 
     /// A game together with the control API of the simulator in its process.
     struct Driver {
@@ -1088,7 +1632,7 @@ extensions=
         /// The frame lines that the game has written so far.
         #[track_caller]
         fn frame_lines(&self) -> Vec<Value> {
-            let text = read(&self.program.folder, "report.json.frames.jsonl");
+            let text = read(&self.program.folder, FRAME_FILE);
             judge::frame_lines(&text).unwrap()
         }
 
@@ -1097,7 +1641,20 @@ extensions=
         #[track_caller]
         fn script(&self, source: &str) -> Value {
             self.control.script(source).unwrap();
-            self.frame_lines().pop().expect("a frame line")
+            let text = read(&self.program.folder, FRAME_FILE);
+            judge::last_frame_line(&text)
+                .unwrap()
+                .expect("a frame line")
+        }
+
+        /// Waits until the last frame line is the one that is looked for.
+        #[track_caller]
+        fn wait_for_line(&mut self, signal: &str, seen: impl Fn(&Value) -> bool) -> Value {
+            let folder = self.program.folder.clone();
+            self.program.wait(signal, SIGNAL_LIMIT, || {
+                let line = judge::last_frame_line(&read(&folder, FRAME_FILE))?;
+                Ok(line.filter(&seen))
+            })
         }
 
         /// The user that the simulator reports.
@@ -1195,26 +1752,39 @@ extensions=
         }
     }
 
-    /// Both hands of the line: status bits, pose and the pose of `ovr_GetDevicePoses`.
+    /// All status bits: orientation and position, valid and tracked
+    const ALL: u64 = 0xF;
+
+    /// LibOVR's hand for the aim pose of the simulator.
+    fn hand_of(aim: judge::Pose) -> judge::Pose {
+        let behind = judge::Pose {
+            position: [0.0, 0.0, 0.055],
+            ..IDENTITY
+        };
+        compose(aim, behind)
+    }
+
+    /// Both hands of the line in `ovr_GetTrackingState` and `ovr_GetDevicePoses`; `None` is a hand
+    /// that is not located. `result` is the one of `ovr_GetDevicePoses`.
     #[track_caller]
-    fn assert_hands(line: &Value, status: u64, poses: [judge::Pose; 2], result: i64) {
+    fn assert_hands(line: &Value, poses: [Option<judge::Pose>; 2], result: i32, controllers: u32) {
         for (hand, expected) in poses.into_iter().enumerate() {
-            assert_eq!(line["hands"][hand]["status"], status, "{line:#}");
-            assert_pose("hand", &line["hands"][hand]["pose"], expected);
+            let state = &line["hands"][hand];
+            let status = expected.map_or(0, |_| ALL);
+            assert_eq!(state["status"], status, "{line:#}");
+            let expected = expected.unwrap_or(IDENTITY);
+            assert_pose("hand", pose(&state["pose"]), expected);
             let device = &line["device_poses"]["poses"][hand]["pose"];
-            assert_pose("ovr_GetDevicePoses", device, expected);
+            assert_pose("ovr_GetDevicePoses", pose(device), expected);
         }
         assert_eq!(line["device_poses"]["result"], result, "{line:#}");
-        let controllers = match status {
-            0 => 0,
-            _ => CONTROLLER_LTOUCH | CONTROLLER_RTOUCH,
-        };
         assert_eq!(line["controllers"], controllers, "{line:#}");
     }
 
-    /// The last picture that the runtime got has the eye poses of the simulator.
+    /// The last picture that the runtime got has the eye poses of the simulator. `origin` is the
+    /// floor origin of the game in STAGE.
     #[track_caller]
-    fn last_views(driver: &Driver) -> Vec<trace::View> {
+    fn last_views(driver: &Driver, origin: judge::Pose) -> Vec<trace::View> {
         let calls = calls(&driver.program.folder);
         let end = *trace::shown(&calls).last().expect("a shown frame");
         let views = trace::views(end).unwrap();
@@ -1225,45 +1795,49 @@ extensions=
                 orientation: view.orientation,
                 position: view.position,
             };
-            assert_pose("eye", &user["eyes"][eye], actual);
+            let expected = seen_from(origin, pose(&user["eyes"][eye]));
+            assert_pose("eye", actual, expected);
         }
         views
     }
 
+    /// The script command that puts a controller down.
+    fn put(name: &str, aim: judge::Pose) -> String {
+        format!(
+            "put(\"{name}\", #{{position: {:?}, orientation: {:?}}});",
+            aim.position, aim.orientation
+        )
+    }
+
+    /// Two places for the controllers.
+    const AIMS: [judge::Pose; 2] = [
+        judge::Pose {
+            orientation: [0.0, 0.6, 0.0, 0.8],
+            position: [-0.25, 1.2, -0.5],
+        },
+        judge::Pose {
+            orientation: [0.28, 0.0, 0.0, 0.96],
+            position: [0.3, 1.1, -0.4],
+        },
+    ];
+
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn poses_and_picture() {
-        const ALL: u64 = 0xF;
-        const NOT_CONNECTED: i64 = 1002;
         let driver = Driver::start("poses_and_picture", "follow", 64, DEVICE);
 
         // Still poses
-        let hands = [
-            judge::Pose {
-                orientation: [0.0, 0.6, 0.0, 0.8],
-                position: [-0.25, 1.2, -0.5],
-            },
-            judge::Pose {
-                orientation: [0.28, 0.0, 0.0, 0.96],
-                position: [0.3, 1.1, -0.4],
-            },
-        ];
-        let put = |name: &str, pose: &judge::Pose| {
-            format!(
-                "put(\"{name}\", #{{position: {:?}, orientation: {:?}}});",
-                pose.position, pose.orientation
-            )
-        };
         let line = driver.script(&format!(
             "head(#{{position: [0.2, 1.5, -0.3], yaw: 0.5, pitch: 0.2}}); {} {} frames(3);",
-            put("left", &hands[0]),
-            put("right", &hands[1])
+            put("left", AIMS[0]),
+            put("right", AIMS[1])
         ));
+        let hands = AIMS.map(|aim| Some(hand_of(aim)));
         let head = pose(&driver.user()["head"]);
         assert_near("head", &head.position, &[0.2, 1.5, -0.3], 0.001);
-        assert_pose("head", &line["head"]["pose"], head);
+        assert_pose("head", pose(&line["head"]["pose"]), head);
         assert_eq!(line["head"]["status"], ALL);
-        assert_hands(&line, ALL, hands, 0);
+        assert_hands(&line, hands, abi::SUCCESS, CONTROLLER_TOUCH);
         for state in [&line["head"], &line["hands"][0], &line["hands"][1]] {
             for key in ["linear_velocity", "angular_velocity"] {
                 let velocity: [f64; 3] = list(&state[key]);
@@ -1273,7 +1847,7 @@ extensions=
 
         // What the runtime got: finds wrong FOV signs, swapped eyes and a lost eye pose.
         let fovs = [0, 1].map(|eye| tangents(&line["eyes"][eye]["fov"]));
-        for (view, [up, down, left, right]) in last_views(&driver).iter().zip(fovs) {
+        for (view, [up, down, left, right]) in last_views(&driver, IDENTITY).iter().zip(fovs) {
             let angles = [-left.atan(), right.atan(), up.atan(), -down.atan()];
             assert_near("angles", &view.angles, &angles, 0.001);
         }
@@ -1293,20 +1867,288 @@ extensions=
 
         // No controllers
         let line = driver.script("hands(true); frames(5);");
-        assert_hands(&line, 0, [IDENTITY; 2], NOT_CONNECTED);
+        assert_hands(&line, [None; 2], abi::SUCCESS_DEVICE_UNAVAILABLE, 0);
         let line = driver.script("hands(false); frames(5);");
-        assert_hands(&line, ALL, hands, 0);
+        assert_hands(&line, hands, abi::SUCCESS, CONTROLLER_TOUCH);
 
-        // Focus lost. XRMimic still locates the hand spaces here, so this tests the DLL's rule.
+        // Focus lost. XRMimic still locates the hand spaces here, so this tests the DLL's rule. The
+        // controllers stay connected.
         let status = |line: &Value| {
             ["input_focus", "overlay_present", "visible"].map(|key| line["status"][key].as_i64())
         };
         let line = driver.script("presence(false); frames(5);");
         assert_eq!(status(&line), [0, 1, 1].map(Some));
-        assert_hands(&line, 0, [IDENTITY; 2], 0);
+        assert_hands(&line, [None; 2], abi::SUCCESS, CONTROLLER_TOUCH);
         let line = driver.script("presence(true); frames(5);");
         assert_eq!(status(&line), [1, 0, 1].map(Some));
-        assert_hands(&line, ALL, hands, 0);
+        assert_hands(&line, hands, abi::SUCCESS, CONTROLLER_TOUCH);
+
+        driver.close();
+    }
+
+    /// No finger is near: pointing and thumb up.
+    const OPEN: u32 = abi::TOUCH_RINDEX_POINTING | abi::TOUCH_RTHUMB_UP;
+
+    /// A controller in a hand that uses nothing.
+    const RESTING: Hand = Hand {
+        buttons: 0,
+        touches: OPEN,
+        raw: [0.0; 4],
+        plain: [0.0; 4],
+    };
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn controls() {
+        // Bits of the right hand, also for the left one.
+        const POINTING: u32 = abi::TOUCH_RINDEX_POINTING;
+        const THUMB_UP: u32 = abi::TOUCH_RTHUMB_UP;
+        const TRIGGER: u32 = abi::TOUCH_RINDEX_TRIGGER;
+        const STICK: u32 = abi::TOUCH_RTHUMB;
+        let press = |buttons, touches| Hand {
+            buttons,
+            touches,
+            ..RESTING
+        };
+        let analog = |touches, raw, plain| Hand {
+            buttons: 0,
+            touches,
+            raw,
+            plain,
+        };
+        let cases = [
+            // Each input alone
+            (
+                "trigger: 0.5",
+                analog(
+                    TRIGGER | THUMB_UP,
+                    [0.5, 0.0, 0.0, 0.0],
+                    [0.51351, 0.0, 0.0, 0.0],
+                ),
+            ),
+            (
+                "squeeze: 0.7",
+                analog(OPEN, [0.0, 0.7, 0.0, 0.0], [0.0, 0.72973, 0.0, 0.0]),
+            ),
+            (
+                "thumbstick: [0.3, -0.4]",
+                analog(
+                    STICK | POINTING,
+                    [0.0, 0.0, 0.3, -0.4],
+                    [0.0, 0.0, 0.285, -0.38],
+                ),
+            ),
+            (
+                "thumbstick_click: true",
+                press(abi::BUTTON_RTHUMB, STICK | POINTING),
+            ),
+            (
+                "button_lower: true",
+                press(abi::BUTTON_A, abi::TOUCH_A | POINTING),
+            ),
+            (
+                "button_upper: true",
+                press(abi::BUTTON_B, abi::TOUCH_B | POINTING),
+            ),
+            ("menu: true", press(abi::BUTTON_ENTER, OPEN)),
+            ("trigger_touch: true", press(0, TRIGGER | THUMB_UP)),
+            ("thumbstick_touch: true", press(0, STICK | POINTING)),
+            (
+                "thumbrest_touch: true",
+                press(0, abi::TOUCH_RTHUMB_REST | POINTING),
+            ),
+            (
+                "button_lower_touch: true",
+                press(0, abi::TOUCH_A | POINTING),
+            ),
+            (
+                "button_upper_touch: true",
+                press(0, abi::TOUCH_B | POINTING),
+            ),
+            // Dead zones and the far ends
+            (
+                "trigger: 0.02, squeeze: 0.02, thumbstick: [0.04, 0.0]",
+                analog(TRIGGER | THUMB_UP, [0.02, 0.02, 0.04, 0.0], [0.0; 4]),
+            ),
+            (
+                "trigger: 0.96, squeeze: 0.96, thumbstick: [0.0, 0.98]",
+                analog(
+                    TRIGGER | STICK,
+                    [0.96, 0.96, 0.0, 0.98],
+                    [1.0, 1.0, 0.0, 0.98],
+                ),
+            ),
+            // All together
+            (
+                "trigger: 1.0, squeeze: 1.0, thumbstick: [-1.0, 0.0], thumbstick_click: true, \
+                 button_lower: true, button_upper: true, menu: true, trigger_touch: true, \
+                 thumbstick_touch: true, thumbrest_touch: true, button_lower_touch: true, \
+                 button_upper_touch: true",
+                Hand {
+                    buttons: abi::BUTTON_A | abi::BUTTON_B | abi::BUTTON_RTHUMB | abi::BUTTON_ENTER,
+                    touches: abi::TOUCH_A | abi::TOUCH_B | STICK | abi::TOUCH_RTHUMB_REST | TRIGGER,
+                    raw: [1.0, 1.0, -1.0, 0.0],
+                    plain: [1.0, 1.0, -1.0, 0.0],
+                },
+            ),
+        ];
+        let mut driver = Driver::start("controls", "follow", 64, DEVICE);
+        let assert_inputs = |line: &Value, hands: [Option<Hand>; 2]| {
+            if let Err(text) = judge::inputs(&line["input"], hands) {
+                panic!("{hands:?}: {text}");
+            }
+        };
+        assert_inputs(&driver.script("frames(3);"), [Some(RESTING); 2]);
+        for (side, name) in ["left", "right"].into_iter().enumerate() {
+            for (held, mut hand) in cases {
+                if side == 1 {
+                    // Its menu button belongs to the system.
+                    hand.buttons &= !abi::BUTTON_ENTER;
+                }
+                let line = driver.script(&format!(
+                    "release(\"{name}\"); controller(\"{name}\", #{{{held}}}); frames(3);"
+                ));
+                let mut hands = [Some(RESTING); 2];
+                hands[side] = Some(hand);
+                assert_inputs(&line, hands);
+            }
+            let line = driver.script(&format!("release(\"{name}\"); frames(3);"));
+            assert_inputs(&line, [Some(RESTING); 2]);
+        }
+
+        // One controller is off, the other one still works.
+        let user = driver.user();
+        let hands = [0, 1].map(|side| Some(hand_of(pose(&user["controllers"][side]["aim"]))));
+        let button = press(abi::BUTTON_A, abi::TOUCH_A | POINTING);
+        let line = driver.script(
+            "controller(\"left\", #{disconnected: true}); \
+             controller(\"right\", #{button_lower: true}); frames(5);",
+        );
+        assert_inputs(&line, [None, Some(button)]);
+        let missing = abi::SUCCESS_DEVICE_UNAVAILABLE;
+        assert_hands(&line, [None, hands[1]], missing, CONTROLLER_RTOUCH);
+
+        // Out of sight, a controller has no pose, but its buttons work.
+        let line = driver.script(
+            "release(\"left\"); release(\"right\"); \
+             controller(\"left\", #{hand_hidden: true, button_lower: true}); frames(5);",
+        );
+        assert_inputs(&line, [Some(button), Some(RESTING)]);
+        assert_hands(&line, [None, hands[1]], abi::SUCCESS, CONTROLLER_TOUCH);
+
+        // The trigger is held while the focus goes and comes back.
+        let pulled = analog(
+            TRIGGER | THUMB_UP,
+            [1.0, 0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+        );
+        let line =
+            driver.script("release(\"left\"); controller(\"right\", #{trigger: 1.0}); frames(5);");
+        assert_inputs(&line, [Some(RESTING), Some(pulled)]);
+        assert_hands(&line, hands, abi::SUCCESS, CONTROLLER_TOUCH);
+        let line = driver.script("presence(false); frames(5);");
+        judge::inputs_without_focus(&line["input"]).unwrap();
+        assert_hands(&line, [None; 2], abi::SUCCESS, CONTROLLER_TOUCH);
+        let line = driver.script("presence(true); frames(5);");
+        assert_inputs(&line, [Some(RESTING), Some(pulled)]);
+
+        // The active controller. `assert_inputs` has checked that its answer fits its type.
+        let active = |line: &Value| line["input"]["active"]["type"].as_u64();
+        let idle = "release(\"left\"); release(\"right\"); frames(3);";
+        driver.script(idle);
+        let line = driver.wait_for_line("idle hands", |line| active(line) == Some(0));
+        assert_inputs(&line, [Some(RESTING); 2]);
+        // A button works at once, for one hand and then for both.
+        let line = driver.script("controller(\"right\", #{button_lower: true}); frames(3);");
+        assert_inputs(&line, [Some(RESTING), Some(button)]);
+        assert_eq!(active(&line), Some(2));
+        let line = driver.script("controller(\"left\", #{button_lower: true}); frames(3);");
+        assert_inputs(&line, [Some(button); 2]);
+        assert_eq!(active(&line), Some(3));
+        driver.script(idle);
+        driver.wait_for_line("idle hands again", |line| active(line) == Some(0));
+        // A touch needs some time.
+        driver.script("controller(\"left\", #{trigger_touch: true}); frames(3);");
+        let line = driver.wait_for_line("a touched left hand", |line| active(line) == Some(1));
+        assert_inputs(&line, [Some(press(0, TRIGGER | THUMB_UP)), Some(RESTING)]);
+
+        driver.close();
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn vibration() {
+        let mut driver = Driver::start("vibration", "vibrate", 64, DEVICE);
+        driver.wait_for_session("the end of the clip", |session| {
+            let right = &session["haptics"][1];
+            let last = right["history"].as_array().and_then(|list| list.last());
+            last.and_then(|entry| entry["amplitude"].as_f64())
+                .is_some_and(|amplitude| near(&[amplitude], &[judge::HALF], 0.01))
+                && right["amplitude"] == 0.0
+        });
+        // A late frame may leave a gap in the clip. These frames are longer than its last part, so
+        // after them it is really over.
+        let shown = frames_shown(&driver.control.session().unwrap());
+        driver.wait_for_frames(shown + 30);
+        let haptics = driver.control.session().unwrap()["haptics"].take();
+        let (report, _) = driver.close();
+        let phases = &report["samples"]["vibration"];
+        let [left, right] = [0, 1].map(|hand| judge::history(&haptics[hand]).unwrap());
+        judge::constant_vibration(&left, phases).unwrap();
+        judge::sample_vibration(&right, phases).unwrap();
+    }
+
+    /// The player recenters in the system menu while the game uses the floor origin.
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn recenter() {
+        let driver = Driver::start("recenter", "follow", 64, DEVICE);
+        // `origin` is the origin of the game in STAGE, where the numbers of the user are.
+        let assert_seen = |line: &Value, origin: judge::Pose| {
+            let user = driver.user();
+            let seen = |value: &Value| seen_from(origin, pose(value));
+            assert_eq!(line["head"]["status"], ALL, "{line:#}");
+            assert_pose("head", pose(&line["head"]["pose"]), seen(&user["head"]));
+            let hands = [0, 1].map(|side| {
+                let aim = seen(&user["controllers"][side]["aim"]);
+                Some(hand_of(aim))
+            });
+            assert_hands(line, hands, abi::SUCCESS, CONTROLLER_TOUCH);
+            last_views(&driver, origin);
+        };
+        // The head is in the middle, and only its pitch is left.
+        let assert_centred = |line: &Value, height: f64, pitch: f64| {
+            let (x, w) = (pitch / 2.0).sin_cos();
+            let expected = judge::Pose {
+                orientation: [x, 0.0, 0.0, w],
+                position: [0.0, height, 0.0],
+            };
+            assert_pose("centred head", pose(&line["head"]["pose"]), expected);
+        };
+
+        let line = driver.script(&format!(
+            "head(#{{position: [0.6, 1.5, -0.4], yaw: 0.7, pitch: 0.2}}); {} {} frames(3);",
+            put("left", AIMS[0]),
+            put("right", AIMS[1])
+        ));
+        assert_seen(&line, IDENTITY);
+        let origin = judge::floor_origin(pose(&driver.user()["head"]));
+
+        // Only LOCAL moves, so the numbers of the user stay.
+        let line = driver.script("recenter(); frames(5);");
+        assert_seen(&line, origin);
+        assert_centred(&line, 1.5, 0.2);
+
+        // The origin stays where it was put.
+        let line =
+            driver.script("head(#{position: [-0.3, 1.6, 0.2], yaw: -0.4, pitch: 0.2}); frames(3);");
+        assert_seen(&line, origin);
+
+        // LOCAL and STAGE move to the same place, so the numbers of the user move too. Whoever adds
+        // the change of LOCAL to the one of STAGE is wrong here.
+        let line = driver.script("recenter(#{stage: true}); frames(5);");
+        assert_seen(&line, IDENTITY);
+        assert_centred(&line, 1.6, 0.2);
 
         driver.close();
     }
@@ -1343,7 +2185,7 @@ right_eye_yaw=-5
         driver.script("frames(3);");
         // Minor 64 only: older SDKs cannot tell the game that an eye is turned.
         if minor == 64 {
-            last_views(&driver);
+            last_views(&driver, IDENTITY);
         }
         driver.close().0
     }

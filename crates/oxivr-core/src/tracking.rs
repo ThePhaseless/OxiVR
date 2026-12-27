@@ -3,6 +3,7 @@
 use std::f32::consts::{FRAC_PI_4, PI};
 
 use crate::abi::{self, OvrResult, PoseStatef, Posef, Quatf, TrackerDesc, TrackingState, Vector3f};
+use crate::compose::transform;
 
 /// How far ahead a game may ask for a pose, in seconds.
 const MAX_PREDICTION: f64 = 0.25;
@@ -118,6 +119,11 @@ impl LastPose {
         }
         state
     }
+
+    /// The origin was replaced. `old_origin` is the old one, seen from the new one.
+    fn rebase(&mut self, old_origin: Posef) {
+        self.0 = transform(old_origin, self.0);
+    }
 }
 
 /// A hand whose position is lost stays where it was and goes on turning. A hand that is lost
@@ -134,6 +140,11 @@ impl HandMemory {
         }
         (state, status(location.flags))
     }
+
+    /// The origin was replaced. `old_origin` is the old one, seen from the new one.
+    pub fn rebase(&mut self, old_origin: Posef) {
+        self.0.rebase(old_origin);
+    }
 }
 
 /// A head that is lost keeps its last pose, with status 0. What the original does is unknown.
@@ -145,6 +156,34 @@ impl HeadMemory {
     pub fn update(&mut self, location: &Location) -> (PoseStatef, u32) {
         (self.0.update(location), status(location.flags))
     }
+
+    /// The origin was replaced. `old_origin` is the old one, seen from the new one.
+    pub fn rebase(&mut self, old_origin: Posef) {
+        self.0.rebase(old_origin);
+    }
+}
+
+/// A move of the LOCAL or STAGE space that the runtime announced.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpaceChange {
+    /// `XrTime`
+    pub time: i64,
+    /// The new space seen from the old one. `None` when the runtime does not know it.
+    pub pose: Option<Posef>,
+}
+
+/// Takes the moves of LOCAL and STAGE out once `now` has reached the time of the one of LOCAL. A
+/// move of STAGE counts only when it has the same time, else STAGE did not move.
+pub fn take_change(
+    [local, stage]: &mut [Option<SpaceChange>; 2],
+    now: i64,
+) -> Option<[Option<Posef>; 2]> {
+    let local = local.take_if(|change| change.time <= now)?;
+    let stage = stage.take().filter(|change| change.time == local.time);
+    Some([
+        local.pose,
+        stage.map_or(Some(Posef::IDENTITY), |change| change.pose),
+    ])
 }
 
 /// What `ovr_GetTrackingState` returns for a bad session: zero, except that the head has a
@@ -405,6 +444,82 @@ mod tests {
         let seen = moving(vec3(1.0, 2.0, 3.0));
         head.update(&seen);
         assert_eq!(head.update(&lost), (at_rest(seen.pose, 6.0), 0));
+    }
+
+    #[test]
+    fn held_poses_move_with_the_origin() {
+        let old_origin = Posef {
+            orientation: yaw_pitch(90.0, 0.0),
+            position: vec3(1.0, 0.0, 0.0),
+        };
+        let seen = Location {
+            pose: Posef {
+                position: vec3(1.0, 1.5, -2.0),
+                ..Posef::IDENTITY
+            },
+            ..moving(Vector3f::default())
+        };
+        let lost = Location::default();
+        let turned = Location {
+            flags: 0b0101,
+            pose: Posef {
+                orientation: yaw_pitch(40.0, 0.0),
+                position: vec3(9.0, 9.0, 9.0),
+            },
+            ..Default::default()
+        };
+        let moved = vec3(-1.0, 1.5, -1.0);
+
+        let mut head = HeadMemory::default();
+        head.update(&seen);
+        head.rebase(old_origin);
+        let pose = head.update(&lost).0.pose;
+        assert_near(pose.position, moved);
+        assert_eq!(pose.orientation, old_origin.orientation);
+        let pose = head.update(&turned).0.pose;
+        assert_near(pose.position, moved);
+        assert_eq!(pose.orientation, turned.pose.orientation);
+
+        let mut hand = HandMemory::default();
+        hand.update(&seen);
+        hand.rebase(old_origin);
+        assert_eq!(hand.update(&lost).0.pose, Posef::IDENTITY);
+        assert_near(hand.update(&turned).0.pose.position, moved);
+    }
+
+    #[test]
+    fn a_move_of_the_spaces_waits_for_its_time() {
+        let pose = |x| {
+            Some(Posef {
+                position: vec3(x, 0.0, 0.0),
+                ..Posef::IDENTITY
+            })
+        };
+        let change = |time, pose| Some(SpaceChange { time, pose });
+        let stays = Some(Posef::IDENTITY);
+
+        let mut announced = [change(10, pose(1.0)), change(10, pose(2.0))];
+        assert_eq!(take_change(&mut announced, 9), None);
+        assert_eq!(
+            take_change(&mut announced, 10),
+            Some([pose(1.0), pose(2.0)])
+        );
+        assert_eq!(announced, [None, None]);
+        assert_eq!(take_change(&mut announced, 11), None);
+
+        // Without a stage, with one from another time, and with unknown moves.
+        for (local, stage, expected) in [
+            (pose(1.0), None, [pose(1.0), stays]),
+            (pose(1.0), change(8, pose(2.0)), [pose(1.0), stays]),
+            (None, change(10, None), [None, None]),
+        ] {
+            let mut announced = [change(10, local), stage];
+            assert_eq!(take_change(&mut announced, 12), Some(expected));
+            assert_eq!(announced, [None, None]);
+        }
+
+        let mut stage_only = [None, change(10, pose(2.0))];
+        assert_eq!(take_change(&mut stage_only, 12), None);
     }
 
     #[test]

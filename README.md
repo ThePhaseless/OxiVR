@@ -4,16 +4,17 @@ OxiVR uruchamia gry z biblioteki Oculusa na PC na goglach innych firm. Podstawia
 
 ## Stan
 
-Trwa etap 2 z 8. OxiVR obsługuje na razie tylko naszą grę testową: pozycję głowy i dłoni oraz pełny obraz w Direct3D 11, czyli wszystkie publiczne rodzaje warstw, głębię, podgląd na monitorze i siatkę pola widzenia. Nie ma jeszcze przycisków, wibracji, dźwięku ani instalatora, więc prawdziwe gry nie zadziałają.
+Trwa etap 3 z 8. OxiVR ma pełny obraz w Direct3D 11, ruch głowy i dłoni, przyciski Touch i pada Xbox, wibracje, wybór głośników i mikrofonu, granice pokoju i centrowanie widoku. To wystarcza do prób z pierwszymi 64-bitowymi grami w Direct3D 11, ale żadna prawdziwa gra nie była jeszcze sprawdzona. Nie ma jeszcze OpenGL, Vulkana, Direct3D 12 ani instalatora.
 
 Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Na XRMimic, czyli udawanych goglach, przechodzą wszystkie testy obrazu, ruchu i stanu sesji. Wymagania wobec XRMimic opisuje [ci/XRMIMIC.md](ci/XRMIMIC.md).
 
-Obraz z etapu 2 nie był jeszcze sprawdzony na goglach. Etap skończy się, gdy całe zadanie `windows` w GitHub Actions przejdzie, a człowiek obejrzy pokój testowy w goglach.
+Obraz z etapu 2 i sterowanie, dźwięk i pokój z etapu 3 nie były jeszcze sprawdzone na goglach. Etap 3 skończy się, gdy całe zadanie `windows` w GitHub Actions przejdzie, a człowiek wykona [próbę na goglach](#próba-na-goglach) i zagra 30 minut w Dance Central VR.
 
 | Część | Zadanie |
 |---|---|
 | `crates/oxivr-core` | Typy i reguły LibOVR bez kodu Windows |
 | `crates/oxivr` | `oxivr.dll`, czyli biblioteka podstawiana grze |
+| `crates/oxivr-inject` | Wstawia `oxivr.dll` do uruchamianego programu; używają go `oxivr` i `oxivr-launch` |
 | `crates/oxivr-launch` | `oxivr-launch.exe`, który uruchamia grę z tą biblioteką |
 | `crates/oxivr-testgame` | Gra testowa i testy całości |
 
@@ -77,9 +78,28 @@ Testy całości uruchamia zadanie `windows` w `.github/workflows/ci.yml`. Testy 
 
 XRMimic służy tylko do testów i nie trafia do paczki dla graczy.
 
+## Uruchamianie gry
+
+Potrzebne są Windows 11, SteamVR ustawiony jako środowisko OpenXR i 64-bitowa gra, która używa LibOVR. Paczka `oxivr` z GitHub Actions zawiera wszystkie pliki. W jej folderze wpisz w PowerShellu, ze ścieżką do swojej gry:
+
+```powershell
+.\oxivr-launch.exe "D:\Gry\Moja gra\Gra.exe"
+```
+
+Jeśli gra potrzebuje argumentów, dopisz je na końcu. Bez zainstalowanej aplikacji Mety ustaw najpierw w tym samym oknie zmienną `LIBOVR_DLL_DIR`, tak jak w punkcie 2 próby na goglach.
+
+Wiele gier zaczyna od małego programu, który dopiero uruchamia właściwą grę. OxiVR wchodzi do każdego 64-bitowego programu, który gra uruchomi funkcją `CreateProcess`, a `oxivr-launch.exe` kończy się dopiero po ostatnim z nich. Na SteamVR nie czeka, nawet gdy uruchomiła go gra. Zostaje też kilka przypadków szczególnych:
+
+- Jeśli gra otworzy przeglądarkę, `oxivr-launch.exe` może czekać na jej zamknięcie. Grze to nie przeszkadza.
+- Gra uruchomiona inaczej, na przykład przez usługę Windows albo z konta innego użytkownika, działa bez OxiVR.
+- Program, który gra celowo odłączyła od siebie (`CREATE_BREAKAWAY_FROM_JOB`), dostaje OxiVR, ale `oxivr-launch.exe` na niego nie czeka.
+- Programy 32-bitowe działają bez OxiVR.
+
+Dzienniki są w folderze `%LOCALAPPDATA%\OxiVR\logs`. Każdy uruchomiony przez grę program ma w nich wiersz z nazwą i informacją, czy OxiVR do niego wszedł.
+
 ## Próba na goglach
 
-Potrzebne są Windows 11, dowolne gogle i SteamVR ustawiony jako środowisko OpenXR.
+Potrzebne są Windows 11, dowolne gogle i SteamVR ustawiony jako środowisko OpenXR. Część z etapu 3, czyli punkty 3 i 8–10, zajmuje około 45 minut.
 
 1. Pobierz z GitHub Actions paczkę `oxivr`, rozpakuj ją i uruchom SteamVR. Polecenia wpisuj w PowerShellu w folderze paczki, bez uprawnień administratora.
 2. Jeśli nie masz aplikacji Mety, ustaw w tym samym oknie zmienną poniżej i usuń z dalszych poleceń `--check-signature`. Podmiana nie potrzebuje pliku Mety.
@@ -118,6 +138,16 @@ $env:LIBOVR_DLL_DIR = "$PWD"
 .\oxivr-launch.exe .\oxivr-testgame.exe --room
 ```
 
+8. Uruchom pokój ze sterowaniem i sprawdź go według listy niżej. Raport wypisuje nazwy głośników i mikrofonu.
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --play
+```
+
+9. Zagraj 30 minut w Dance Central VR, uruchomione przez `oxivr-launch.exe`. Gra ma się włączyć i działać bez awarii, z dźwiękiem, dłońmi, menu i wibracjami.
+
+10. Zamknij całkiem SteamVR i powtórz polecenie z punktu 8, żeby SteamVR uruchomiła sama gra. Potem zamknij okno gry. `oxivr-launch.exe` ma się od razu zakończyć, a SteamVR ma działać dalej. W dzienniku gry testowej programy środowiska OpenXR mają dopisek, że OxiVR je pominął („left alone”). Żaden dziennik nie może mieć nazwy programu SteamVR.
+
 W scenie sprawdź, czy:
 
 - podłoga stoi w miejscu, gdy ruszasz głową;
@@ -136,17 +166,30 @@ W pokoju sprawdź, czy:
 - mały panel zostaje w prawym dolnym rogu, gdy ruszasz głową;
 - `mirror.bmp` pokazuje oba oczy, nieodwrócone i bez pasów po bokach.
 
-Podczas pokoju zanotuj z wykresu klatek SteamVR czas pracy karty graficznej i liczbę zgubionych klatek przy zwykłym odświeżaniu.
+W pokoju ze sterowaniem sprawdź, czy:
 
-W raportach żaden test nie może mieć wyniku `fail` ani `needs_human`. Porównaj też `refresh_rate` z raportu `core.json` z odświeżaniem w ustawieniach SteamVR.
+- promienie wskazują tam, gdzie dłonie, a kostki leżą w dłoniach;
+- każdy przycisk, dotyk, spust i gałka zapala swoje pole;
+- spust pod palcem wskazującym włącza wibracje, a puszczenie go je kończy;
+- boczny przycisk daje trzy osobne krótkie impulsy;
+- A lub X włącza dźwięk w goglach;
+- B lub Y ustawia cię na środku, twarzą do przodu, a centrowanie widoku w SteamVR robi to samo;
+- słupki stoją na krawędzi obszaru gry;
+- pokój radzi sobie z wyłączeniem i ponownym włączeniem jednego kontrolera;
+- pola pada Xbox zapalają się, gdy z niego korzystasz, a jedno naciśnięcie A na padzie włącza wibracje na około 2,5 s.
 
-Odeślij `core.json`, `visible.json`, `picture.json`, `mirror.bmp`, folder `%LOCALAPPDATA%\OxiVR\logs`, zanotowane liczby i opis tego, co było widać w scenie i w pokoju.
+Podczas pokoju z warstwami zanotuj z wykresu klatek SteamVR czas pracy karty graficznej i liczbę zgubionych klatek przy zwykłym odświeżaniu.
+
+W raportach z punktów 3, 4 i 6 żaden test nie może mieć wyniku `fail` ani `needs_human`. Próbka `audio` w `core.json` powinna podawać gogle albo domyślne urządzenia dźwiękowe Windows. Porównaj też `refresh_rate` z raportu `core.json` z odświeżaniem w ustawieniach SteamVR.
+
+Odeślij `core.json`, `visible.json`, `picture.json`, `mirror.bmp`, folder `%LOCALAPPDATA%\OxiVR\logs`, zanotowane liczby i opis tego, co było widać w scenie i w obu pokojach. W dzienniku ważne są wiersze o podłączonych kontrolerach, urządzeniach dźwiękowych i uruchomionych programach.
 
 ## Dokumenty
 
 - [docs/opis.md](docs/opis.md): co program ma robić
 - [docs/plan-etap-1.md](docs/plan-etap-1.md): etapy do wersji 1.0 i plan pierwszego (po angielsku)
 - [docs/plan-etap-2.md](docs/plan-etap-2.md): plan etapu 2, czyli pełnego obrazu w Direct3D 11 (po angielsku)
+- [docs/plan-etap-3.md](docs/plan-etap-3.md): plan etapu 3, czyli sterowania, dźwięku i pokoju (po angielsku)
 - [docs/zachowanie-libovr.md](docs/zachowanie-libovr.md): jak działa biblioteka Mety (po angielsku)
 - [docs/roznice-oxivr.md](docs/roznice-oxivr.md): czym OxiVR się od niej różni
 

@@ -394,7 +394,7 @@ fn in_space(layer: &Layer, pose: Posef, eyes: &Eyes) -> Posef {
 }
 
 /// `child` is relative to `parent`; the result is not.
-fn transform(parent: Posef, child: Posef) -> Posef {
+pub fn transform(parent: Posef, child: Posef) -> Posef {
     let (a, b) = (parent.orientation, child.orientation);
     let moved = rotate(a, child.position);
     Posef {

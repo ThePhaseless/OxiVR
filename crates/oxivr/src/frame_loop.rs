@@ -17,6 +17,7 @@ use oxivr_core::stats::PerfSample;
 use crate::compose::{Source, Target};
 use crate::d3d11::Picture;
 use crate::guard::{OvrError, Result};
+use crate::input;
 use crate::session::{Link, Session, display_lost, requested_minor};
 use crate::xr::{now, pose_to_xr};
 
@@ -76,8 +77,9 @@ pub fn wait(session: &Session, index: i64) -> Result<()> {
             .wait_frame(handle)
             .inspect_err(|_| session.lose())?;
         *last_wake = now();
+        session.follow_runtime(sys::Time::from_nanos(time.xr_display));
         // The frame is waited, so an error here must not stop it. It is in the log.
-        let _ = session.watch(session.input.sync(&session.xr, handle));
+        let _ = session.with_link(|link| input::refresh(session, link));
         time
     } else {
         let period = session.info.period;
@@ -215,11 +217,13 @@ pub unsafe fn end(
         period: time.period,
         app_cpu: (now() - started) as f32,
     });
+    // The frame is over, so an error here must not reach the game. It is in the log.
+    let _ = session.with_link(|link| input::vibrate(session, link, time.period));
     Ok(())
 }
 
 /// A pose that OpenXR takes.
-fn usable_pose(pose: Posef) -> Posef {
+pub fn usable_pose(pose: Posef) -> Posef {
     let (pose, replaced) = clean_pose(pose);
     if replaced {
         log_replaced_pose();

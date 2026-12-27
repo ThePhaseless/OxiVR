@@ -11,7 +11,7 @@ use oxivr_core::optics;
 use oxivr_core::tracking::{self, DeviceKind, Location};
 
 use crate::guard::{OvrError, Result, guard, guard_result};
-use crate::input::hand_active;
+use crate::input::controllers;
 use crate::session::{self, Link, find, headset_without_session, requested_minor};
 use crate::xr::now;
 
@@ -178,20 +178,21 @@ pub unsafe extern "C" fn ovr_SetTrackingOriginType(
 const _: FnClearShouldRecenterFlag = ovr_ClearShouldRecenterFlag;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ovr_ClearShouldRecenterFlag(session: abi::Session) {
-    // The flag is never set yet.
+    // Nobody is known to set the flag in the original, so it is never set here.
     guard((), || find(session).map(|_| ()))
 }
 
 #[derive(Clone, Copy)]
-enum Device {
+pub(super) enum Device {
     Head,
     /// 0 is left, 1 is right.
     Hand(usize),
 }
 
 /// The state of a device and its status bits. Every pose that a game gets goes through here.
-/// `there` is false for a hand that `hand_active` does not report; such a hand is not located.
-fn pose_state(
+/// `there` is false for a hand that `Controllers::located` does not report; such a hand is not
+/// located.
+pub(super) fn pose_state(
     session: &session::Session,
     link: &Link,
     device: Device,
@@ -221,17 +222,16 @@ fn tracking_state(session: abi::Session, time: f64) -> Result<TrackingState> {
     let session = find(session)?;
     let seconds = tracking::clamp_time(time, now());
     session.with_link(|link| {
+        let located = controllers(&session, link).located(&session);
         let (head, status) = pose_state(&session, link, Device::Head, true, seconds);
-        let [left, right] = [0, 1].map(|hand| {
-            let there = hand_active(&session, link, hand);
-            pose_state(&session, link, Device::Hand(hand), there, seconds)
-        });
+        let [left, right] = [0, 1]
+            .map(|hand| pose_state(&session, link, Device::Hand(hand), located[hand], seconds));
         TrackingState {
             head,
             status,
             hands: [left.0, right.0],
             hand_status: [left.1, right.1],
-            calibrated_origin: Posef::IDENTITY,
+            calibrated_origin: session.calibrated_origin(),
         }
     })
 }
@@ -302,13 +302,17 @@ pub unsafe extern "C" fn ovr_GetDevicePoses(
         let hidden = !session.tracker().has_focus()
             && session.flags & (INIT_FOCUS_AWARE | INIT_INVISIBLE) == 0;
         let result = session.with_link(|link| {
+            let (located, connected) = {
+                let controllers = controllers(&session, link);
+                let connected = controllers.state.hands.map(|hand| hand.connected);
+                (controllers.located(&session), connected)
+            };
             tracking::device_list_result(types.iter().zip(poses).map(|(&device, pose)| {
                 let device = match tracking::device_kind(device) {
                     DeviceKind::Head => Device::Head,
                     DeviceKind::Hand(_) if hidden => return SUCCESS,
-                    DeviceKind::Hand(hand) if hand_active(&session, link, hand) => {
-                        Device::Hand(hand)
-                    }
+                    DeviceKind::Hand(hand) if located[hand] => Device::Hand(hand),
+                    DeviceKind::Hand(hand) if connected[hand] => return SUCCESS,
                     DeviceKind::Hand(_) | DeviceKind::Object => return SUCCESS_DEVICE_UNAVAILABLE,
                     DeviceKind::Unknown => return ERROR_INVALID_PARAMETER,
                 };
@@ -331,13 +335,7 @@ const _: FnGetConnectedControllerTypes = ovr_GetConnectedControllerTypes;
 pub unsafe extern "C" fn ovr_GetConnectedControllerTypes(session: abi::Session) -> u32 {
     guard(0, || {
         let session = find(session)?;
-        session.with_link(|link| {
-            [CONTROLLER_LTOUCH, CONTROLLER_RTOUCH]
-                .into_iter()
-                .enumerate()
-                .filter(|&(hand, _)| hand_active(&session, link, hand))
-                .fold(0, |types, (_, controller)| types | controller)
-        })
+        session.with_link(|link| controllers(&session, link).state.connected())
     })
 }
 

@@ -36,6 +36,10 @@ pub const ERROR_UNSUPPORTED: OvrResult = -1009;
 pub const ERROR_DEVICE_UNAVAILABLE: OvrResult = -1010;
 pub const ERROR_INVALID_HEADSET_ORIENTATION: OvrResult = -1011;
 pub const ERROR_INVALID_OPERATION: OvrResult = -1015;
+pub const ERROR_INSUFFICIENT_ARRAY_SIZE: OvrResult = -1016;
+pub const ERROR_NO_EXTERNAL_CAMERA_INFO: OvrResult = -1017;
+pub const ERROR_EXTERNAL_CAMERA_NAME_WRONG_SIZE: OvrResult = -1024;
+pub const ERROR_AUDIO_DEVICE_NOT_FOUND: OvrResult = -2001;
 pub const ERROR_INITIALIZE: OvrResult = -3000;
 pub const ERROR_LIB_LOAD: OvrResult = -3001;
 pub const ERROR_LIB_VERSION: OvrResult = -3002;
@@ -85,8 +89,11 @@ pub const TRACKING_ORIGIN_FLOOR_LEVEL: i32 = 1;
 
 pub const CONTROLLER_LTOUCH: u32 = 0x01;
 pub const CONTROLLER_RTOUCH: u32 = 0x02;
+pub const CONTROLLER_TOUCH: u32 = 0x03;
 pub const CONTROLLER_REMOTE: u32 = 0x04;
 pub const CONTROLLER_XBOX: u32 = 0x10;
+/// The controller that the player used last; a game passes it as -1.
+pub const CONTROLLER_ACTIVE: u32 = u32::MAX;
 
 pub const TRACKED_DEVICE_HMD: i32 = 0x01;
 pub const TRACKED_DEVICE_LTOUCH: i32 = 0x02;
@@ -95,6 +102,56 @@ pub const TRACKED_DEVICE_OBJECT0: i32 = 0x10;
 pub const TRACKED_DEVICE_OBJECT1: i32 = 0x20;
 pub const TRACKED_DEVICE_OBJECT2: i32 = 0x40;
 pub const TRACKED_DEVICE_OBJECT3: i32 = 0x80;
+
+// `InputState::buttons`
+
+pub const BUTTON_A: u32 = 0x01;
+pub const BUTTON_B: u32 = 0x02;
+pub const BUTTON_RTHUMB: u32 = 0x04;
+pub const BUTTON_RSHOULDER: u32 = 0x08;
+pub const BUTTON_X: u32 = 0x100;
+pub const BUTTON_Y: u32 = 0x200;
+pub const BUTTON_LTHUMB: u32 = 0x400;
+pub const BUTTON_LSHOULDER: u32 = 0x800;
+pub const BUTTON_UP: u32 = 0x1_0000;
+pub const BUTTON_DOWN: u32 = 0x2_0000;
+pub const BUTTON_LEFT: u32 = 0x4_0000;
+pub const BUTTON_RIGHT: u32 = 0x8_0000;
+/// Start on the Xbox pad, the menu button on the left Touch controller.
+pub const BUTTON_ENTER: u32 = 0x10_0000;
+pub const BUTTON_BACK: u32 = 0x20_0000;
+
+// `InputState::touches`
+
+pub const TOUCH_A: u32 = 0x01;
+pub const TOUCH_B: u32 = 0x02;
+pub const TOUCH_RTHUMB: u32 = 0x04;
+pub const TOUCH_RTHUMB_REST: u32 = 0x08;
+pub const TOUCH_RINDEX_TRIGGER: u32 = 0x10;
+pub const TOUCH_RINDEX_POINTING: u32 = 0x20;
+pub const TOUCH_RTHUMB_UP: u32 = 0x40;
+pub const TOUCH_X: u32 = 0x100;
+pub const TOUCH_Y: u32 = 0x200;
+pub const TOUCH_LTHUMB: u32 = 0x400;
+pub const TOUCH_LTHUMB_REST: u32 = 0x800;
+pub const TOUCH_LINDEX_TRIGGER: u32 = 0x1000;
+pub const TOUCH_LINDEX_POINTING: u32 = 0x2000;
+pub const TOUCH_LTHUMB_UP: u32 = 0x4000;
+
+// Boundary
+
+pub const BOUNDARY_OUTER: i32 = 1;
+pub const BOUNDARY_PLAY_AREA: i32 = 0x100;
+
+/// `HmdColorDesc::color_space` of the Rift CV1.
+pub const COLOR_SPACE_RIFT_CV1: i32 = 2;
+
+// Flags of `ovrMatrix4f_Projection`
+
+pub const PROJECTION_LEFT_HANDED: u32 = 1;
+pub const PROJECTION_FAR_LESS_THAN_NEAR: u32 = 2;
+pub const PROJECTION_FAR_CLIP_AT_INFINITY: u32 = 4;
+pub const PROJECTION_CLIP_RANGE_OPENGL: u32 = 8;
 
 // Layers
 
@@ -497,6 +554,57 @@ pub struct TouchHapticsDesc {
     pub submit_optimal_samples: i32,
 }
 
+// Vibration, boundary and audio structs
+
+/// `ovrHapticsBuffer`
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HapticsBuffer {
+    pub samples: *const c_void,
+    pub count: i32,
+    pub submit_mode: i32,
+}
+
+/// `ovrHapticsPlaybackState`
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HapticsPlaybackState {
+    /// `RemainingQueueSpace`
+    pub remaining: i32,
+    /// `SamplesQueued`
+    pub queued: i32,
+}
+
+/// `ovrBoundaryTestResult`
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BoundaryTestResult {
+    pub triggering: Bool,
+    /// `ClosestDistance` in metres, negative outside.
+    pub distance: f32,
+    /// `ClosestPoint`
+    pub point: Vector3f,
+    /// `ClosestPointNormal`
+    pub normal: Vector3f,
+}
+
+/// `ovrAudioChannelData`
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AudioChannelData {
+    pub samples: *const f32,
+    pub count: i32,
+    pub frequency: i32,
+}
+
+/// `ovrHapticsClip`
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HapticsClip {
+    pub samples: *const c_void,
+    pub count: i32,
+}
+
 // Texture and frame structs
 
 /// `ovrTextureSwapChainDesc`
@@ -856,6 +964,68 @@ pub type FnGetPredictedDisplayTime = unsafe extern "C" fn(Session, frame_index: 
 pub type FnGetPerfStats = unsafe extern "C" fn(Session, *mut PerfStats) -> OvrResult;
 pub type FnResetPerfStats = unsafe extern "C" fn(Session) -> OvrResult;
 
+// Controllers and vibration
+
+pub type FnGetInputState =
+    unsafe extern "C" fn(Session, controller: i32, *mut InputState) -> OvrResult;
+pub type FnSetControllerVibration =
+    unsafe extern "C" fn(Session, controller: i32, frequency: f32, amplitude: f32) -> OvrResult;
+pub type FnSubmitControllerVibration =
+    unsafe extern "C" fn(Session, controller: i32, *const HapticsBuffer) -> OvrResult;
+pub type FnGetControllerVibrationState =
+    unsafe extern "C" fn(Session, controller: i32, *mut HapticsPlaybackState) -> OvrResult;
+pub type FnGetControllerPositionUncertainty =
+    unsafe extern "C" fn(Session, hand: i32, *mut f64) -> OvrResult;
+
+// Origin and boundary
+
+pub type FnRecenterTrackingOrigin = unsafe extern "C" fn(Session) -> OvrResult;
+pub type FnSpecifyTrackingOrigin = unsafe extern "C" fn(Session, origin: Posef) -> OvrResult;
+pub type FnTestBoundary = unsafe extern "C" fn(
+    Session,
+    devices: i32,
+    boundary: i32,
+    *mut BoundaryTestResult,
+) -> OvrResult;
+pub type FnTestBoundaryPoint = unsafe extern "C" fn(
+    Session,
+    point: *const Vector3f,
+    boundary: i32,
+    *mut BoundaryTestResult,
+) -> OvrResult;
+pub type FnGetBoundaryGeometry = unsafe extern "C" fn(
+    Session,
+    boundary: i32,
+    points: *mut Vector3f,
+    count: *mut i32,
+) -> OvrResult;
+pub type FnGetBoundaryDimensions =
+    unsafe extern "C" fn(Session, boundary: i32, *mut Vector3f) -> OvrResult;
+pub type FnGetBoundaryVisible = unsafe extern "C" fn(Session, visible: *mut Bool) -> OvrResult;
+pub type FnRequestBoundaryVisible = unsafe extern "C" fn(Session, visible: Bool) -> OvrResult;
+pub type FnSetBoundaryLookAndFeel =
+    unsafe extern "C" fn(Session, color: *const [f32; 4]) -> OvrResult;
+pub type FnResetBoundaryLookAndFeel = unsafe extern "C" fn(Session) -> OvrResult;
+
+// Audio
+
+pub type FnGetAudioDeviceOutWaveId = unsafe extern "C" fn(id: *mut u32) -> OvrResult;
+pub type FnGetAudioDeviceOutGuid = unsafe extern "C" fn(guid: *mut Guid) -> OvrResult;
+/// The text has room for 128 characters.
+pub type FnGetAudioDeviceOutGuidStr = unsafe extern "C" fn(text: *mut u16) -> OvrResult;
+pub type FnGetAudioDeviceInWaveId = unsafe extern "C" fn(id: *mut u32) -> OvrResult;
+pub type FnGetAudioDeviceInGuid = unsafe extern "C" fn(guid: *mut Guid) -> OvrResult;
+/// The text has room for 128 characters.
+pub type FnGetAudioDeviceInGuidStr = unsafe extern "C" fn(text: *mut u16) -> OvrResult;
+pub type FnReadWavFromBuffer = unsafe extern "C" fn(
+    *mut AudioChannelData,
+    wav: *const c_void,
+    size: i32,
+    channel: i32,
+) -> OvrResult;
+pub type FnGenHapticsFromAudioData =
+    unsafe extern "C" fn(*mut HapticsClip, *const AudioChannelData, mode: i32) -> OvrResult;
+
 // Properties
 
 pub type FnGetBool = unsafe extern "C" fn(Session, name: *const c_char, default: Bool) -> Bool;
@@ -878,6 +1048,15 @@ pub type FnSetString =
 pub type FnGetTouchHapticsDesc =
     unsafe extern "C" fn(Session, controller_type: i32) -> TouchHapticsDesc;
 pub type FnGetHmdColorDesc = unsafe extern "C" fn(Session) -> HmdColorDesc;
+pub type FnSetClientColorDesc = unsafe extern "C" fn(Session, *const HmdColorDesc) -> OvrResult;
+pub type FnGetExternalCameras =
+    unsafe extern "C" fn(Session, cameras: *mut c_void, count: *mut u32) -> OvrResult;
+pub type FnSetExternalCameraProperties = unsafe extern "C" fn(
+    Session,
+    name: *const c_char,
+    intrinsics: *const c_void,
+    extrinsics: *const c_void,
+) -> OvrResult;
 pub type FnCreateMirrorTextureDX = unsafe extern "C" fn(
     Session,
     device: *mut c_void,
@@ -1055,6 +1234,15 @@ mod tests {
     }
 
     #[test]
+    fn haptics_boundary_and_audio_layouts() {
+        layout!(HapticsBuffer, 16 / 8, samples 0, count 8, submit_mode 12);
+        layout!(HapticsPlaybackState, 8 / 4, remaining 0, queued 4);
+        layout!(BoundaryTestResult, 32 / 4, triggering 0, distance 4, point 8, normal 20);
+        layout!(AudioChannelData, 16 / 8, samples 0, count 8, frequency 12);
+        layout!(HapticsClip, 16 / 8, samples 0, count 8);
+    }
+
+    #[test]
     fn every_function_type_names_an_export() {
         let exports: BTreeSet<String> = include_str!("../../../docs/eksporty-libovr.txt")
             .lines()
@@ -1065,7 +1253,7 @@ mod tests {
             .filter_map(|line| line.strip_prefix("pub type Fn"))
             .filter_map(|rest| rest.split(' ').next())
             .collect();
-        assert_eq!(types.len(), 74);
+        assert_eq!(types.len(), 100);
         for name in types {
             assert!(
                 exports.contains(&format!("Fn{name}")),
