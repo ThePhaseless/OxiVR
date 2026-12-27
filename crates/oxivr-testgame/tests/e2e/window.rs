@@ -708,6 +708,14 @@ fn game_that_ends_at_once() {
     app.find(&[By::Id("retry")]);
     assert!(!app.has("reason"));
     assert!(app.shows("the game ended with exit code 12"));
+    // The card shows errors in red.
+    let log = sandbox.logs("oxivr-launch");
+    for error in [
+        "Windows has no OpenXR runtime",
+        "the game ended with exit code 12",
+    ] {
+        assert!(log.contains(&format!("error: {error}")), "{log}");
+    }
     app.picture("error-dark");
     app.back();
     app.wait_for_rows(&[("Bad End", ""), ("Good End", "")]);

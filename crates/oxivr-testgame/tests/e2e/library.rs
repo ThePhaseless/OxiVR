@@ -1078,8 +1078,6 @@ fn blocked_behind_a_starter() {
         log.contains("a program of the game runs without OxiVR"),
         "{log}"
     );
-    // The window shows this log only when it has an error.
-    assert!(!log.contains(" error: "), "{log}");
     let log = sandbox.logs("Game-");
     assert!(log.contains("it runs without OxiVR: "), "{log}");
     assert!(sandbox.calls().is_empty(), "the game still runs");

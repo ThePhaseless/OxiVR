@@ -371,11 +371,13 @@ mod launch {
                 None
             }),
         };
-        let text = match &used {
-            Some(file) => format!("the OpenXR runtime is {}", file.display()),
-            None => "Windows has no OpenXR runtime".to_owned(),
-        };
-        log::write_file(LOG_INFO, &text);
+        match &used {
+            Some(file) => {
+                let text = format!("the OpenXR runtime is {}", file.display());
+                log::write_file(LOG_INFO, &text);
+            }
+            None => log::write_file(LOG_ERROR, "Windows has no OpenXR runtime"),
+        }
         let library = used.and_then(|file| {
             let runtime = runtimes::all(vec![file], None, &[]).pop();
             runtime.and_then(|runtime| runtime.library)
@@ -630,7 +632,8 @@ mod launch {
             if let Err(text) = self.wait_for_children(game) {
                 log::write_file(LOG_ERROR, &text);
             }
-            log::write_file(LOG_INFO, &format!("the game ended with exit code {code}"));
+            let level = if code == 0 { LOG_INFO } else { LOG_ERROR };
+            log::write_file(level, &format!("the game ended with exit code {code}"));
             Ok(code)
         }
 
