@@ -1460,11 +1460,13 @@ pub fn with_shadow(part: View, radius: f64, blur: f64, drop: f64, alpha: u8) -> 
     const LAYERS: u8 = 8;
     let mut parts: Vec<View> = (1..=LAYERS)
         .map(|layer| {
-            let out = blur * f64::from(layer) / f64::from(LAYERS);
+            // Closer together near the part, so that the outer edge fades away.
+            let out = blur * (f64::from(layer) / f64::from(LAYERS)).powi(2);
             Border::new()
                 .margin(Thickness::new(-out, drop - out, -out, -drop - out))
                 .corner_radius(radius + out)
-                .background(Color::argb(alpha / LAYERS, 0, 0, 0))
+                // At the edge of a part a blurred shadow has half of its strength.
+                .background(Color::argb(alpha / 2 / LAYERS, 0, 0, 0))
                 .is_hit_test_visible(false)
                 .into()
         })
