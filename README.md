@@ -6,7 +6,7 @@ OxiVR uruchamia gry z biblioteki Oculusa na PC na goglach innych firm. Podstawia
 
 Trwa etap 1 z 8. Ten etap obsługuje tylko naszą grę testową: Direct3D 11, obraz obu oczu, pozycję głowy i dłoni. Nie ma jeszcze przycisków, wibracji, dźwięku ani instalatora, więc prawdziwe gry nie zadziałają.
 
-Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. Sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja z Windowsa i testy na XRMimic jeszcze nie były uruchomione. Etap skończy się, gdy zadanie `windows` w GitHub Actions przejdzie. Do tego potrzebna jest wersja XRMimic, która spełnia [ci/XRMIMIC.md](ci/XRMIMIC.md).
+Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Testy na XRMimic jeszcze nie były uruchomione. Etap skończy się, gdy zadanie `windows` w GitHub Actions przejdzie. Do tego potrzebna jest wersja XRMimic, która spełnia [ci/XRMIMIC.md](ci/XRMIMIC.md).
 
 | Część | Zadanie |
 |---|---|
@@ -119,3 +119,7 @@ Odeślij `core.json`, `visible.json`, folder `%LOCALAPPDATA%\OxiVR\logs` i opis 
 - [docs/plan-etap-1.md](docs/plan-etap-1.md): etapy do wersji 1.0 i plan pierwszego (po angielsku)
 - [docs/zachowanie-libovr.md](docs/zachowanie-libovr.md): jak działa biblioteka Mety (po angielsku)
 - [docs/roznice-oxivr.md](docs/roznice-oxivr.md): czym OxiVR się od niej różni
+
+## Licencja
+
+[MIT](LICENSE)

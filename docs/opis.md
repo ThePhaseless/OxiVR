@@ -155,7 +155,7 @@ Użytkownik wybrał pisanie od zera, brak wsparcia starego sprzętu i ustawień,
 ## Otwarte sprawy
 
 1. Lista prawdziwych gier do sprawdzenia i osoby, które je mają.
-2. Licencja OxiVR. Propozycja: MIT, jak w Revive.
+2. Licencja OxiVR: rozstrzygnięte, MIT.
 
 ## Zostawione wykonawcy
 
