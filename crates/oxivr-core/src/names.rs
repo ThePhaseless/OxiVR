@@ -1,6 +1,8 @@
-//! Rules about names that Windows gives us as raw UTF-16, and the event name and time limit
-//! that the DLL and the injection share.
+//! Rules about names that Windows gives us as raw UTF-16, and the names, the time limit and the
+//! folder rule that our programs and the DLL share.
 
+use std::fs;
+use std::path::Path;
 use std::time::Duration;
 
 /// The longest time that any wait may take. The original runtime has the same limit.
@@ -15,9 +17,33 @@ pub fn is_libovr(path: &[u16]) -> bool {
     name.eq_ignore_ascii_case("LibOVRRT64_1.dll") || name.eq_ignore_ascii_case("LibOVRRT64_1")
 }
 
-/// The event that exists as long as OxiVR is in the process with this id.
+/// The event by which OxiVR in the process with this id tells whoever put it there that its hooks
+/// are ready.
 pub fn ready_event(id: u32) -> String {
     format!(r"Local\OxiVR-ready-{id}")
+}
+
+/// The variable with the name of the game's job. The launcher sets it for the game.
+pub const GAME_JOB: &str = "OXIVR_GAME";
+
+/// The variable with the folder of the game. The launcher always sets it together with `GAME_JOB`.
+pub const GAME_FOLDER: &str = "OXIVR_GAME_FOLDER";
+
+/// The job of a running game. The name comes from the exe file, so every path to it gives the same.
+pub fn game_job(volume: u32, file: u64) -> String {
+    format!(r"Local\OxiVR-game-{volume:08x}-{file:016x}")
+}
+
+/// The event by which OxiVR tells the launcher that a program of the game runs without it.
+pub fn blocked_event(job: &str) -> String {
+    format!("{job}-blocked")
+}
+
+/// Does this program belong to the game in this folder? Two spellings of one path are equal.
+pub fn in_folder(exe: &Path, folder: &Path) -> bool {
+    // Windows cannot resolve paths on a volume without a drive letter; those count as written.
+    let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    resolve(exe).starts_with(resolve(folder))
 }
 
 /// Is this the event by which the `ovr_Detect` inside a game looks for a headset?
@@ -100,6 +126,53 @@ mod tests {
         ] {
             assert!(!is_hmd_event(&wide(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn names_of_a_running_game() {
+        let job = game_job(0x1a2b, 0x0003_0000_0000_4c5d);
+        assert_eq!(job, r"Local\OxiVR-game-00001a2b-0003000000004c5d");
+        assert_eq!(
+            blocked_event(&job),
+            r"Local\OxiVR-game-00001a2b-0003000000004c5d-blocked"
+        );
+        assert_eq!(
+            game_job(u32::MAX, u64::MAX),
+            r"Local\OxiVR-game-ffffffff-ffffffffffffffff"
+        );
+    }
+
+    #[test]
+    fn programs_of_a_folder() {
+        let root = std::env::temp_dir().join(format!("oxivr-in-folder-{}", std::process::id()));
+        let game = root.join("Game");
+        let bin = game.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(root.join("Game 2")).unwrap();
+        for exe in ["Game/a.exe", "Game/bin/b.exe", "Game 2/a.exe", "c.exe"] {
+            fs::write(root.join(exe), "").unwrap();
+        }
+
+        assert!(in_folder(&game.join("a.exe"), &game));
+        assert!(in_folder(&bin.join("b.exe"), &game));
+        assert!(in_folder(&bin.join("../a.exe"), &game));
+        assert!(!in_folder(&game.join("a.exe"), &bin));
+        assert!(!in_folder(&bin.join("../a.exe"), &bin));
+        assert!(!in_folder(&root.join("Game 2/a.exe"), &game));
+        assert!(!in_folder(&root.join("c.exe"), &game));
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&game, &link).unwrap();
+            assert!(in_folder(&link.join("a.exe"), &game));
+            assert!(in_folder(&game.join("a.exe"), &link));
+            assert!(!in_folder(&root.join("Game 2/a.exe"), &link));
+        }
+        // Paths that cannot be resolved count as they are written.
+        let gone = root.join("gone");
+        assert!(in_folder(&gone.join("a.exe"), &gone));
+        assert!(!in_folder(&root.join("gone 2/a.exe"), &gone));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

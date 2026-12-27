@@ -4,7 +4,7 @@ OxiVR uruchamia gry z biblioteki Oculusa na PC na goglach innych firm. Podstawia
 
 ## Stan
 
-Trwa etap 5 z 8. OxiVR przyjmuje obraz z gier w Direct3D 11, Direct3D 12, OpenGL i Vulkan. Obsługuje ruch głowy i dłoni, przyciski Touch i pada Xbox, wibracje, wybór głośników i mikrofonu, granice pokoju i centrowanie widoku. Ma też obsługę zdjętych i uśpionych gogli oraz utraty środowiska OpenXR. To wystarcza do prób z pierwszymi 64-bitowymi grami, ale żadna prawdziwa gra nie była jeszcze sprawdzona. Nie ma jeszcze instalatora ani obsługi gier 32-bitowych.
+Trwa etap 6 z 8. OxiVR przyjmuje obraz z gier w Direct3D 11, Direct3D 12, OpenGL i Vulkan. Obsługuje ruch głowy i dłoni, przyciski Touch i pada Xbox, wibracje, wybór głośników i mikrofonu, granice pokoju i centrowanie widoku. Ma też obsługę zdjętych i uśpionych gogli oraz utraty środowiska OpenXR. Okno `oxivr.exe` pokazuje gry z bibliotek Oculusa, uruchamia je i wpisuje do biblioteki SteamVR. To wystarcza do prób z pierwszymi 64-bitowymi grami, ale żadna prawdziwa gra nie była jeszcze sprawdzona. Nie ma jeszcze instalatora ani obsługi gier 32-bitowych.
 
 Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Na XRMimic, czyli udawanych goglach, przechodzą wszystkie testy obrazu, ruchu i stanu sesji. Wymagania wobec XRMimic opisuje [ci/XRMIMIC.md](ci/XRMIMIC.md).
 
@@ -12,7 +12,9 @@ Obraz z etapu 2 i sterowanie, dźwięk i pokój z etapu 3 nie były jeszcze spra
 
 Direct3D 12, OpenGL i Vulkan z etapu 4 sprawdza zadanie `graphics` w GitHub Actions, ale tylko na programowych sterownikach. Na prawdziwej karcie nikt ich jeszcze nie widział. Programowy sterownik nie pokaże migotania, rozdartego obrazu ani kosztu kopiowania, dlatego potrzebna jest [próba na prawdziwej karcie](#próba-bibliotek-graficznych-na-prawdziwej-karcie).
 
-Etap 5 dodał zdjęcie gogli, utratę gogli i środowiska OpenXR, zmianę ustawień gogli podczas gry, wszystkie granice wersji SDK i porównanie z biblioteką Mety. Kod Windows z tego etapu był na razie tylko zbudowany na Linuksie. Jego testy uruchomi dopiero GitHub Actions, a na goglach potrzebna jest [próba zmian stanu](#próba-zmian-stanu-na-goglach).
+Etap 5 dodał zdjęcie gogli, utratę gogli i środowiska OpenXR, zmianę ustawień gogli podczas gry, wszystkie granice wersji SDK i porównanie z biblioteką Mety. Jego testy przechodzą w GitHub Actions, a na goglach potrzebna jest [próba zmian stanu](#próba-zmian-stanu-na-goglach).
+
+Etap 6 dodał listę gier, okno na pulpicie i wpisy w bibliotece SteamVR. Kod Windows z tego etapu był na razie tylko zbudowany na Linuksie. Jego testy uruchomi dopiero GitHub Actions, na zmyślonych bibliotekach gier i ze zmyślonym SteamVR. Z prawdziwym SteamVR i prawdziwymi grami potrzebna jest [próba listy gier](#próba-listy-gier).
 
 | Część | Zadanie |
 |---|---|
@@ -20,8 +22,11 @@ Etap 5 dodał zdjęcie gogli, utratę gogli i środowiska OpenXR, zmianę ustawi
 | `crates/oxivr` | `oxivr.dll`, czyli biblioteka podstawiana grze |
 | `crates/oxivr-inject` | Wstawia `oxivr.dll` do uruchamianego programu; używają go `oxivr` i `oxivr-launch` |
 | `crates/oxivr-launch` | `oxivr-launch.exe`, który uruchamia grę z tą biblioteką |
+| `crates/oxivr-library` | Szuka gier i pyta Windows i SteamVR o ich stan; używają go `oxivr-launch` i `oxivr-app` |
+| `crates/oxivr-app` | Okno z listą gier. Po zbudowaniu nazywa się `oxivr-app.exe`, a w paczce `oxivr.exe` |
 | `crates/oxivr-testgame` | Gra testowa i testy całości |
 | `crates/oxivr-testloader` | Zastępuje w testach `openxr_loader.dll` i psuje wywołania OpenXR. Nie trafia do paczki dla graczy |
+| `crates/oxivr-testopenvr` | Zastępuje w testach `openvr_api.dll` ze SteamVR i zapisuje wywołania. Nie trafia do paczki dla graczy |
 
 ## Budowanie
 
@@ -67,7 +72,7 @@ Czy biblioteka ma wszystkie 129 funkcji oryginału (po zbudowaniu na Linuksie):
 bash ci/check-exports.sh target/x86_64-pc-windows-gnu/debug/oxivr.dll
 ```
 
-Testy całości uruchamia zadanie `windows` w `.github/workflows/ci.yml`. Testy `swap::` sprawdzają podmianę biblioteki i nie potrzebują OpenXR. Testy `xr::` działają na XRMimic, czyli udawanych goglach. Część z nich bierze `oxivr_testloader.dll` zamiast prawdziwego `openxr_loader.dll`, żeby utracić sesję albo całe środowisko OpenXR.
+Testy całości uruchamia zadanie `windows` w `.github/workflows/ci.yml`. Testy `swap::` sprawdzają podmianę biblioteki i nie potrzebują OpenXR. Testy `library::` sprawdzają listę gier, okno i wpisy w SteamVR. Zmieniają rejestr użytkownika, więc poza GitHub Actions odmawiają pracy. Zdjęcie okna jest potem w plikach zadania pod nazwą `window`. Testy `xr::` działają na XRMimic, czyli udawanych goglach. Część z nich bierze `oxivr_testloader.dll` zamiast prawdziwego `openxr_loader.dll`, żeby utracić sesję albo całe środowisko OpenXR.
 
 Który test sprawdza które zachowanie, mówi [docs/lista-zachowan.md](docs/lista-zachowan.md). Zwykłe `cargo test` pilnuje, żeby testy z tej listy istniały.
 
@@ -89,9 +94,32 @@ Pełny `ci/setup-windows.ps1` zmienia rejestr komputera, dlatego poza GitHub Act
 
 XRMimic służy tylko do testów i nie trafia do paczki dla graczy.
 
-## Uruchamianie gry
+## Jak używać
 
-Potrzebne są Windows 11, SteamVR ustawiony jako środowisko OpenXR i 64-bitowa gra, która używa LibOVR. Paczka `oxivr` z GitHub Actions zawiera wszystkie pliki. W jej folderze wpisz w PowerShellu, ze ścieżką do swojej gry:
+Potrzebne są Windows 11, SteamVR i aplikacja Mety na PC z zainstalowanymi grami.
+
+1. Pobierz z GitHub Actions paczkę `oxivr` i rozpakuj ją do folderu, w którym zostanie na stałe.
+2. Uruchom SteamVR.
+3. Otwórz `oxivr.exe`, zwykłym podwójnym kliknięciem, bez uprawnień administratora.
+4. Przeczytaj trzy wiersze na górze okna. Mówią, czy działa SteamVR, czy jest wybrany jako środowisko OpenXR i czy działa oprogramowanie Mety. Gdy czegoś brakuje, wiersz mówi, co zrobić.
+5. Wybierz grę i naciśnij „Uruchom”. Możesz też włączyć ją z biblioteki SteamVR.
+
+Gry trafiają do biblioteki SteamVR same, w zakładce „Non Steam”. Potem okno nie musi być otwarte: zmiany na liście pojawią się w SteamVR najpóźniej po jego następnym uruchomieniu. Jeśli przeniesiesz folder OxiVR, otwórz okno jeszcze raz z nowego miejsca, bo wpisy w SteamVR prowadzą do starego.
+
+W oknie możesz też:
+
+- dodać grę spoza biblioteki przyciskiem „Dodaj grę…”, wskazując jej plik `.exe`;
+- zmienić nazwę gry przyciskiem „Zmień nazwę” albo klawiszem F2. Pusta nazwa przywraca poprzednią;
+- usunąć z listy grę, którą sam dodałeś. Jej pliki zostają na dysku;
+- przeczytać dziennik ostatniej gry na dole okna albo otworzyć folder ze wszystkimi dziennikami.
+
+Gdy gra się nie uruchomi, OxiVR pokazuje na pulpicie komunikat z przyczyną. W goglach zobaczysz go w widoku pulpitu. Gry, które nie wpuszczają OxiVR, są na [liście nieobsługiwanych](docs/gry-nieobslugiwane.md).
+
+W Windows 11 starszym niż 24H2 przy uruchamianiu gry ze SteamVR pojawia się okno konsoli. Nie zamykaj go, dopóki gra działa.
+
+## Uruchamianie gry z wiersza poleceń
+
+Potrzebne są Windows 11, SteamVR ustawiony jako środowisko OpenXR i 64-bitowa gra. W folderze paczki `oxivr` wpisz w PowerShellu, ze ścieżką do swojej gry:
 
 ```powershell
 .\oxivr-launch.exe "D:\Gry\Moja gra\Gra.exe"
@@ -99,14 +127,30 @@ Potrzebne są Windows 11, SteamVR ustawiony jako środowisko OpenXR i 64-bitowa 
 
 Jeśli gra potrzebuje argumentów, dopisz je na końcu. Bez zainstalowanej aplikacji Mety ustaw najpierw w tym samym oknie zmienną `LIBOVR_DLL_DIR`, tak jak w punkcie 2 próby na goglach.
 
-Wiele gier zaczyna od małego programu, który dopiero uruchamia właściwą grę. OxiVR wchodzi do każdego 64-bitowego programu, który gra uruchomi funkcją `CreateProcess`, a `oxivr-launch.exe` kończy się dopiero po ostatnim z nich. Na SteamVR nie czeka, nawet gdy uruchomiła go gra. Zostaje też kilka przypadków szczególnych:
+Wiele gier zaczyna od małego programu, który dopiero uruchamia właściwą grę. OxiVR wchodzi do każdego 64-bitowego programu, który gra uruchomi funkcją `CreateProcess`, a `oxivr-launch.exe` kończy się dopiero po ostatnim programie z folderu gry. Jeśli gra już działa, drugie uruchomienie tylko pokazuje jej okno. Zostaje też kilka przypadków szczególnych:
 
-- Jeśli gra otworzy przeglądarkę, `oxivr-launch.exe` może czekać na jej zamknięcie. Grze to nie przeszkadza.
+- Na program z innego folderu, na przykład przeglądarkę albo SteamVR, `oxivr-launch.exe` nie czeka. Taki program nie przeszkadza też w ponownym uruchomieniu gry.
+- Za folder gry `oxivr-launch.exe` uważa folder wskazanego pliku `.exe`. Tak samo jest z grą dodaną w oknie. Jeśli gra ma kilka programów w różnych podfolderach, wskaż ten, który leży najwyżej.
 - Gra uruchomiona inaczej, na przykład przez usługę Windows albo z konta innego użytkownika, działa bez OxiVR.
 - Program, który gra celowo odłączyła od siebie (`CREATE_BREAKAWAY_FROM_JOB`), dostaje OxiVR, ale `oxivr-launch.exe` na niego nie czeka.
 - Programy 32-bitowe działają bez OxiVR.
 
 Dzienniki są w folderze `%LOCALAPPDATA%\OxiVR\logs`. Każdy uruchomiony przez grę program ma w nich wiersz z nazwą i informacją, czy OxiVR do niego wszedł.
+
+## Próba listy gier
+
+Ta próba sprawdza etap 6 z prawdziwym SteamVR i prawdziwymi grami. Zajmuje około 20 minut. Potrzebne są aplikacja Mety i co najmniej jedna gra z jej biblioteki.
+
+1. Rozpakuj paczkę `oxivr` i otwórz `oxivr.exe` przy wyłączonym SteamVR. Potem uruchom SteamVR. Gry mają się pojawić w jego bibliotece bez żadnego kliknięcia. Zanotuj, które mają złą nazwę i czy widać okładki.
+2. Uruchom jedną grę z biblioteki SteamVR, a drugą z okna. W pliku `logs\vrserver.txt` w folderze Steam obie mają mieć klucz zaczynający się od `oxivr.game.`
+3. Kliknij grę w oknie dwa razy, a potem uruchom ją jeszcze raz z biblioteki SteamVR. Ma działać jedna kopia.
+4. Uruchom grę, która nie używa LibOVR, jeśli taką masz.
+5. Zmień nazwę pliku `.exe` gry i uruchom ją z biblioteki SteamVR. Na pulpicie ma być komunikat. Przywróć nazwę i uruchom grę ponownie. SteamVR nie może twierdzić, że gra już działa.
+6. Wyjdź z gry przez menu SteamVR i zanotuj, czy SteamVR też się zamknął.
+7. Zamknij SteamVR i sprawdź pierwszy wiersz stanu w oknie. Zatrzymaj usługę Mety (`OVRService`) i sprawdź trzeci wiersz. Potem włącz ją z powrotem.
+8. Zamknij okno, zainstaluj lub usuń grę w aplikacji Mety i uruchom SteamVR od nowa. Lista w jego bibliotece ma być aktualna.
+
+Odeślij folder `%LOCALAPPDATA%\OxiVR\logs`, notatki i opis tego, co było inaczej.
 
 ## Próba na goglach
 
@@ -308,7 +352,10 @@ Inny plik biblioteki wskazuje opcja `--library`, a inną bibliotekę graficzną 
 - [docs/plan-etap-3.md](docs/plan-etap-3.md): plan etapu 3, czyli sterowania, dźwięku i pokoju (po angielsku)
 - [docs/plan-etap-4.md](docs/plan-etap-4.md): plan etapu 4, czyli gier w Direct3D 12, OpenGL i Vulkan (po angielsku)
 - [docs/plan-etap-5.md](docs/plan-etap-5.md): plan etapu 5, czyli zdjętych i utraconych gogli, starych SDK i pełnych testów (po angielsku)
+- [docs/plan-etap-6.md](docs/plan-etap-6.md): plan etapu 6, czyli listy gier, okna i biblioteki SteamVR (po angielsku)
 - [docs/zachowanie-libovr.md](docs/zachowanie-libovr.md): jak działa biblioteka Mety (po angielsku)
+- [docs/biblioteki-gier.md](docs/biblioteki-gier.md): jak Meta i SteamVR zapisują listy gier (po angielsku)
+- [docs/gry-nieobslugiwane.md](docs/gry-nieobslugiwane.md): gry, które nie wpuszczają OxiVR
 - [docs/roznice-oxivr.md](docs/roznice-oxivr.md): czym OxiVR się od niej różni
 - [docs/lista-zachowan.md](docs/lista-zachowan.md): które testy sprawdzają które zachowanie
 

@@ -1,14 +1,19 @@
 //! End-to-end tests: the launcher, our DLL and the test game in real processes.
 //!
-//! `swap::` needs no OpenXR runtime. `xr::` runs on the simulator XRMimic, see `ci/XRMIMIC.md`, and
-//! so does `graphics::`, with games that do not use Direct3D 11; its OpenGL and Vulkan tests need
-//! the drivers of `-Mesa` too. All need a folder that `ci/setup-windows.ps1` has prepared, so they
-//! are `#[ignore]`. The other tests check the helpers and run everywhere.
+//! `swap::` needs no OpenXR runtime, and neither does `library::`, which plays with the list of
+//! games, the window and a stand-in for SteamVR. `xr::` runs on the simulator XRMimic, see
+//! `ci/XRMIMIC.md`, and so does `graphics::`, with games that do not use Direct3D 11; its OpenGL
+//! and Vulkan tests need the drivers of `-Mesa` too. All need a folder that `ci/setup-windows.ps1`
+//! has prepared, so they are `#[ignore]`. The other tests check the helpers and run everywhere.
 
 // The parts without Windows calls are built on other systems for their unit tests.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod control;
+#[cfg(windows)]
+mod library;
+#[cfg(windows)]
+mod screen;
 mod trace;
 
 /// Judges what the game wrote and what the simulator reports. No Windows code.
@@ -1155,6 +1160,16 @@ mod run {
         clean(target().join(r"e2e\runs").join(name))
     }
 
+    /// The empty folder for the big files of one test. Unlike `folder`, CI does not upload it.
+    pub fn library_folder(name: &str) -> PathBuf {
+        clean(target().join(r"e2e\library").join(name))
+    }
+
+    /// The folder of Meta's software. `ci/setup-windows.ps1` has put it into the registry.
+    pub fn oculus() -> PathBuf {
+        target().join(r"e2e\Oculus")
+    }
+
     /// Fresh copies of the programs in a folder whose name no Windows code page can hold.
     pub fn copied_programs(name: &str) -> PathBuf {
         let folder = clean(target().join(r"e2e\żółć 测试 dir").join(name));
@@ -1200,8 +1215,8 @@ mod run {
     pub struct Decoy(PathBuf);
 
     impl Decoy {
-        fn new() -> Self {
-            let folder = target().join(r"e2e\Oculus\Support\oculus-runtime");
+        pub fn new() -> Self {
+            let folder = oculus().join(r"Support\oculus-runtime");
             fs::create_dir_all(&folder).unwrap();
             let file = folder.join("LibOVRRT64_1.dll");
             fs::copy(SIGNED_FILE, &file).unwrap();
@@ -1487,8 +1502,8 @@ mod swap {
         let (code, report) =
             Program::start(target(), true, folder, &arguments, D3D11, None).finish();
 
-        // First, so a failed test does not leave the program behind. It has no OxiVR in it, so the
-        // launcher must not have waited for its end.
+        // First, so a failed test does not leave the program behind. OxiVR is in it, but it is not
+        // from the game's folder, so the launcher must not have waited for its end.
         let id = report["samples"]["left_running"].to_string();
         let end = Command::new("taskkill")
             .args(["/PID", &id, "/F"])
@@ -1527,7 +1542,7 @@ mod swap {
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
     fn no_vc_runtime_needed() {
-        for file in ["oxivr.dll", "oxivr-launch.exe"] {
+        for file in ["oxivr.dll", "oxivr-launch.exe", "oxivr-app.exe"] {
             let bytes = fs::read(target().join(file)).unwrap().to_ascii_uppercase();
             for name in [&b"VCRUNTIME140"[..], b"MSVCP140"] {
                 let found = bytes.windows(name.len()).any(|part| part == name);

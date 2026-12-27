@@ -80,6 +80,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxivr-app"
+version = "0.1.0"
+dependencies = [
+ "oxivr-core",
+ "oxivr-library",
+ "windows",
+]
+
+[[package]]
 name = "oxivr-core"
 version = "0.1.0"
 
@@ -97,6 +106,15 @@ version = "0.1.0"
 dependencies = [
  "oxivr-core",
  "oxivr-inject",
+ "oxivr-library",
+ "windows",
+]
+
+[[package]]
+name = "oxivr-library"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
  "windows",
 ]
 
@@ -117,6 +135,10 @@ dependencies = [
  "openxr-sys",
  "windows",
 ]
+
+[[package]]
+name = "oxivr-testopenvr"
+version = "0.1.0"
 
 [[package]]
 name = "pin-project-lite"

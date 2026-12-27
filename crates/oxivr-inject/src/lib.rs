@@ -1,7 +1,9 @@
 //! Loads `oxivr.dll` in a process that was just made and does not run yet.
 #![cfg(windows)]
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 
 use oxivr_core::names::{STALL_LIMIT, ready_event};
 use windows::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -9,14 +11,15 @@ use windows::Win32::System::Diagnostics::Debug::WriteProcessMemory;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx};
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateRemoteThread, LPTHREAD_START_ROUTINE, WaitForMultipleObjects,
-    WaitForSingleObject,
+    CreateEventW, CreateRemoteThread, LPTHREAD_START_ROUTINE, PROCESS_NAME_WIN32,
+    QueryFullProcessImageNameW, WaitForMultipleObjects, WaitForSingleObject,
 };
-use windows::core::{Error, HSTRING, Owned, s, w};
+use windows::core::{Error, HSTRING, Owned, PWSTR, s, w};
 
 /// Loads our DLL in the suspended 64-bit process `id` and checks that its hooks are ready.
 pub fn inject(process: HANDLE, id: u32, dll: &HSTRING) -> Result<(), String> {
-    // Closed at the end, so that the event ends together with the process.
+    // Closed at the end. The DLL closes its own handle too, so a later process with the same id
+    // never finds an event that is already set.
     // SAFETY: the new handle belongs only to us.
     let ready = unsafe {
         CreateEventW(None, true, false, &HSTRING::from(ready_event(id))).map(|h| Owned::new(h))
@@ -67,6 +70,22 @@ pub fn inject(process: HANDLE, id: u32, dll: &HSTRING) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The full path of the program that runs in this process.
+pub fn image_path(process: HANDLE) -> windows::core::Result<PathBuf> {
+    // The longest path of Windows.
+    let mut path = vec![0u16; 32768];
+    let mut length = path.len() as u32;
+    unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut length,
+        )
+    }?;
+    Ok(OsString::from_wide(&path[..length as usize]).into())
 }
 
 fn wait_until_loaded(thread: HANDLE, process: HANDLE) -> Result<(), String> {

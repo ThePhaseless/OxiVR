@@ -9,6 +9,7 @@ pub mod haptics;
 pub mod helpers;
 pub mod layers;
 pub mod lifecycle;
+pub mod log;
 pub mod names;
 pub mod optics;
 pub mod origin;

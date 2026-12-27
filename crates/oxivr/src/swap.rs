@@ -3,28 +3,31 @@
 #![cfg(windows)]
 
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use minhook::MinHook;
 use oxivr_core::abi::{LOG_ERROR, LOG_INFO};
-use oxivr_core::names::{is_hmd_event, is_libovr, ready_event};
-use oxivr_inject::inject;
+use oxivr_core::names::{
+    GAME_FOLDER, GAME_JOB, blocked_event, in_folder, is_hmd_event, is_libovr, ready_event,
+};
+use oxivr_inject::{image_path, inject};
 use windows::Win32::Foundation::{GetLastError, HANDLE, HMODULE, SetLastError};
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
+use windows::Win32::System::JobObjects::OpenJobObjectW;
 use windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_AS_DATAFILE,
     LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE, LOAD_LIBRARY_AS_IMAGE_RESOURCE, LOAD_LIBRARY_FLAGS,
     LOAD_WITH_ALTERED_SEARCH_PATH,
 };
-use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
+use windows::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, JOB_OBJECT_QUERY};
 use windows::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateEventW, DEBUG_ONLY_THIS_PROCESS, DEBUG_PROCESS, EVENT_MODIFY_STATE,
-    IsWow64Process, OpenEventW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
-    QueryFullProcessImageNameW, ResumeThread, STARTUPINFOA, STARTUPINFOW,
-    SYNCHRONIZATION_ACCESS_RIGHTS, SetEvent,
+    IsWow64Process, OpenEventW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, ResumeThread,
+    STARTUPINFOA, STARTUPINFOW, SYNCHRONIZATION_ACCESS_RIGHTS, SetEvent,
 };
-use windows::core::{BOOL, Error, HSTRING, PCSTR, PCWSTR, PSTR, PWSTR, s, w};
+use windows::core::{BOOL, Error, HSTRING, Owned, PCSTR, PCWSTR, PSTR, PWSTR, s, w};
 
 use crate::log;
 
@@ -60,6 +63,9 @@ fn swap() -> &'static Swap {
     SWAP.get()
         .expect("the hooks are switched on after SWAP is set")
 }
+
+/// Has this process loaded LibOVR? Then it is the game itself, and what it starts is a helper.
+static HAS_LIBOVR: AtomicBool = AtomicBool::new(false);
 
 /// How many calls into the OpenXR runtime are open that may start its own programs. It counts for
 /// the whole process, because the runtime may start them from a thread of its own.
@@ -141,6 +147,7 @@ fn attach(module: HMODULE) -> Result<(), String> {
     unsafe { MinHook::enable_all_hooks() }.map_err(|e| format!("enable_all_hooks: {e:?}"))?;
 
     tell_launcher();
+    hold_game();
     Ok(())
 }
 
@@ -157,11 +164,51 @@ fn create_hook(library: HMODULE, name: PCSTR, hook: *mut c_void) -> Result<*mut 
 /// Sets the event of the process that put us here. Without one there is no event.
 fn tell_launcher() {
     let name = HSTRING::from(ready_event(std::process::id()));
-    // Never closed: as long as the event exists, the launcher knows that OxiVR is in this process.
-    if let Ok(event) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &name) }
-        && let Err(e) = unsafe { SetEvent(event) }
+    // SAFETY: the new handle belongs only to us. `inject` holds its own until it has looked.
+    if let Ok(event) =
+        unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &name).map(|h| Owned::new(h)) }
+        && let Err(e) = unsafe { SetEvent(*event) }
     {
         log::write(LOG_ERROR, &format!("cannot tell the launcher: {e}"));
+    }
+}
+
+/// The name of the game's job and the game's folder, when our launcher started the game.
+fn game() -> Option<(String, PathBuf)> {
+    let job = std::env::var(GAME_JOB).ok()?;
+    Some((job, std::env::var_os(GAME_FOLDER)?.into()))
+}
+
+/// Keeps the name of the game's job alive as long as this process of the game runs. The name goes
+/// with its last handle, and the launcher may end before the game.
+fn hold_game() {
+    let Some((job, folder)) = game() else { return };
+    if !std::env::current_exe().is_ok_and(|exe| in_folder(&exe, &folder)) {
+        return;
+    }
+    // Never closed.
+    if let Err(e) = unsafe { OpenJobObjectW(JOB_OBJECT_QUERY, false, &HSTRING::from(&job)) } {
+        log::write(LOG_ERROR, &format!("cannot hold {job}: {e}"));
+    }
+}
+
+/// Tells the launcher that this program of the game, which we started, runs without OxiVR.
+fn tell_blocked(child: HANDLE) {
+    let Some((job, folder)) = game() else { return };
+    if HAS_LIBOVR.load(Ordering::SeqCst)
+        || !image_path(child).is_ok_and(|exe| in_folder(&exe, &folder))
+    {
+        return;
+    }
+    let name = blocked_event(&job);
+    // SAFETY: the new handle belongs only to us.
+    let told = unsafe {
+        OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(&name))
+            .map(|h| Owned::new(h))
+            .and_then(|event| SetEvent(*event))
+    };
+    if let Err(e) = told {
+        log::write(LOG_ERROR, &format!("cannot set {name}: {e}"));
     }
 }
 
@@ -194,6 +241,7 @@ unsafe extern "system" fn load_library(
         if name.is_null() || (flags & as_data).0 != 0 || !is_libovr(name.as_wide()) {
             return (swap.load_library)(name, file, flags);
         }
+        HAS_LIBOVR.store(true, Ordering::SeqCst);
         // Before the call, so the game still sees the last Windows error of the call.
         log::write(
             LOG_INFO,
@@ -322,17 +370,18 @@ unsafe fn follow(
     } else if debugged {
         say(LOG_INFO, "debugged by the game, left alone");
     } else {
+        let blocked = |text: &str| {
+            say(LOG_ERROR, &format!("it runs without OxiVR: {text}"));
+            tell_blocked(process.hProcess);
+        };
         let mut is_32_bit = BOOL::default();
         match unsafe { IsWow64Process(process.hProcess, &mut is_32_bit) } {
             Ok(()) if is_32_bit.as_bool() => say(LOG_INFO, "32-bit, left alone"),
             Ok(()) => match inject(process.hProcess, id, &swap().own_path) {
                 Ok(()) => say(LOG_INFO, "OxiVR goes into it"),
-                Err(text) => say(LOG_ERROR, &format!("it runs without OxiVR: {text}")),
+                Err(text) => blocked(&text),
             },
-            Err(e) => say(
-                LOG_ERROR,
-                &format!("it runs without OxiVR: IsWow64Process: {e}"),
-            ),
+            Err(e) => blocked(&format!("IsWow64Process: {e}")),
         }
         if !flags.contains(CREATE_SUSPENDED) && unsafe { ResumeThread(process.hThread) } == u32::MAX
         {
@@ -348,22 +397,14 @@ unsafe fn follow(
 
 /// The name of the program without its folder, for the log.
 fn file_name(process: HANDLE) -> String {
-    // The longest path of Windows.
-    let mut path = vec![0u16; 32768];
-    let mut length = path.len() as u32;
-    let result = unsafe {
-        QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_WIN32,
-            PWSTR(path.as_mut_ptr()),
-            &mut length,
-        )
-    };
-    if let Err(e) = result {
-        return format!("unknown program ({e})");
+    match image_path(process) {
+        Ok(path) => path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        Err(e) => format!("unknown program ({e})"),
     }
-    let path = String::from_utf16_lossy(&path[..length as usize]);
-    path.rsplit('\\').next().unwrap_or_default().to_owned()
 }
 
 #[cfg(test)]

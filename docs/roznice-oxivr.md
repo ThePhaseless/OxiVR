@@ -1,6 +1,6 @@
 # Różnice między OxiVR a oprogramowaniem Mety
 
-Stan: etap 5. Punktem odniesienia jest biblioteka Mety w wersji 210, opisana w [zachowanie-libovr.md](zachowanie-libovr.md). Etapy M1–M8 opisuje [plan-etap-1.md](plan-etap-1.md), a etapy 2–5 dokładniej [plan-etap-2.md](plan-etap-2.md), [plan-etap-3.md](plan-etap-3.md), [plan-etap-4.md](plan-etap-4.md) i [plan-etap-5.md](plan-etap-5.md).
+Stan: etap 6. Punktem odniesienia jest biblioteka Mety w wersji 210, opisana w [zachowanie-libovr.md](zachowanie-libovr.md). Etapy M1–M8 opisuje [plan-etap-1.md](plan-etap-1.md), a etapy 2–6 dokładniej [plan-etap-2.md](plan-etap-2.md), [plan-etap-3.md](plan-etap-3.md), [plan-etap-4.md](plan-etap-4.md), [plan-etap-5.md](plan-etap-5.md) i [plan-etap-6.md](plan-etap-6.md).
 
 Kolumna „Do kiedy” mówi, co dalej z różnicą:
 

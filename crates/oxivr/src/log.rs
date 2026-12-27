@@ -1,15 +1,12 @@
-//! The log file `%LOCALAPPDATA%\OxiVR\logs\<exe name>-<pid>.log`, and the log callback of the game.
+//! The log callback of the game, beside the log file of `oxivr_core::log`.
 
-use std::ffi::{CString, OsString};
-use std::fs::{File, OpenOptions};
-use std::io::Write;
-use std::path::PathBuf;
+use std::ffi::CString;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use oxivr_core::abi::{LOG_DEBUG, LOG_ERROR, LOG_INFO, LogCallback};
+use oxivr_core::abi::{LOG_ERROR, LogCallback};
+pub use oxivr_core::log::write_file;
 
 /// The callback of the game with the thread that calls it. Many lines are written while a lock is
 /// held, and the callback may call LibOVR, so it never runs on the thread that writes.
@@ -70,16 +67,6 @@ pub fn write(level: i32, text: &str) {
     }
 }
 
-/// Writes one line to the file only. The first call opens the file. A log that cannot be written is
-/// ignored, because it must never make a game's call fail.
-pub fn write_file(level: i32, text: &str) {
-    static FILE: OnceLock<Option<File>> = OnceLock::new();
-    if let Some(mut file) = FILE.get_or_init(open).as_ref() {
-        // One write call per line, so lines of several threads do not mix.
-        let _ = file.write_all(line(level, text).as_bytes());
-    }
-}
-
 /// Logs a message one time per process. Takes a level and `format!` arguments.
 #[macro_export]
 macro_rules! once {
@@ -89,39 +76,6 @@ macro_rules! once {
     }};
 }
 
-fn open() -> Option<File> {
-    let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"OxiVR\logs");
-    std::fs::create_dir_all(&folder).ok()?;
-    let mut name = OsString::from(std::env::current_exe().ok()?.file_stem()?);
-    name.push(format!("-{}.log", std::process::id()));
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(folder.join(name))
-        .ok()
-}
-
-fn line(level: i32, text: &str) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let seconds = now.as_secs();
-    let level = match level {
-        LOG_DEBUG => "debug".to_owned(),
-        LOG_INFO => "info".to_owned(),
-        LOG_ERROR => "error".to_owned(),
-        other => format!("level {other}"),
-    };
-    format!(
-        "{:02}:{:02}:{:02}.{:03} UTC {:?} {level}: {text}\n",
-        seconds / 3600 % 24,
-        seconds / 60 % 60,
-        seconds % 60,
-        now.subsec_millis(),
-        thread::current().id(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::ffi::{CStr, c_char};
@@ -129,6 +83,8 @@ mod tests {
     use std::sync::mpsc::Receiver;
     use std::thread::ThreadId;
     use std::time::Duration;
+
+    use oxivr_core::abi::LOG_INFO;
 
     use super::*;
 

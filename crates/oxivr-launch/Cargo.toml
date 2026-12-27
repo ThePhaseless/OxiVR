@@ -12,4 +12,5 @@ workspace = true
 [target.'cfg(windows)'.dependencies]
 oxivr-core.workspace = true
 oxivr-inject.workspace = true
+oxivr-library.workspace = true
 windows.workspace = true

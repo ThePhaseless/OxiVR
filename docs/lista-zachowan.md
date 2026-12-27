@@ -1,13 +1,13 @@
-# Zachowania, które gra widzi przez LibOVR
+# Zachowania OxiVR i ich testy
 
-Lista zbiera rodzaje zachowań, od których gra może zależeć, i testy, które je sprawdzają. Co dokładnie robi biblioteka Mety, opisuje [zachowanie-libovr.md](zachowanie-libovr.md), a czym OxiVR się od niej różni, [roznice-oxivr.md](roznice-oxivr.md).
+Lista zbiera rodzaje zachowań, które gra widzi przez LibOVR, i testy, które je sprawdzają. Ostatnia tabela robi to samo dla listy gier, ich uruchamiania i biblioteki SteamVR. Co dokładnie robi biblioteka Mety, opisuje [zachowanie-libovr.md](zachowanie-libovr.md), a czym OxiVR się od niej różni, [roznice-oxivr.md](roznice-oxivr.md). Skąd OxiVR zna gry gracza, mówi [biblioteki-gier.md](biblioteki-gier.md).
 
 Jak czytać kolumnę „Testy”:
 
 - `core/…` i `picture/…` to grupy testów gry testowej. GitHub Actions uruchamia je na udawanych goglach we wszystkich czterech bibliotekach graficznych. Grupy z nazwą biblioteki działają tylko w niej.
-- `swap::…`, `xr::…` i `graphics::…` to testy całości z `crates/oxivr-testgame/tests/e2e`.
+- `swap::…`, `library::…`, `xr::…` i `graphics::…` to testy całości z `crates/oxivr-testgame/tests/e2e`. Testy `library::…` biorą zmyślone biblioteki gier i zmyślony SteamVR.
 - Pozostałe nazwy to testy pojedynczych reguł. Pierwsza część nazwy to plik.
-- „człowiek” oznacza, że resztę może ocenić tylko osoba w goglach albo z prawdziwą kartą graficzną. Kroki są w [README](../README.md#próba-na-goglach).
+- „człowiek” oznacza, że resztę może ocenić tylko osoba w goglach albo z prawdziwą kartą graficzną. Kroki są w [README](../README.md#próba-na-goglach), a dla ostatniej tabeli w [próbie listy gier](../README.md#próba-listy-gier).
 
 Test `every_behaviour_names_its_tests` pilnuje, żeby każda nazwa z listy istniała i żeby żaden wiersz nie był pusty.
 
@@ -254,6 +254,37 @@ Test `every_behaviour_names_its_tests` pilnuje, żeby każda nazwa z listy istni
 | Złe opisy podglądu, drugi podgląd i użycie po usunięciu | `picture/mirror errors`, `textures::mirror_formats` |
 | Siatka: cztery kształty, dwa kroki pytania, inne pole widzenia, za mały bufor | `core/stencil`, `picture/stencil`, `xr::picture`, `stencil::sources` |
 | Siatka dla obróconego oka i gogli bez maski | `stencil::an_upright_view_of_a_turned_eye`, `stencil::without_a_usable_mask_the_whole_view_is_visible`, `core/stencil` |
+
+## Lista gier, uruchamianie i biblioteka SteamVR
+
+| Zachowanie | Testy |
+|---|---|
+| Gry ze wszystkich bibliotek, także na innym dysku i w folderze z polskimi i chińskimi znakami | `library::finds_games_and_registers`, `games::a_library`, `games::volumes`, `system::volumes`, `system::registry` |
+| Dodatki do gier, części oprogramowania Mety i programy z nieznanych źródeł nie są na liście | `library::finds_games_and_registers`, `manifest::not_a_game`, `games::a_library` |
+| Dane gry w każdej postaci, w jakiej zapisuje je Meta | `manifest::a_game`, `manifest::launch_file`, `manifest::parameters_stay_as_they_are`, `games::mini_file_first` |
+| Dane gry, które wskazują plik poza jej folderem albo mają złą nazwę, są odrzucane | `manifest::launch_file`, `manifest::wrong_name`, `games::refused_manifest_is_not_an_update` |
+| Dysk z grami odłączony i podłączony z powrotem | `library::follows_the_disk`, `games::library_goes_away_and_comes_back` |
+| Gra przeniesiona, zaktualizowana i usunięta | `library::follows_the_disk`, `games::removed_and_moved` |
+| Aplikacja Mety właśnie zapisuje dane gry | `library::locked_manifest_keeps_the_game`, `games::broken_manifest`, `manifest::broken_json` |
+| Otwarte okno nie blokuje aktualizacji gry | `library::locked_manifest_keeps_the_game` |
+| Nazwa gry, także zmieniona przez gracza | `library::window`, `games::a_library`, `system::programs`, `worker::names_of_the_player`, człowiek |
+| Gra dodana i usunięta przez gracza | `library::window`, `games::added_games`, `files::player_data_comes_back` |
+| Uszkodzony plik z nazwami i dodanymi grami nie kasuje niczego | `library::broken_player_file_changes_nothing`, `files::broken_player_data_is_kept` |
+| Plik zajęty przez inny program przy zapisie | `files::an_open_file_is_busy`, `sync::a_busy_file_is_tried_again`, `files::replaces_a_file` |
+| Wpisy w bibliotece SteamVR: nazwa, okładka, stały klucz, bez ścieżki i argumentów gry | `library::finds_games_and_registers`, `steamvr::entries`, `games::keys`, człowiek |
+| SteamVR wyłączony, za stary albo odmawiający wpisu | `library::steamvr_answers`, `steamvr::runtime` |
+| SteamVR włączony po otwarciu okna dostaje gry bez kliknięcia | `library::registers_a_starting_steamvr`, `worker::when_sync_runs`, człowiek |
+| Gra z biblioteki dostaje OxiVR i swoje argumenty bez zmian | `library::library_game_gets_the_swap` |
+| Gra bez LibOVR uruchamia się tak samo, a OxiVR nic w niej nie robi | `library::game_without_libovr`, człowiek |
+| Jedna kopia gry, także po podwójnym kliknięciu i po zabiciu programu startowego | `library::one_running_copy`, `launch::a_job_name_is_taken_until_it_is_closed`, `names::names_of_a_running_game`, `system::file_ids`, człowiek |
+| Program z innego folderu, który gra zostawiła, nie blokuje następnego uruchomienia | `library::other_programs_do_not_block`, `launch::only_programs_of_the_folder_count`, `names::programs_of_a_folder` |
+| Nieudany start daje komunikat, wpis w dzienniku i zwalnia SteamVR | `library::failed_starts_are_shown`, `texts::problems`, człowiek |
+| Gra, do której OxiVR nie może wejść, także za programem startowym | `library::failed_starts_are_shown`, `library::blocked_behind_a_starter` |
+| Stan SteamVR, środowiska OpenXR i oprogramowania Mety | `library::state_display`, `texts::state_of_the_system`, `system::running`, człowiek |
+| Okno: lista, obrazki, przyciski i jedna kopia okna | `library::window`, `pictures::a_picture_for_every_game`, `pictures::keeps_the_shape` |
+| Dziennik w oknie to dziennik gry, a nie programu startowego | `library::window`, `files::which_log`, `worker::errors_in_a_log`, `worker::text_for_the_log_field` |
+| Obsługa okna z klawiatury i nazwy dla czytnika ekranu | `library::keyboard`, `library::window`, `texts::access_keys_are_unique` |
+| Teksty po polsku i angielsku według języka Windows | `texts::languages`, `texts::texts_of_the_window`, `texts::problems` |
 
 ## Czego nie sprawdza żaden test
 

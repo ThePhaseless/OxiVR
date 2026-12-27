@@ -30,6 +30,8 @@ mod opengl;
 #[cfg(windows)]
 mod picture;
 #[cfg(windows)]
+mod plain;
+#[cfg(windows)]
 mod play;
 #[cfg(any(windows, test))]
 mod report;
@@ -47,22 +49,16 @@ mod vulkan;
 #[cfg(windows)]
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let code = match options::parse(&arguments) {
-        Ok(options) if options.mode == options::Mode::ProbeGpu => d3d11::probe(),
-        Ok(options) if options.starts > 0 => match starts::next(options.starts, &arguments) {
-            Ok(()) => 0,
-            Err(text) => {
-                eprintln!("oxivr-testgame: {text}");
-                2
-            }
-        },
-        Ok(options) => start(&options, &arguments),
-        Err(text) => {
-            eprintln!("oxivr-testgame: {text}");
-            2
-        }
-    };
-    std::process::exit(code);
+    let code = options::parse(&arguments).and_then(|options| match options.mode {
+        options::Mode::ProbeGpu => Ok(d3d11::probe()),
+        _ if options.starts > 0 => starts::next(&options, &arguments).map(|()| 0),
+        options::Mode::Plain => plain::run().map(|()| 0),
+        _ => Ok(start(&options, &arguments)),
+    });
+    std::process::exit(code.unwrap_or_else(|text| {
+        eprintln!("oxivr-testgame: {text}");
+        2
+    }));
 }
 
 #[cfg(not(windows))]
@@ -139,12 +135,15 @@ mod starts {
     };
     use windows::core::{PCSTR, PSTR};
 
+    use crate::options::Options;
+
     /// What the 32-bit program returns.
     pub const CHILD_CODE: i32 = 7;
 
-    /// Starts this program again with `n - 1`. The options are added at the end, where they
+    /// Starts this program again with one start less. The options are added at the end, where they
     /// replace the ones before.
-    pub fn next(n: u32, arguments: &[String]) -> Result<(), String> {
+    pub fn next(options: &Options, arguments: &[String]) -> Result<(), String> {
+        let n = options.starts;
         let mut more = vec!["--starts".to_owned(), (n - 1).to_string()];
         if n == 1 {
             let code = Command::new(r"C:\Windows\SysWOW64\cmd.exe")
@@ -154,11 +153,18 @@ mod starts {
                 .code()
                 .unwrap_or(-1);
             more.extend(["--child-code".to_owned(), code.to_string()]);
-            // It gets no handle and no console of ours, so nobody who reads our output waits
-            // for it.
-            let ping = br"C:\Windows\SysWOW64\PING.EXE -n 120 127.0.0.1";
+            // Like a browser that a game opens: a 64-bit program from another folder. It gets no
+            // handle and no console of ours, so nobody who reads our output waits for it.
+            let ping = br"C:\Windows\System32\PING.EXE -n 120 127.0.0.1";
             let id = create_ansi(ping, false, CREATE_NO_WINDOW)?;
             more.extend(["--left-running".to_owned(), id.to_string()]);
+            if let Some(file) = &options.hide {
+                // Windows allows this also for a library that is loaded.
+                let mut hidden = file.clone().into_os_string();
+                hidden.push(".hidden");
+                std::fs::rename(file, hidden)
+                    .map_err(|e| format!("cannot rename {}: {e}", file.display()))?;
+            }
         }
         if n % 2 == 1 {
             // This is CreateProcessW.
@@ -238,6 +244,8 @@ mod options {
         Scene,
         Room,
         Play,
+        /// A game without LibOVR.
+        Plain,
         ProbeGpu,
         /// Compares the library with the original's rules and writes the answers to this file.
         Measure(PathBuf),
@@ -296,11 +304,13 @@ mod options {
         pub child_code: Option<i32>,
         /// Given by the starter before: the process id of a program that still runs.
         pub left_running: Option<u32>,
+        /// The last starter renames this file to `<file>.hidden` before it starts the game.
+        pub hide: Option<PathBuf>,
     }
 
     pub fn parse(arguments: &[String]) -> Result<Options, String> {
         let (mut auto, mut scene, mut room) = (false, false, false);
-        let (mut play, mut probe_gpu) = (false, false);
+        let (mut play, mut plain, mut probe_gpu) = (false, false, false);
         let (mut suite, mut measure) = (None, None);
         let mut options = Options {
             mode: Mode::Scene,
@@ -315,6 +325,7 @@ mod options {
             starts: 0,
             child_code: None,
             left_running: None,
+            hide: None,
         };
         let mut rest = arguments.iter();
         while let Some(name) = rest.next() {
@@ -325,6 +336,7 @@ mod options {
                 "--scene" => scene = true,
                 "--room" => room = true,
                 "--play" => play = true,
+                "--plain" => plain = true,
                 "--probe-gpu" => probe_gpu = true,
                 "--check-signature" => options.check_signature = true,
                 "--gentle" => options.gentle = true,
@@ -342,6 +354,7 @@ mod options {
                 "--starts" => options.starts = number(name, value()?)?,
                 "--child-code" => options.child_code = Some(number(name, value()?)?),
                 "--left-running" => options.left_running = Some(number(name, value()?)?),
+                "--hide" => options.hide = Some(value()?.into()),
                 "--report" => options.report = Some(value()?.into()),
                 // No effect: the text only appears in `arguments` of the report.
                 "--echo" => {
@@ -350,17 +363,18 @@ mod options {
                 _ => return Err(format!("unknown option {name}")),
             }
         }
-        options.mode = match (auto, scene, room, play, probe_gpu, measure, suite) {
-            (true, false, false, false, false, None, Some(suite)) => Mode::Suite(suite),
-            (false, true, false, false, false, None, None) => Mode::Scene,
-            (false, false, true, false, false, None, None) => Mode::Room,
-            (false, false, false, true, false, None, None) => Mode::Play,
-            (false, false, false, false, true, None, None) => Mode::ProbeGpu,
-            (false, false, false, false, false, Some(file), None) => Mode::Measure(file),
+        options.mode = match (auto, scene, room, play, plain, probe_gpu, measure, suite) {
+            (true, false, false, false, false, false, None, Some(suite)) => Mode::Suite(suite),
+            (false, true, false, false, false, false, None, None) => Mode::Scene,
+            (false, false, true, false, false, false, None, None) => Mode::Room,
+            (false, false, false, true, false, false, None, None) => Mode::Play,
+            (false, false, false, false, true, false, None, None) => Mode::Plain,
+            (false, false, false, false, false, true, None, None) => Mode::ProbeGpu,
+            (false, false, false, false, false, false, Some(file), None) => Mode::Measure(file),
             _ => {
                 return Err(
-                    "use --auto --suite <name>, --scene, --room, --play, --probe-gpu or \
-                            --measure <file>"
+                    "use --auto --suite <name>, --scene, --room, --play, --plain, --probe-gpu \
+                            or --measure <file>"
                         .into(),
                 );
             }
@@ -443,6 +457,7 @@ mod options {
                     starts: 0,
                     child_code: None,
                     left_running: None,
+                    hide: None,
                 })
             );
         }
@@ -456,6 +471,16 @@ mod options {
             assert_eq!(options.starts, 0);
             assert_eq!(options.child_code, Some(7));
             assert_eq!(options.left_running, Some(99));
+        }
+
+        #[test]
+        fn a_game_without_libovr_behind_a_starter() {
+            let line = ["--plain", "--starts", "1", "--hide", "C:\\x y\\oxivr.dll"];
+            let options = parse_line(&line).unwrap();
+            assert_eq!(options.mode, Mode::Plain);
+            assert_eq!(options.starts, 1);
+            assert_eq!(options.hide, Some("C:\\x y\\oxivr.dll".into()));
+            assert_eq!(parse_line(&["--plain"]).unwrap().hide, None);
         }
 
         #[test]
@@ -524,6 +549,8 @@ mod options {
                 &["--auto", "--suite", "room", "--room"],
                 &["--scene", "--room"],
                 &["--room", "--play"],
+                &["--plain", "--scene"],
+                &["--plain", "--starts", "1", "--hide"],
                 &["--auto", "--suite", "follow"],
                 &["--scene", "--unknown"],
                 &["--measure"],

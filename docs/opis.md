@@ -1,6 +1,6 @@
 # OxiVR: opis projektu
 
-Stan: zatwierdzony 26 grudnia 2026. To opis tego, co program ma robić. Plan prac powstanie osobno.
+Stan: zatwierdzony 26 grudnia 2026, poprawiony 27 grudnia 2026 po zbadaniu bibliotek gier i SteamVR. To opis tego, co program ma robić. Plan prac powstanie osobno.
 
 ## Cel
 
@@ -19,13 +19,20 @@ Powstaje od zera, bo przegląd kodu Revived znalazł 178 błędów, z czego wię
 ## Co widzi gracz
 
 - Program sam znajduje gry we wszystkich bibliotekach Oculusa, także na innych dyskach.
-- Gry są w bibliotece SteamVR z nazwą i okładką oraz w oknie na pulpicie.
+- Gry są w bibliotece SteamVR z nazwą i okładką oraz w oknie na pulpicie. Meta nie zapisuje tytułów gier ze sklepu w plikach, które wolno nam czytać. Dlatego część nazw wygląda dziwnie, a gracz może je zmienić.
 - Grę spoza biblioteki dodaje się przez wskazanie pliku `.exe`.
-- Jedno uruchomienie daje jedną kopię gry, także po podwójnym kliknięciu.
-- Gra przeniesiona, usunięta lub zaktualizowana jest zauważana bez pomocy gracza.
+- Jedno uruchomienie daje jedną kopię gry, także po podwójnym kliknięciu. Dotyczy to uruchamiania przez OxiVR: z okna, z biblioteki SteamVR i z wiersza poleceń. Gry włączonej z aplikacji Mety albo z Eksploratora OxiVR nie pilnuje.
+- Gra przeniesiona, usunięta lub zaktualizowana jest zauważana bez pomocy gracza. Okno pokazuje zmianę od razu, a biblioteka SteamVR najpóźniej po jego następnym uruchomieniu.
 - Odinstalowanie cofa wszystkie zmiany w systemie. Gry działają potem tak jak przed instalacją.
 
 Okno na pulpicie pokazuje listę gier, przycisk dodania gry, stan (czy SteamVR i oprogramowanie Mety są gotowe) i dziennik. Własnej zakładki w goglach nie ma, bo tę rolę pełni biblioteka SteamVR.
+
+Co warto wiedzieć o bibliotece SteamVR:
+
+- Okno trzeba otworzyć raz przy działającym SteamVR. Wtedy gry trafiają do biblioteki.
+- Wśród wpisów jest jeden ukryty. SteamVR uruchamia przez niego OxiVR na chwilę przy każdym swoim starcie, żeby odświeżyć listę gier.
+- Na goglach Steam Frame SteamVR nie pokazuje okładek przy takich wpisach. Zmierzył to inny projekt, a my nie możemy tego zmienić.
+- Po wyjściu z gry uruchomionej z biblioteki SteamVR może się zamknąć. To też zmierzył inny projekt.
 
 ## Jak to działa
 
@@ -33,7 +40,9 @@ Gra woła funkcje LibOVR, biblioteki Oculusa. OxiVR podstawia własną bibliotek
 
 Podmiana dzieje się w pamięci przy starcie gry. Pliki gry i Mety zostają nietknięte. Samo wskazanie grze innego folderu nie wystarczy: w sprawdzonych wersjach SDK od 1.3 do 1.55 kod wbudowany w gry sprawdza podpis pliku Mety przed wczytaniem biblioteki, a w SDK 1.64 już nie. Plik Mety pozostaje oryginalny, więc to sprawdzenie przechodzi, a gra dostaje potem bibliotekę OxiVR.
 
-OpenVR służy tylko do wpisania gier do biblioteki SteamVR. Biblioteka działająca w grze używa wyłącznie OpenXR. Gry z biblioteki Oculusa, które nie używają LibOVR, są na liście i uruchamiają się zwyczajnie, bez podmiany.
+OpenVR służy do wpisania gier do biblioteki SteamVR i do odwołania startu, który się nie udał. Program startowy podaje też SteamVR, która gra działa. Biblioteka działająca w grze używa wyłącznie OpenXR.
+
+Gry z biblioteki Oculusa, które nie używają LibOVR, też są na liście i uruchamiają się tak samo jak inne. Przed startem nie da się poznać, czy gra użyje LibOVR. Nasza biblioteka jest więc także w takiej grze, ale nic w niej nie robi.
 
 | Część | Zadanie |
 |---|---|
@@ -115,7 +124,7 @@ Uruchamia się raz przy instalacji, gdy znajdzie Revive albo Revived. Najpierw p
 
 ## Poza zakresem
 
-- Omijanie zabezpieczeń przed kopiowaniem, sprawdzania zakupu i ochrony przed oszustami. Gra, która blokuje podmianę biblioteki, trafia na listę nieobsługiwanych.
+- Omijanie zabezpieczeń przed kopiowaniem, sprawdzania zakupu i ochrony przed oszustami. Gra, która blokuje podmianę biblioteki, trafia na [listę nieobsługiwanych](gry-nieobslugiwane.md). Lista jest dokumentem i program jej nie czyta. Gdy podmiana się nie uda, gracz widzi komunikat, także wtedy, gdy grę włącza dopiero jej program startowy. W tym drugim przypadku gra może działać dalej bez podmiany.
 - Gry 32-bitowe, OpenVR jako druga droga do gogli, Windows Mixed Reality, pilot Oculusa.
 - Gry na samodzielne gogle Quest i gry SteamVR.
 - Poprawianie gier, które psują się także na oprogramowaniu Mety.
