@@ -477,7 +477,12 @@ impl Window {
                 .automation_name(self.text(Label::Log))
                 .automation_id("log")
                 .horizontal_scroll_bar_visibility(ScrollingScrollBarVisibility::Hidden)
-                .content(StackPanel::new().children(blocks.collect::<Vec<View>>()));
+                .content(
+                    StackPanel::new()
+                        // The bar for scrolling lies on what is here.
+                        .margin(Thickness::new(0.0, 0.0, 14.0, 0.0))
+                        .children(blocks.collect::<Vec<View>>()),
+                );
             texts.push(lines.into());
         }
         let button = |icon, label, id, message| {
