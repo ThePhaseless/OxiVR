@@ -3,7 +3,8 @@
 #   -Target        folder with oxivr.dll and the programs; the Khronos OpenXR loader goes there
 #   -XRMimic       folder with xrmimic_runtime.dll; makes it the OpenXR runtime of this machine
 #   -Mesa          opengl or vulkan; puts Mesa's software drivers beside the programs, for vulkan also
-#                  the Vulkan loader, and makes Mesa's Vulkan driver known to this machine
+#                  the Vulkan loader, makes Mesa's Vulkan driver known to this machine and turns
+#                  the developer mode on
 #   -DownloadOnly  only gets the loader; writes nothing to the registry
 param(
     [Parameter(Mandatory)][string]$Target,
@@ -130,6 +131,9 @@ if (-not $DownloadOnly) {
         # registry, because the loader ignores VK_DRIVER_FILES in elevated processes.
         $driver = (Resolve-Path (Join-Path $Target 'dzn_icd.x86_64.json')).ProviderPath
         Set-MachineValue 'Registry64' 'SOFTWARE\Khronos\Vulkan\Drivers' $driver 0 'DWord'
+        # The developer mode of Windows, without which Direct3D 12 refuses unsigned shaders. The tests
+        # ask Mesa for them; see `VULKAN` in tests/e2e/main.rs.
+        Set-MachineValue 'Registry64' 'SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' 'AllowDevelopmentWithoutDevLicense' 1 'DWord'
     }
 }
 

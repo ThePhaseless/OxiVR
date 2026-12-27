@@ -2438,7 +2438,11 @@ mod graphics {
 
     const VULKAN: Graphics = Graphics {
         option: "vulkan",
-        environment: &[],
+        // `experimental`: Mesa 26.3.3 writes the subgroup size of a compute shader into only one of
+        // the two places where Microsoft's validator compares it, so the shader for depth with
+        // samples needs a driver that runs unsigned shaders. `d3d12`: the debug layer ends the game
+        // when a texture is destroyed that the GPU still uses.
+        environment: &[("DZN_DEBUG", "experimental,d3d12")],
         way: Some(("Vulkan", true)),
     };
 

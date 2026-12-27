@@ -139,6 +139,11 @@ jobs:
           $tests = ./target/debug/e2e.exe --list --ignored graphics::${{ matrix.api }}_
           if (-not ($tests -match ': test$')) { throw 'e2e.exe has no test for ${{ matrix.api }}' }
           ./target/debug/e2e.exe --ignored --test-threads=1 graphics::${{ matrix.api }}_
+      # The software adapter forgives a wrong resource state, a real card does not. The debug layer
+      # of Direct3D 12 names each one.
+      - name: Errors of the Direct3D 12 debug layer
+        if: matrix.api == 'd3d12'
+        run: ./ci/check-d3d12.ps1 -Target target/debug
 
       # Beside the reports, because one artifact cannot hold files of two drives.
       - name: Collect the logs of OxiVR

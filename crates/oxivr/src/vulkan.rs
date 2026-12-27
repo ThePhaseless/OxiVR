@@ -243,7 +243,8 @@ struct Vulkan {
     pool: vk::CommandPool,
     /// `Setup::queue`
     queue: Arc<AtomicU64>,
-    /// The queue of our last submit. The game may have set another one since.
+    /// The queue of our last submit, or before it the one that was set when the first texture was
+    /// made. So it belongs to our device. The game may have set another one since.
     last_queue: Option<vk::Queue>,
     works: Vec<Work>,
     /// The empty turn never ended, so the queue takes no more work.
@@ -1655,10 +1656,15 @@ impl Api for Vulkan {
     }
 
     fn prepare(&mut self, turns: &mut Turns) -> Result<()> {
-        if self.queue.load(Ordering::Relaxed) == 0 {
+        let queue = self.queue.load(Ordering::Relaxed);
+        if queue == 0 {
             return Ok(());
         }
         self.usable().map_err(call_failed)?;
+        // A mirror alone gives us nothing to submit, but the game's work on it must still end before
+        // the mirror is destroyed.
+        self.last_queue
+            .get_or_insert_with(|| vk::Queue::from_raw(queue));
         if self.sharing == Sharing::Unproven {
             let proven = self.prove(turns);
             self.usable().map_err(call_failed)?;
