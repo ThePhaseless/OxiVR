@@ -523,12 +523,12 @@ mod launch {
             }
         })?;
         // Any file named .exe that Windows cannot read counts as a program for DOS.
-        let problem = match kind {
+        let (problem, what) = match kind {
             system::BINARY_64_BIT => return Ok(()),
-            system::BINARY_32_BIT => Problem::Not64Bit,
-            _ => Problem::NotAProgram,
+            system::BINARY_32_BIT => (Problem::Not64Bit, "is not a 64-bit program"),
+            _ => (Problem::NotAProgram, "is not a program for Windows"),
         };
-        let reason = format!("{} is a program of kind {kind}", exe.display());
+        let reason = format!("{} {what}", exe.display());
         Err(Failure::new(problem, reason))
     }
 

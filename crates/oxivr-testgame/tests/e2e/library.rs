@@ -1015,7 +1015,7 @@ fn failed_starts_are_shown() {
     let old = sandbox.install(&library, "old-game", "Game.exe", "");
     copy(Path::new(r"C:\Windows\SysWOW64\PING.EXE"), &old);
     let log = sandbox.refused("oxivr.game.old-game", "is a 32-bit program");
-    assert!(log.contains("is a program of kind 0"), "{log}");
+    assert!(log.contains("is not a 64-bit program"), "{log}");
     assert!(sandbox.calls().is_empty(), "SteamVR did not start these");
 
     // A good library that never says that it is ready, so OxiVR is not in the game.

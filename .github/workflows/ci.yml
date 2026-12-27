@@ -23,6 +23,7 @@ jobs:
       - run: cargo test --workspace
 
   windows:
+    # It has the icons and fonts of Windows 11, so the pictures of the window look as they should.
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -169,11 +170,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { api: d3d12, setup: '' }
-          - { api: opengl, setup: '-Mesa opengl' }
-          - { api: vulkan, setup: '-Mesa vulkan' }
+          - { api: d3d12, setup: '', os: windows-2025 }
+          - { api: opengl, setup: '-Mesa opengl', os: windows-2025 }
+          # Mesa's Vulkan driver finds no device on windows-2025: "failed to enable experimental
+          # shader models".
+          - { api: vulkan, setup: '-Mesa vulkan', os: windows-2022 }
     name: graphics ${{ matrix.api }}
-    runs-on: windows-2025
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
