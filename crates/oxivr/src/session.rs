@@ -52,7 +52,7 @@ use oxivr_core::compose::transform;
 use oxivr_core::frame::FrameLoop;
 use oxivr_core::graphics::Identity;
 use oxivr_core::lifecycle::{SessionState, SessionTracker};
-use oxivr_core::names::STALL_LIMIT;
+use oxivr_core::names::{STALL_LIMIT, Stage};
 use oxivr_core::optics;
 use oxivr_core::origin::{inverse, level, moved, old_in_new};
 use oxivr_core::stats::PerfQueue;
@@ -75,7 +75,7 @@ use crate::input::{Controllers, Input};
 use crate::log;
 use crate::output::Outputs;
 use crate::shared::{GameDevice, Share};
-use crate::swap::runtime_call;
+use crate::swap::{reached, runtime_call};
 use crate::vulkan;
 use crate::xr::{
     Luid, Xr, check, enumerate, instance_lost, now, pose_from_xr, pose_to_xr, set_instance_lost,
@@ -588,6 +588,7 @@ impl Session {
         });
         self.watch(result)?;
         self.tracker().replace_session(session.into_raw());
+        reached(Stage::Session);
         Ok(session)
     }
 

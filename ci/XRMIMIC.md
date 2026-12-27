@@ -8,14 +8,14 @@ The pinned commit `133fcf8` of the fork meets all of them.
 
 | # | Exact behaviour | Switch | Used by | State at `133fcf8` |
 |---|---|---|---|---|
-| R1 | Runs on a hosted Windows runner without a GPU: the DLL loads, and a D3D11 session, its swapchains, `xrEndFrame` and `GET /v1/capture/eyes` work without a window and without a graphics device of its own | `XRMIMIC_WINDOW=off` | all `xr::` tests | works |
-| R2 | No headset: `xrGetSystem` returns `XR_ERROR_FORM_FACTOR_UNAVAILABLE` | device file `headset=0` | `no_headset` | works |
+| R1 | Runs on a hosted Windows runner without a GPU: the DLL loads, and a D3D11 session, its swapchains, `xrEndFrame` and `GET /v1/capture/eyes` work without a window and without a graphics device of its own | `XRMIMIC_WINDOW=off` | all `xr::` and `runtime::` tests | works |
+| R2 | No headset: `xrGetSystem` returns `XR_ERROR_FORM_FACTOR_UNAVAILABLE` | device file `headset=0` | `no_headset`, `runtime::headset` | works |
 | R3 | Hides or stops a session and gives it back, without an exit request. `SYNCHRONIZED`: the running session goes there through every state between, and stays there. `IDLE`: it goes on to `STOPPING`; after `xrEndSession` it stays `IDLE`. `FOCUSED`: a hidden session goes back through `VISIBLE`; an ended one gets `READY`. `RESTART`: goes to `STOPPING` at once, and `READY` comes in the same `xrEndSession` call as `IDLE`. | `POST /v1/session {"limit": "..."}` | `visible_gated_hidden`, `visible_gated_interrupted`, `always_sending_interrupted` | works |
 | R4 | `XrSpaceVelocity` in the chain of `xrLocateSpace` gets both valid flags for a located space. Linear and angular velocity are the change of the pose since the frame before, divided by the frame period, along the axes of the base space. | always | `poses_and_picture` | works |
 | R5 | Each eye has its own FOV and its own turn about the vertical axis. `xrLocateViews` and `session.user.eyes` of `/v1/state` use them. Without these keys the right eye stays the mirror image of the left. | device file `right_fov_left`, `right_fov_right`, `right_fov_up`, `right_fov_down`, `left_eye_yaw`, `right_eye_yaw` (degrees, positive turns left) | `uneven_eyes` | works |
 | R6 | `xrBeginSession` resets the frame order. A frame that was begun but not ended when the session stopped is forgotten, so the first `xrBeginFrame` after the restart returns `XR_SUCCESS`. | always | `visible_gated_interrupted`, `always_sending_interrupted` | works |
 
-Milestones 2 to 5 add no requirement. A game in Direct3D 12, OpenGL or Vulkan reaches XRMimic as a D3D11 session too, because OxiVR shows its pictures through its own D3D11 device.
+Milestones 2 to 6 and the new window add no requirement. A game in Direct3D 12, OpenGL or Vulkan reaches XRMimic as a D3D11 session too, because OxiVR shows its pictures through its own D3D11 device.
 
 A missing requirement makes its test **fail**. No test is skipped, and no rule is relaxed, because of XRMimic.
 
@@ -24,6 +24,12 @@ A missing requirement makes its test **fail**. No test is skipped, and no rule i
 OxiVR also relies on these things, which exist at `133fcf8`:
 
 - Environment variables, also in an elevated process: `XRMIMIC_WINDOW`, `XRMIMIC_CONTROL` (`127.0.0.1:0` picks a free port), `XRMIMIC_CONTROL_FILE`, `XRMIMIC_DEVICE_FILE`, `XRMIMIC_LOG`, `XRMIMIC_TRACE_FILE`.
+- The tests `runtime::` start games and questions about the headset from OxiVR's window, as an ordinary user. They rely on this:
+  - The variables above also count in a process without administrator rights, and `XR_RUNTIME_JSON` makes the simulator the runtime there.
+  - Each new process reads the device file again, so `headset=1` and `headset=0` count from the next question on.
+  - `xrCreateInstance` and `xrGetSystem` work without a session and without a graphics device.
+  - Each process adds its calls to the file of `XRMIMIC_TRACE_FILE`, and no process empties it. `runtime::headset` counts the `xrGetSystem` calls in it. Until a program loads the simulator there is no file.
+  - `xrmimic_runtime.dll` works under another name and in another folder. Two tests copy it as `LibOVRRT64_1.dll`, one of them into the folder where games look for Meta's file.
 - `POST /v1/session {"limit": "LOSS_PENDING"}` moves the session there at once, also while no frame call runs. Its calls go on succeeding, and the next session starts without a limit. The four `display_lost` tests use it.
 - `POST /v1/device {"settings": "key=value"}`, with one key per line. We use `ipd_mm` and `fov_left`, which act in the running session, `default_refresh` and `eye_width`, which act in the next one, and `headset`. `headset=0` makes `xrGetSystem` return `XR_ERROR_FORM_FACTOR_UNAVAILABLE` while a running session goes on.
 - `XR_EXT_user_presence` is an allowed name in `extensions=`. `POST /v1/presence {"present": false}` stores the value. The event and the step from `FOCUSED` to `VISIBLE` come in the next `xrPollEvent` of the app, and `xrBeginSession` queues one event with the value of that moment. A session that is already `LOSS_PENDING` gets none.
@@ -64,4 +70,4 @@ These are not requirements. The right column says how OxiVR deals with each one.
 
 1. Fill in both fields of `ci/xrmimic.json`: `repository` is the URL that `git fetch` uses, `commit` is the full 40-character hash. No other file names a version. While a field is empty, `ci/build-xrmimic.ps1` stops with an error, so the Windows job is red on purpose.
 2. Check that this version still builds with Rust 1.100.1 and `--locked`. `ci/build-xrmimic.ps1 -Out <dir>` does this and copies `xrmimic_runtime.dll` and both licence files to `<dir>`. It needs PowerShell 7, Rust, Git and the network, because the build downloads Microsoft's shader compiler and checks its SHA-256.
-3. Run the `xr::` tests. If one fails, compare the trace with the OpenXR spec first. If XRMimic is wrong, add a requirement here. If the spec allows what it does, the rule belongs in our DLL.
+3. Run the `xr::` and `runtime::` tests. If one fails, compare the trace with the OpenXR spec first. If XRMimic is wrong, add a requirement here. If the spec allows what it does, the rule belongs in our DLL.

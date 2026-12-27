@@ -44,17 +44,17 @@ mod space;
 #[cfg(windows)]
 mod stencil;
 #[cfg(windows)]
+mod user;
+#[cfg(windows)]
 mod vulkan;
 
 #[cfg(windows)]
 fn main() {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let code = options::parse(&arguments).and_then(|options| match options.mode {
-        options::Mode::ProbeGpu => Ok(d3d11::probe()),
-        _ if options.starts > 0 => starts::next(&options, &arguments).map(|()| 0),
-        options::Mode::Plain => plain::run().map(|()| 0),
-        _ => Ok(start(&options, &arguments)),
-    });
+    let raw = unsafe { windows::Win32::System::Environment::GetCommandLineW() };
+    let code = match options::as_user(unsafe { raw.as_wide() }) {
+        Some(command) => user::run(command),
+        None => run(),
+    };
     std::process::exit(code.unwrap_or_else(|text| {
         eprintln!("oxivr-testgame: {text}");
         2
@@ -63,6 +63,18 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {}
+
+#[cfg(windows)]
+fn run() -> Result<i32, String> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let options = options::parse(&arguments)?;
+    match options.mode {
+        options::Mode::ProbeGpu => Ok(d3d11::probe()),
+        _ if options.starts > 0 => starts::next(&options, &arguments).map(|()| 0),
+        options::Mode::Plain => plain::run(&options),
+        _ => Ok(start(&options, &arguments)),
+    }
+}
 
 #[cfg(windows)]
 fn start(options: &options::Options, arguments: &[String]) -> i32 {
@@ -220,6 +232,8 @@ mod starts {
 mod options {
     use std::path::PathBuf;
 
+    use oxivr_core::names::after_first_argument;
+
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum Suite {
         Load,
@@ -244,7 +258,7 @@ mod options {
         Scene,
         Room,
         Play,
-        /// A game without LibOVR.
+        /// A game without LibOVR, or with only the first steps of one.
         Plain,
         ProbeGpu,
         /// Compares the library with the original's rules and writes the answers to this file.
@@ -282,6 +296,14 @@ mod options {
         }
     }
 
+    /// How far a game of `--plain` goes with LibOVR.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Reach {
+        Library,
+        Session,
+        Picture,
+    }
+
     #[derive(Debug, PartialEq)]
     pub struct Options {
         pub mode: Mode,
@@ -306,6 +328,20 @@ mod options {
         pub left_running: Option<u32>,
         /// The last starter renames this file to `<file>.hidden` before it starts the game.
         pub hide: Option<PathBuf>,
+        /// Only for `--plain`: do the steps up to this one.
+        pub reach: Option<Reach>,
+        /// Only for `--plain`: the window exists, but nobody sees it.
+        pub hidden: bool,
+        /// Only for `--plain`: end at once with this code, without a window.
+        pub exit: Option<i32>,
+    }
+
+    /// The raw command line behind `--as-user`, which counts only as the first argument.
+    pub fn as_user(raw: &[u16]) -> Option<&[u16]> {
+        let arguments = after_first_argument(raw);
+        let command = after_first_argument(arguments);
+        let first = String::from_utf16_lossy(&arguments[..arguments.len() - command.len()]);
+        (first.trim_end() == "--as-user").then_some(command)
     }
 
     pub fn parse(arguments: &[String]) -> Result<Options, String> {
@@ -326,6 +362,9 @@ mod options {
             child_code: None,
             left_running: None,
             hide: None,
+            reach: None,
+            hidden: false,
+            exit: None,
         };
         let mut rest = arguments.iter();
         while let Some(name) = rest.next() {
@@ -355,6 +394,16 @@ mod options {
                 "--child-code" => options.child_code = Some(number(name, value()?)?),
                 "--left-running" => options.left_running = Some(number(name, value()?)?),
                 "--hide" => options.hide = Some(value()?.into()),
+                "--reach" => {
+                    options.reach = Some(match value()?.as_str() {
+                        "library" => Reach::Library,
+                        "session" => Reach::Session,
+                        "picture" => Reach::Picture,
+                        other => return Err(format!("unknown step {other}")),
+                    });
+                }
+                "--hidden" => options.hidden = true,
+                "--exit" => options.exit = Some(number(name, value()?)?),
                 "--report" => options.report = Some(value()?.into()),
                 // No effect: the text only appears in `arguments` of the report.
                 "--echo" => {
@@ -381,6 +430,11 @@ mod options {
         };
         if (options.group.is_some() || options.gentle) && options.mode != Mode::Suite(Suite::Core) {
             return Err("--group and --gentle need the suite core".into());
+        }
+        if (options.reach.is_some() || options.hidden || options.exit.is_some())
+            && options.mode != Mode::Plain
+        {
+            return Err("--reach, --hidden and --exit need --plain".into());
         }
         if options.mode == Mode::Suite(Suite::Follow) && options.report.is_none() {
             return Err("the suite follow needs --report".into());
@@ -458,6 +512,9 @@ mod options {
                     child_code: None,
                     left_running: None,
                     hide: None,
+                    reach: None,
+                    hidden: false,
+                    exit: None,
                 })
             );
         }
@@ -481,6 +538,51 @@ mod options {
             assert_eq!(options.starts, 1);
             assert_eq!(options.hide, Some("C:\\x y\\oxivr.dll".into()));
             assert_eq!(parse_line(&["--plain"]).unwrap().hide, None);
+        }
+
+        #[test]
+        fn a_game_of_the_window_tests() {
+            let options = parse_line(&["--plain"]).unwrap();
+            assert_eq!(
+                (options.reach, options.hidden, options.exit),
+                (None, false, None)
+            );
+            for (name, reach) in [
+                ("library", Reach::Library),
+                ("session", Reach::Session),
+                ("picture", Reach::Picture),
+            ] {
+                let options = parse_line(&["--plain", "--reach", name, "--hidden"]).unwrap();
+                assert_eq!(options.mode, Mode::Plain);
+                assert_eq!((options.reach, options.hidden), (Some(reach), true));
+            }
+            let options = parse_line(&["--plain", "--exit", "12"]).unwrap();
+            assert_eq!(options.exit, Some(12));
+        }
+
+        #[test]
+        fn a_program_as_an_ordinary_user() {
+            let command = |line: &str| {
+                let raw: Vec<u16> = line.encode_utf16().collect();
+                as_user(&raw).map(String::from_utf16_lossy)
+            };
+            for (line, expected) in [
+                (
+                    r#"t.exe --as-user "C:\x y\a.exe" -v "say \"hi\"" "#,
+                    r#""C:\x y\a.exe" -v "say \"hi\"" "#,
+                ),
+                (r#""C:\x y\t.exe"  --as-user  a.exe"#, "a.exe"),
+                ("t.exe --as-user", ""),
+            ] {
+                assert_eq!(command(line).as_deref(), Some(expected), "{line}");
+            }
+            for line in [
+                "t.exe",
+                "t.exe --as-users a.exe",
+                "t.exe --plain --as-user a.exe",
+            ] {
+                assert_eq!(command(line), None, "{line}");
+            }
         }
 
         #[test]
@@ -551,6 +653,14 @@ mod options {
                 &["--room", "--play"],
                 &["--plain", "--scene"],
                 &["--plain", "--starts", "1", "--hide"],
+                &["--plain", "--reach"],
+                &["--plain", "--reach", "Library"],
+                &["--plain", "--exit", "x"],
+                &["--scene", "--reach", "library"],
+                &["--scene", "--hidden"],
+                &["--scene", "--exit", "0"],
+                // Only the first argument may ask for another user.
+                &["--plain", "--as-user", "a.exe"],
                 &["--auto", "--suite", "follow"],
                 &["--scene", "--unknown"],
                 &["--measure"],

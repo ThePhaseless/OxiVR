@@ -1,37 +1,46 @@
-//! The thread that looks at the disks, keeps the player's data and runs `--sync`. The window gives
-//! it commands and gets a finished view back.
+//! The thread that looks at the disks and at the running games, keeps the player's data, starts and
+//! ends games and runs `--sync`. The window gives it commands and gets a finished view back.
 
-use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::ErrorKind;
+use std::mem::take;
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Program};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oxivr_core::abi::{LOG_ERROR, LOG_INFO};
 use oxivr_core::log::{self, write_file};
-use oxivr_library::files::{Added, Known, Player, log_to_show};
-use oxivr_library::games::{Game, Scanner, added_key};
-use oxivr_library::system;
-use oxivr_library::texts::{
-    Facts, Label, Language, Meta, Problem, Runtime, SteamVr, Sync, state_lines, state_name,
+use oxivr_core::names::STALL_LIMIT;
+use oxivr_library::files::{
+    Added, HEADSET_LOG, Known, LogLine, Player, end_of_log, log_lines, program_of,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use oxivr_library::games::{Game, Scanner, State, added_key};
+use oxivr_library::running::{self, Events, Progress};
+use oxivr_library::runtimes::{Runtime, is_same};
+use oxivr_library::start::{End, plays};
+use oxivr_library::system;
+use oxivr_library::texts::{Label, Language, Meta, Problem};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::GetBinaryTypeW;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::Win32::UI::Controls::HIMAGELIST;
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
-use windows::core::{HSTRING, Owned};
+use windows::Win32::System::Threading::{CREATE_NO_WINDOW, INFINITE, WaitForMultipleObjects};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, GetForegroundWindow, GetWindowThreadProcessId,
+};
+use windows::core::HSTRING;
+use windows_reactor::{ComponentCompletion, EncodedImage};
 
-use crate::pictures::Pictures;
+use crate::pictures::{BACKDROPS, Pictures};
 use crate::sync::{self, DONE, FAILED, NOT_YET};
+use crate::window::Message;
 
 /// Windows can lose notices about changes in folders, so we look ourselves.
 const PASS: Duration = Duration::from_secs(2);
-
-/// How much of a log the window shows.
-const LOG_END: u64 = 64 * 1024;
 
 /// `SCS_64BIT_BINARY` of the Windows headers.
 const BINARY_64_BIT: u32 = 6;
@@ -41,64 +50,160 @@ pub enum Command {
     Rename(String, String),
     Add(PathBuf),
     Remove(String),
-    /// The side of a picture in pixels.
-    PictureSize(u32),
+    /// The key, and the manifest of the OpenXR runtime when it is for this one start.
+    Start(String, Option<PathBuf>),
+    Kill(String),
+    /// Brings the window of the game to the front.
+    Show(String),
+    /// Stores the OpenXR runtime of this game, or of all without a key. `None`: the one of Windows.
+    Choose(Option<String>, Option<PathBuf>),
+    /// The game whose cover fills the window.
+    Open(Option<String>),
+    /// A start has come further.
+    Look,
+    /// The launcher of this game has ended.
+    Ended {
+        key: String,
+        code: i32,
+        done: usize,
+        is_blocked: bool,
+    },
+    Quit,
 }
 
-/// One line of the list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Run {
+    #[default]
+    Idle,
+    Going {
+        /// How many steps of the start are done.
+        done: usize,
+        /// It showed a window at some time.
+        had_window: bool,
+    },
+    Failed {
+        step: usize,
+        reason: Option<String>,
+        log: Vec<LogLine>,
+        /// The game plays on without OxiVR.
+        still_runs: bool,
+    },
+}
+
+impl Run {
+    pub const STARTED: Self = Self::Going {
+        done: 0,
+        had_window: false,
+    };
+
+    /// The game has a process or a launcher of ours.
+    pub fn is_running(&self) -> bool {
+        match self {
+            Self::Idle => false,
+            Self::Going { .. } => true,
+            Self::Failed { still_runs, .. } => *still_runs,
+        }
+    }
+
+    /// The player may be playing it already, so ending it needs a second click.
+    pub fn is_played(&self) -> bool {
+        match *self {
+            Self::Going { done, had_window } => plays(done, had_window),
+            _ => self.is_running(),
+        }
+    }
+}
+
+/// One game as the window shows it.
 #[derive(Clone, PartialEq)]
 pub struct Row {
     pub key: String,
     pub name: String,
-    pub state: &'static str,
     /// By the player, so only the player can remove it.
     pub added: bool,
+    pub state: State,
+    pub cover: Option<EncodedImage>,
+    pub run: Run,
+    /// The stored runtime. `None`: the one of Windows.
+    pub runtime: Option<PathBuf>,
+    /// The stored runtime is another one than the common one.
+    pub is_own: bool,
+    /// The runtime of the last start, when it was for that one only.
+    pub once: Option<PathBuf>,
 }
 
-/// What the window shows. The list and the pictures come only when they changed.
+#[derive(Clone, Default, PartialEq)]
 pub struct View {
-    pub rows: Option<Vec<Row>>,
-    /// One for each row.
-    pub images: Option<Owned<HIMAGELIST>>,
-    pub lines: [String; 3],
-    pub log_name: Option<String>,
-    pub log: String,
+    pub rows: Vec<Row>,
+    /// All that this computer knows, also the broken ones.
+    pub runtimes: Vec<Runtime>,
+    /// The runtime of all games without their own. `None`: the one of Windows.
+    pub common: Option<PathBuf>,
+    /// `None`: nobody can tell.
+    pub headset: Option<bool>,
+    pub meta: Meta,
+    /// This view is the first one after an `Add`.
+    pub answered: bool,
     /// What the player must know, each only once.
     pub errors: Vec<String>,
 }
 
-/// Starts the thread. It sends each `View` to the window as a `Box` in `WM_APP`, and ends when the
-/// sender is dropped, after it has carried out every command.
-pub fn start(
-    window: HWND,
+/// Runs until `Quit`, after it has carried out every command before that. It sends each `View` to
+/// the window.
+pub fn run(
+    window: ComponentCompletion<Message>,
     language: Language,
-    side: u32,
-) -> Result<(Sender<Command>, JoinHandle<()>), String> {
-    let folder = system::data_folder()?;
-    let (sender, commands) = channel();
-    let window = window.0 as usize;
-    let thread = thread::Builder::new()
-        .spawn(move || Worker::new(HWND(window as _), language, folder, side).run(&commands))
-        .map_err(|e| format!("no thread for the list of games: {e}"))?;
-    Ok((sender, thread))
+    folder: PathBuf,
+    sender: Sender<Command>,
+    commands: &Receiver<Command>,
+) {
+    crate::delete_old_logs();
+    Worker::new(window, language, folder, sender).run(commands);
+}
+
+/// What we remember of a game beside the list.
+#[derive(Default)]
+struct Memory {
+    run: Run,
+    /// Our launcher of this game has not ended yet.
+    has_launcher: bool,
+    /// When the last start began.
+    since: Option<SystemTime>,
+    once: Option<PathBuf>,
+    /// The player wants this run of the game to end.
+    kill: bool,
 }
 
 struct Worker {
-    window: HWND,
+    window: ComponentCompletion<Message>,
     language: Language,
     folder: PathBuf,
+    /// For the threads that wait for a launcher.
+    sender: Sender<Command>,
     scanner: Scanner,
     player: Player,
     /// `player.json` could not be read, so it must be kept before we write a new one.
     broken: bool,
     /// `None` until the first good scan.
     games: Option<Vec<Game>>,
-    rows: Option<Vec<Row>>,
+    /// By the key of the game.
+    memory: HashMap<String, Memory>,
     pictures: Option<Pictures>,
+    /// The open game and the cover that its backdrops were made from.
+    open: Option<(String, Option<EncodedImage>)>,
+    /// What the window has got.
+    sent: Option<View>,
+    /// The window waits for the next view, also when nothing changed.
+    must_send: bool,
+    answered: bool,
+    /// The OpenXR loader ignores a chosen runtime in our games.
+    is_high: bool,
     schedule: Schedule,
     sync: Option<Child>,
     /// The result of `--sync` that is in the log already.
     logged: Option<i32>,
+    headset: Headset,
+    question: Option<Question>,
     /// The problems of the last pass, which are in the log already.
     problems: Vec<String>,
     /// The player knows already that the libraries cannot be read.
@@ -107,26 +212,43 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(window: HWND, language: Language, folder: PathBuf, side: u32) -> Self {
+    fn new(
+        window: ComponentCompletion<Message>,
+        language: Language,
+        folder: PathBuf,
+        sender: Sender<Command>,
+    ) -> Self {
         // Never undone, because the process ends together with this thread.
         let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let pictures = started.ok().and_then(|()| Pictures::new(side));
+        let pictures = started.ok().and_then(|()| Pictures::new());
         if let Err(e) = &pictures {
             write_file(LOG_ERROR, &format!("no pictures: {e}"));
         }
+        let is_high = system::is_high_integrity().unwrap_or_else(|e| {
+            write_file(LOG_ERROR, &format!("cannot read my own rights: {e}"));
+            false
+        });
         let mut worker = Self {
             window,
             language,
             folder,
+            sender,
             scanner: Scanner::new(system::describe),
             player: Player::default(),
             broken: false,
             games: None,
-            rows: None,
+            memory: HashMap::new(),
             pictures: pictures.ok(),
+            open: None,
+            sent: None,
+            must_send: false,
+            answered: false,
+            is_high,
             schedule: Schedule::default(),
             sync: None,
             logged: None,
+            headset: Headset::default(),
+            question: None,
             problems: Vec::new(),
             unread: false,
             errors: Vec::new(),
@@ -144,21 +266,31 @@ impl Worker {
     fn run(mut self, commands: &Receiver<Command>) {
         loop {
             self.pass();
-            match commands.recv_timeout(PASS) {
-                Ok(command) => self.apply(command),
-                Err(RecvTimeoutError::Timeout) => {}
+            let first = match commands.recv_timeout(PASS) {
+                Ok(command) => Some(command),
+                Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
+            };
+            for command in first.into_iter().chain(commands.try_iter()) {
+                if matches!(command, Command::Quit) {
+                    // Only a look ends a game, and no pass comes after this.
+                    if self.memory.values().any(|memory| memory.kill) {
+                        self.look(&mut Vec::new());
+                    }
+                    // Ends a question that still runs.
+                    self.question = None;
+                    return;
+                }
+                self.apply(command);
             }
-            commands.try_iter().for_each(|command| self.apply(command));
         }
     }
 
     fn apply(&mut self, command: Command) {
         match command {
             Command::Rename(key, name) => {
-                let games = self.games.as_deref().unwrap_or_default();
-                if let Some(game) = games.iter().find(|game| game.key == key) {
-                    let name = new_name(game, &name);
+                if let Some(game) = self.game(&key) {
+                    let name = new_name(&game, &name);
                     self.change(|player| match name {
                         NewName::Same => {}
                         NewName::Found => _ = player.names.remove(&key),
@@ -166,21 +298,223 @@ impl Worker {
                     });
                 }
             }
-            Command::Add(exe) => match self.check_added(&exe) {
-                Ok(added) => self.change(|player| player.added.push(added)),
-                Err(text) => self.errors.push(text),
-            },
+            Command::Add(exe) => {
+                self.answered = true;
+                match self.check_added(&exe) {
+                    Ok(added) => self.change(|player| player.added.push(added)),
+                    Err(text) => self.errors.push(text),
+                }
+            }
             Command::Remove(key) => self.change(|player| {
                 if player.added.iter().any(|added| added.key == key) {
                     player.added.retain(|added| added.key != key);
                     player.names.remove(&key);
+                    player.runtimes.remove(&key);
                 }
             }),
-            Command::PictureSize(side) => {
-                if let Some(pictures) = &mut self.pictures {
-                    pictures.set_side(side);
+            Command::Start(key, once) => {
+                self.must_send = true;
+                self.start(key, once);
+            }
+            Command::Kill(key) => {
+                let runs = self.runs(&key);
+                if let Some(memory) = self.memory.get_mut(&key) {
+                    memory.kill |= runs;
                 }
             }
+            Command::Show(key) => self.show_game(&key),
+            Command::Choose(key, file) => {
+                self.change(|player| player.choose(key.as_deref(), file));
+                if self.is_high {
+                    let text = Label::Administrator.text(self.language);
+                    self.errors.push(text.to_owned());
+                }
+            }
+            Command::Open(key) => self.open = key.map(|key| (key, None)),
+            // The next pass looks.
+            Command::Look | Command::Quit => {}
+            Command::Ended {
+                key,
+                code,
+                done,
+                is_blocked,
+            } => self.ended(&key, code, done, is_blocked),
+        }
+    }
+
+    fn game(&self, key: &str) -> Option<Game> {
+        let mut games = self.games.iter().flatten();
+        games.find(|game| game.key == key).cloned()
+    }
+
+    /// Asked anew, because the last pass may be two seconds old.
+    fn runs(&self, key: &str) -> bool {
+        let has_launcher = self.memory.get(key).is_some_and(|m| m.has_launcher);
+        has_launcher
+            || self
+                .game(key)
+                .is_some_and(|game| progress_of(&game, &mut Vec::new()).is_some())
+    }
+
+    /// Starts the game, unless it runs already.
+    fn start(&mut self, key: String, once: Option<PathBuf>) {
+        let Some(game) = self.game(&key).filter(|_| !self.runs(&key)) else {
+            return;
+        };
+        let memory = self.memory.entry(key.clone()).or_default();
+        *memory = Memory {
+            run: Run::STARTED,
+            has_launcher: true,
+            since: Some(SystemTime::now()),
+            once: once.clone(),
+            kill: false,
+        };
+        // Our own handles, so that what the start has reached stays known when the game and its
+        // launcher are gone. Only the launcher resets them. Without an exe there are none.
+        let events = running::job_of(&game.exe)
+            .and_then(|job| Events::open(&job))
+            .inspect_err(|text| write_file(LOG_INFO, &format!("no events of {key}: {text}")))
+            .ok();
+        let launcher = std::env::current_exe().map(|own| own.with_file_name("oxivr-launch.exe"));
+        let child = launcher.and_then(|launcher| {
+            let mut program = Program::new(launcher);
+            program.args(["--game", &key, "--window"]);
+            if let Some(runtime) = once {
+                program.arg("--runtime").arg(runtime);
+            }
+            program.creation_flags(CREATE_NO_WINDOW.0).spawn()
+        });
+        let problem = match child {
+            Ok(child) => {
+                // So that the game comes to the front.
+                if let Err(e) = unsafe { AllowSetForegroundWindow(child.id()) } {
+                    write_file(LOG_ERROR, &format!("AllowSetForegroundWindow: {e}"));
+                }
+                let (sender, key) = (self.sender.clone(), key.clone());
+                let watcher = thread::Builder::new().spawn(|| watch(child, events, key, sender));
+                match watcher {
+                    Ok(_) => return,
+                    Err(e) => {
+                        write_file(LOG_ERROR, &format!("no thread for the start: {e}"));
+                        Problem::Windows
+                    }
+                }
+            }
+            Err(e) => {
+                write_file(LOG_ERROR, &format!("cannot start oxivr-launch.exe: {e}"));
+                match e.kind() {
+                    ErrorKind::NotFound => Problem::Incomplete,
+                    _ => Problem::Windows,
+                }
+            }
+        };
+        self.ended(&key, problem.code(), 0, false);
+    }
+
+    /// The launcher of this game is gone. The game may live on without it.
+    fn ended(&mut self, key: &str, code: i32, done: usize, is_blocked: bool) {
+        let game = self.game(key);
+        let Some(memory) = self.memory.get_mut(key) else {
+            return;
+        };
+        memory.has_launcher = false;
+        let progress = |game: &Game| progress_of(game, &mut Vec::new());
+        if game.as_ref().and_then(progress).is_some() {
+            return;
+        }
+        let had_window = matches!(
+            memory.run,
+            Run::Going {
+                had_window: true,
+                ..
+            }
+        );
+        let end = End {
+            code,
+            done,
+            is_blocked,
+            had_window,
+            was_killed: take(&mut memory.kill),
+        };
+        let since = memory.since;
+        let run = match end.failed_step() {
+            None => Run::Idle,
+            Some(step) => {
+                let problem = match is_blocked && done < 2 {
+                    true => Some(Problem::Blocked),
+                    false => end.problem(),
+                };
+                let name = game.map(|game| game.name).unwrap_or_default();
+                Run::Failed {
+                    step,
+                    reason: problem.map(|problem| problem.text(&name, self.language)),
+                    log: lines_since(since.unwrap_or_else(SystemTime::now)),
+                    still_runs: false,
+                }
+            }
+        };
+        if let Some(memory) = self.memory.get_mut(key) {
+            memory.run = run;
+        }
+    }
+
+    fn show_game(&mut self, key: &str) {
+        let Some(game) = self.game(key) else {
+            return;
+        };
+        let shown = running::job_of(&game.exe).and_then(|name| {
+            let job = running::open_job(&name).map_err(|e| format!("cannot open the job: {e}"))?;
+            match job {
+                Some(job) => running::show_window(*job, &game.folder),
+                None => Ok(false),
+            }
+        });
+        match shown {
+            Ok(true) => {}
+            Ok(false) => {
+                let text = Label::NoWindow.text(self.language);
+                self.errors.push(text.to_owned());
+            }
+            Err(text) => self.fail(&text, Label::NoWindow),
+        }
+    }
+
+    /// Looks at every game that may run, and ends those that the player wants to end.
+    fn look(&mut self, problems: &mut Vec<String>) {
+        let games = self.games.as_deref().unwrap_or_default();
+        let known: HashSet<&str> = games.iter().map(|game| game.key.as_str()).collect();
+        self.memory
+            .retain(|key, memory| memory.has_launcher || known.contains(key.as_str()));
+        let mut refused = Vec::new();
+        for game in games {
+            let memory = self.memory.entry(game.key.clone()).or_default();
+            // First, so that what follows already tells the result.
+            if memory.kill
+                && let Err(text) = running::job_of(&game.exe)
+                    .and_then(|job| running::end_programs(&job, &game.folder))
+            {
+                refused.push(format!("cannot end {}: {text}", game.key));
+                memory.kill = false;
+            }
+            let progress = progress_of(game, problems);
+            if progress.is_none() && !memory.has_launcher {
+                // The wish was for this run only.
+                memory.kill = false;
+            }
+            let was_running = memory.run.is_running();
+            memory.run = next_run(take(&mut memory.run), memory.has_launcher, progress, || {
+                let since = memory.since.unwrap_or_else(|| SystemTime::now() - 2 * PASS);
+                let reason = Problem::Blocked.text(&game.name, self.language);
+                (reason, lines_since(since))
+            });
+            if !was_running && memory.run.is_running() {
+                // Somebody else has started it, so nothing of our last start counts.
+                memory.once = None;
+                memory.since = None;
+            }
+        }
+        for text in refused {
+            self.fail(&text, Label::NotKilled);
         }
     }
 
@@ -249,36 +583,153 @@ impl Worker {
     fn pass(&mut self) {
         let mut problems = Vec::new();
         let changed = self.scan(&mut problems);
-        let mut facts = facts(&mut problems);
-        self.run_sync(changed, facts.steamvr == SteamVr::Running);
-        facts.sync = self.schedule.sync();
+        self.look(&mut problems);
+        let steamvr_runs = known(system::steamvr_runs(), &mut problems);
+        self.run_sync(changed, steamvr_runs);
+
+        let chosen = self.player.runtimes.values().chain([&self.player.runtime]);
+        let once = self.memory.values().map(|memory| &memory.once);
+        let in_use: Vec<PathBuf> = chosen.chain(once).flatten().cloned().collect();
+        let runtimes = known(system::runtimes(&in_use), &mut problems);
+        self.ask_for_headset(&runtimes, &mut problems);
+        let meta = known(system::meta(), &mut problems);
         for problem in problems.iter().filter(|p| !self.problems.contains(p)) {
             write_file(LOG_ERROR, problem);
         }
         self.problems = problems;
 
-        let games = self.games.as_deref().unwrap_or_default();
-        let rows: Vec<Row> = games.iter().map(|game| self.row(game)).collect();
-        let images = self.pictures.as_mut().and_then(|p| p.list(games));
-        let rows = (self.rows.as_ref() != Some(&rows)).then_some(rows);
-        if rows.is_some() {
-            self.rows.clone_from(&rows);
+        let view = View {
+            rows: self.rows(&runtimes),
+            common: self.player.runtime.clone(),
+            runtimes,
+            headset: self.headset.answer,
+            meta,
+            ..View::default()
+        };
+        let must_send = take(&mut self.must_send) | self.answered | !self.errors.is_empty();
+        if must_send || self.sent.as_ref() != Some(&view) {
+            let new = View {
+                answered: take(&mut self.answered),
+                errors: take(&mut self.errors),
+                ..view.clone()
+            };
+            self.sent = Some(view);
+            // The window may be gone already. Then `Quit` comes next.
+            let _ = self.window.clone().complete(Message::View(new));
         }
-        let log_name = shown_log(facts.sync == Sync::Failed);
-        let log = log_name.as_deref().map(log_end).unwrap_or_default();
-        let view = Box::into_raw(Box::new(View {
-            rows,
-            images,
-            lines: state_lines(&facts, self.language),
-            log_name,
-            log,
-            errors: std::mem::take(&mut self.errors),
-        }));
-        let sent =
-            unsafe { PostMessageW(Some(self.window), WM_APP, WPARAM(0), LPARAM(view as isize)) };
-        if sent.is_err() {
-            // SAFETY: nobody has got the pointer.
-            drop(unsafe { Box::from_raw(view) });
+        self.send_backdrops();
+    }
+
+    fn rows(&mut self, runtimes: &[Runtime]) -> Vec<Row> {
+        let file = |chosen: Option<&Path>| match chosen {
+            Some(file) => Some(file.to_owned()),
+            None => {
+                let mut all = runtimes.iter();
+                all.find(|r| r.is_default).map(|r| r.file.clone())
+            }
+        };
+        let player = &self.player;
+        let common = file(player.runtime.as_deref());
+        let games = self.games.iter().flatten();
+        let rows = games.map(|game| {
+            let memory = self.memory.get(&game.key);
+            let runtime = player.used_runtime(&game.key);
+            let is_common = match (file(runtime), &common) {
+                (Some(own), Some(common)) => is_same(&own, common),
+                (own, common) => own == *common,
+            };
+            Row {
+                key: game.key.clone(),
+                name: game.name.clone(),
+                added: game.library.is_none(),
+                state: game.state.clone(),
+                cover: self.pictures.as_mut().and_then(|p| p.cover(game)),
+                run: memory.map(|m| m.run.clone()).unwrap_or_default(),
+                runtime: runtime.map(Path::to_owned),
+                is_own: !is_common,
+                once: memory.and_then(|m| m.once.clone()),
+            }
+        });
+        rows.collect()
+    }
+
+    /// Gives the window what stands behind the open game, again when its cover changes.
+    fn send_backdrops(&mut self) {
+        let Some((key, made_from)) = &mut self.open else {
+            return;
+        };
+        let mut rows = self.sent.iter().flat_map(|view| &view.rows);
+        let cover = rows.find(|row| row.key == *key).map(|row| &row.cover);
+        let Some(Some(cover)) = cover.filter(|cover| *cover != made_from) else {
+            return;
+        };
+        *made_from = Some(cover.clone());
+        let mut games = self.games.iter().flatten();
+        let game = games.find(|game| game.key == *key);
+        let pictures: Option<[EncodedImage; BACKDROPS]> = game
+            .zip(self.pictures.as_mut())
+            .and_then(|(game, pictures)| pictures.backdrops(game));
+        if let Some(pictures) = pictures {
+            let message = Message::Backdrop(key.clone(), pictures);
+            let _ = self.window.clone().complete(message);
+        }
+    }
+
+    /// Takes the answer of the last question about the headset, and asks the next one when it is
+    /// time.
+    fn ask_for_headset(&mut self, runtimes: &[Runtime], problems: &mut Vec<String>) {
+        let common = self.player.runtime.as_deref();
+        let runtime = runtimes
+            .iter()
+            .find(|r| common.map_or(r.is_default, |common| is_same(&r.file, common)))
+            .filter(|runtime| runtime.library.is_some() && !self.is_high)
+            .map(|runtime| runtime.file.as_path());
+        if self.question.as_ref().map(|q| q.runtime.as_path()) != runtime {
+            // Its answer would be about another runtime.
+            self.question = None;
+        }
+        if let Some(code) = self.question.as_mut().and_then(Question::result) {
+            self.question = None;
+            self.headset_answered(runtime, code);
+        }
+        let now = Now {
+            runtime,
+            client_runs: runtime.is_some_and(|runtime| {
+                let runs = system::client_runs(runtime);
+                known(
+                    runs.map_err(|e| format!("cannot look for {runtime:?}: {e}")),
+                    problems,
+                )
+            }),
+            game_runs: self.memory.values().any(|memory| memory.run.is_running()),
+            is_active: is_active(),
+            is_asking: self.question.is_some(),
+        };
+        if self.headset.is_due(&now)
+            && let Some(runtime) = runtime
+        {
+            match Question::ask(runtime) {
+                Ok(question) => self.question = Some(question),
+                Err(e) => {
+                    write_file(LOG_ERROR, &format!("cannot start --headset: {e}"));
+                    self.headset_answered(Some(runtime), None);
+                }
+            }
+        }
+    }
+
+    fn headset_answered(&mut self, runtime: Option<&Path>, code: Option<i32>) {
+        if self.headset.takes(code) {
+            let (level, answer) = match self.headset.answer {
+                Some(true) => (LOG_INFO, "a headset is connected".to_owned()),
+                Some(false) => (LOG_INFO, "no headset is connected".to_owned()),
+                None => {
+                    let text = format!("the question failed ({code:?}), see {HEADSET_LOG}");
+                    (LOG_ERROR, text)
+                }
+            };
+            let runtime = runtime.unwrap_or(Path::new("")).display();
+            write_file(level, &format!("{runtime}: {answer}"));
         }
     }
 
@@ -303,15 +754,6 @@ impl Worker {
                 }
                 false
             }
-        }
-    }
-
-    fn row(&self, game: &Game) -> Row {
-        Row {
-            key: game.key.clone(),
-            name: game.name.clone(),
-            state: state_name(&game.state, self.language),
-            added: game.library.is_none(),
         }
     }
 
@@ -353,11 +795,15 @@ impl Worker {
                 _ => LOG_ERROR,
             };
             write_file(level, &format!("--sync ended with {result}"));
+            if level == LOG_ERROR {
+                let text = Label::SyncFailed.text(self.language);
+                self.errors.push(crate::with_log(text, self.language));
+            }
         }
     }
 }
 
-/// When `--sync` runs, and what its last result means.
+/// When `--sync` runs.
 #[derive(Default)]
 struct Schedule {
     /// Something changed since the last start of `--sync`.
@@ -384,15 +830,227 @@ impl Schedule {
         let again = steamvr_runs && self.result == Some(NOT_YET);
         std::mem::take(&mut self.wanted) || again
     }
+}
 
-    fn sync(&self) -> Sync {
-        match self.result {
-            Some(DONE) => Sync::Done,
-            None | Some(NOT_YET) if self.steamvr_ran => Sync::Waiting,
-            None | Some(NOT_YET) => Sync::Done,
-            Some(_) => Sync::Failed,
+/// One `--headset` that runs. It is ended when nobody waits for its answer any more.
+struct Question {
+    runtime: PathBuf,
+    child: Child,
+    since: Instant,
+}
+
+impl Question {
+    /// A process of its own, because the libraries of a runtime can crash and never leave.
+    fn ask(runtime: &Path) -> std::io::Result<Self> {
+        let mut program = Program::new(std::env::current_exe()?);
+        program.arg("--headset").env("XR_RUNTIME_JSON", runtime);
+        Ok(Self {
+            runtime: runtime.to_owned(),
+            child: program.spawn()?,
+            since: Instant::now(),
+        })
+    }
+
+    /// `None`: it still runs. The inner `None`: it has no exit code.
+    fn result(&mut self) -> Option<Option<i32>> {
+        match self.child.try_wait() {
+            Ok(None) if self.since.elapsed() < STALL_LIMIT => None,
+            Ok(status) => Some(status.and_then(|status| status.code())),
+            Err(_) => Some(None),
         }
     }
+}
+
+impl Drop for Question {
+    fn drop(&mut self) {
+        // Fails when it has ended already.
+        let _ = self.child.kill();
+    }
+}
+
+/// What decides whether to ask for the headset.
+struct Now<'a> {
+    /// The common runtime, if it can be asked.
+    runtime: Option<&'a Path>,
+    client_runs: bool,
+    /// One of our games.
+    game_runs: bool,
+    /// The player looks at our window. A question might disturb another program of the runtime.
+    is_active: bool,
+    is_asking: bool,
+}
+
+/// When we ask for the headset, and what we know of it.
+#[derive(Default)]
+struct Headset {
+    /// The passes since the last question. `None`: the next one is due as soon as it is allowed.
+    passes: Option<u32>,
+    answer: Option<bool>,
+    /// The runtime that `answer` is about.
+    runtime: Option<PathBuf>,
+    /// The answer that is in the log already. The outer `None`: none is.
+    logged: Option<Option<bool>>,
+}
+
+impl Headset {
+    /// So many passes lie between two questions.
+    const EVERY: u32 = 5;
+
+    /// Called once in each pass. `true` means that the question starts now.
+    fn is_due(&mut self, now: &Now) -> bool {
+        if self.runtime.as_deref() != now.runtime {
+            *self = Self {
+                runtime: now.runtime.map(Path::to_owned),
+                ..Self::default()
+            };
+        }
+        let passes = self.passes.take();
+        if now.runtime.is_none() || now.game_runs {
+            // While a game runs, the last answer stays.
+            return false;
+        }
+        if !now.client_runs {
+            // Asking would start it.
+            self.answer = None;
+            return false;
+        }
+        if !now.is_active {
+            return false;
+        }
+        let passes = passes.map_or(Self::EVERY, |passes| passes + 1);
+        let is_due = passes >= Self::EVERY && !now.is_asking;
+        self.passes = Some(if is_due { 0 } else { passes });
+        is_due
+    }
+
+    /// Takes the exit code of `--headset`. `true`: this belongs into the log, because it is another
+    /// answer than the last one there.
+    fn takes(&mut self, code: Option<i32>) -> bool {
+        self.answer = match code {
+            Some(crate::HEADSET_ON) => Some(true),
+            Some(crate::HEADSET_OUT) => Some(false),
+            _ => None,
+        };
+        self.logged.replace(self.answer) != Some(self.answer)
+    }
+}
+
+/// Is one of our windows the one that the player uses?
+fn is_active() -> bool {
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process)) };
+    process == std::process::id()
+}
+
+/// Waits for the launcher and tells the worker each time when its game has come a step further.
+fn watch(mut launcher: Child, events: Option<Events>, key: String, sender: Sender<Command>) {
+    let mut handles = vec![HANDLE(launcher.as_raw_handle())];
+    if let Some(events) = &events {
+        handles.extend(events.stages.iter().chain([&events.blocked]).map(|e| **e));
+    }
+    loop {
+        let signalled = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+        let index = signalled.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+        // The first one is the launcher. A larger number is an error, and then only its end counts.
+        if index == 0 || index >= handles.len() {
+            break;
+        }
+        handles.remove(index);
+        let _ = sender.send(Command::Look);
+    }
+    let code = match launcher.wait() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(e) => {
+            write_file(LOG_ERROR, &format!("cannot wait for the launcher: {e}"));
+            1
+        }
+    };
+    let (done, is_blocked) = events
+        .as_ref()
+        .map_or((0, false), |events| (events.done(), events.is_blocked()));
+    // Before the worker hears of the end: the names must be gone when the next start opens them.
+    drop(events);
+    let _ = sender.send(Command::Ended {
+        key,
+        code,
+        done,
+        is_blocked,
+    });
+}
+
+/// `None`: the game does not run.
+fn progress_of(game: &Game, problems: &mut Vec<String>) -> Option<Progress> {
+    if game.state != State::Ready {
+        return None;
+    }
+    running::progress(&game.exe, &game.folder).unwrap_or_else(|text| {
+        problems.push(text);
+        None
+    })
+}
+
+/// The state of a game after a look. `blocked` gives the reason and the log of a game that runs
+/// without OxiVR.
+fn next_run(
+    old: Run,
+    has_launcher: bool,
+    progress: Option<Progress>,
+    blocked: impl FnOnce() -> (String, Vec<LogLine>),
+) -> Run {
+    match (progress, old) {
+        (Some(progress), old) if progress.is_blocked && progress.done < 2 => {
+            if matches!(old, Run::Failed { still_runs, .. } if still_runs) {
+                return old;
+            }
+            let (reason, log) = blocked();
+            Run::Failed {
+                step: 1,
+                reason: Some(reason),
+                log,
+                still_runs: true,
+            }
+        }
+        (Some(progress), old) => {
+            let had_window = matches!(old, Run::Going { had_window, .. } if had_window);
+            Run::Going {
+                done: progress.done,
+                had_window: progress.has_window || had_window,
+            }
+        }
+        // `Ended` says how it went.
+        (None, old) if has_launcher => old,
+        // Nobody knows its exit code.
+        (None, old) if old.is_running() => Run::Idle,
+        (None, old) => old,
+    }
+}
+
+/// The end of every log that was written since then, without our own ones.
+fn lines_since(since: SystemTime) -> Vec<LogLine> {
+    let folder = log::folder().unwrap_or_default();
+    let own = crate::own_name();
+    let logs = fs::read_dir(&folder).into_iter().flatten().flatten();
+    let logs = logs.filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        program_of(&name).filter(|program| *program != own)?;
+        let path = folder.join(&name);
+        // The times in the list of a folder are old while a file is open.
+        let time = fs::metadata(&path).ok()?.modified().ok()?;
+        let read = || end_of_log(&path).unwrap_or_else(|e| format!("{name}: {e}"));
+        (time >= since).then(read)
+    });
+    let logs: Vec<String> = logs.collect();
+    let start = since.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let start = (start.as_secs() % 86_400) as u32;
+    log_lines(&logs, start, system::minutes_from_utc())
+}
+
+/// Notes a problem and goes on with the empty value.
+fn known<T: Default>(fact: Result<T, String>, problems: &mut Vec<String>) -> T {
+    fact.unwrap_or_else(|text| {
+        problems.push(text);
+        T::default()
+    })
 }
 
 enum NewName {
@@ -412,81 +1070,8 @@ fn new_name(game: &Game, text: &str) -> NewName {
     }
 }
 
-/// The state of the computer, without the result of `--sync`.
-fn facts(problems: &mut Vec<String>) -> Facts {
-    fn known<T>(fact: Result<T, String>, other: T, problems: &mut Vec<String>) -> T {
-        fact.unwrap_or_else(|text| {
-            problems.push(text);
-            other
-        })
-    }
-    Facts {
-        steamvr: known(system::steamvr(), SteamVr::Missing, problems),
-        runtime: known(system::runtime(), Runtime::None, problems),
-        meta: known(system::meta(), Meta::Missing, problems),
-        sync: Sync::Done,
-    }
-}
-
-/// The name of the log that helps the player most.
-fn shown_log(sync_failed: bool) -> Option<String> {
-    let folder = log::folder()?;
-    let logs = fs::read_dir(&folder)
-        .ok()?
-        .filter_map(|entry| {
-            let name = entry.ok()?.file_name().into_string().ok()?;
-            // The times in the list of a folder are old while a file is open.
-            let time = fs::metadata(folder.join(&name)).ok()?.modified().ok()?;
-            Some((name, time))
-        })
-        .collect();
-    let has_error = |name: &str| {
-        let log = fs::read(folder.join(name)).unwrap_or_default();
-        has_error(&String::from_utf8_lossy(&log))
-    };
-    log_to_show(logs, &crate::own_name(), sync_failed, has_error)
-}
-
-/// Does the log hold a line with the level "error"? The level follows the id of the thread.
-fn has_error(log: &str) -> bool {
-    log.lines().any(|line| {
-        let level = line.split_once(") ").map(|(_, rest)| rest);
-        level.is_some_and(|rest| rest.starts_with("error: "))
-    })
-}
-
-fn log_end(name: &str) -> String {
-    let read = || -> io::Result<Vec<u8>> {
-        let mut file = File::open(log::folder().unwrap_or_default().join(name))?;
-        let start = file.metadata()?.len().saturating_sub(LOG_END);
-        file.seek(SeekFrom::Start(start))?;
-        let mut end = Vec::new();
-        // A game may write faster than we read.
-        file.take(2 * LOG_END).read_to_end(&mut end)?;
-        if start > 0 {
-            // The first line is cut.
-            let line = end.iter().position(|&c| c == b'\n').map_or(0, |i| i + 1);
-            end.drain(..line);
-        }
-        Ok(end)
-    };
-    match read() {
-        Ok(end) => for_edit(&String::from_utf8_lossy(&end)),
-        Err(e) => e.to_string(),
-    }
-}
-
-/// An edit control wants `\r\n` and stops at a zero.
-fn for_edit(text: &str) -> String {
-    text.replace('\r', "")
-        .replace('\n', "\r\n")
-        .replace('\0', " ")
-}
-
 #[cfg(test)]
 mod tests {
-    use oxivr_library::games::State;
-
     use super::*;
 
     #[test]
@@ -496,26 +1081,21 @@ mod tests {
         assert!(schedule.is_due(true, false, false));
         assert!(!schedule.is_due(false, false, true));
         schedule.result = Some(NOT_YET);
-        assert!(schedule.sync() == Sync::Done);
         assert!(
             !schedule.is_due(false, false, false),
             "SteamVR does not run"
         );
 
         assert!(schedule.is_due(false, true, false), "SteamVR has started");
-        assert!(schedule.sync() == Sync::Waiting);
         schedule.result = Some(NOT_YET);
-        assert!(schedule.sync() == Sync::Waiting);
         assert!(schedule.is_due(false, true, false), "once in each pass");
         assert!(!schedule.is_due(false, true, true), "never two at once");
         schedule.result = Some(DONE);
-        assert!(schedule.sync() == Sync::Done);
         assert!(!schedule.is_due(false, true, false));
 
         assert!(schedule.is_due(true, true, false));
         assert!(!schedule.is_due(true, true, true), "never two at once");
         schedule.result = Some(FAILED);
-        assert!(schedule.sync() == Sync::Failed);
         assert!(
             schedule.is_due(false, true, false),
             "the change is not lost"
@@ -525,14 +1105,146 @@ mod tests {
             "a failure is not repeated"
         );
         assert!(!schedule.is_due(false, false, false));
-        assert!(schedule.sync() == Sync::Failed);
         assert!(
             schedule.is_due(false, true, false),
             "SteamVR has started again"
         );
-        // A crash of `--sync`.
-        schedule.result = Some(-1_073_741_819);
-        assert!(schedule.sync() == Sync::Failed);
+    }
+
+    fn now(runtime: &str) -> Now<'_> {
+        Now {
+            runtime: Some(Path::new(runtime)),
+            client_runs: true,
+            game_runs: false,
+            is_active: true,
+            is_asking: false,
+        }
+    }
+
+    #[test]
+    fn when_we_ask_for_the_headset() {
+        let mut headset = Headset::default();
+        let usual = now("a");
+        assert!(headset.is_due(&usual), "at once");
+        let passes = (0..12).filter(|_| headset.is_due(&usual)).count();
+        assert_eq!(passes, 2, "every fifth pass");
+        assert!(headset.is_due(&now("b")), "another runtime");
+        assert!(!headset.is_due(&now("b")));
+
+        for pause in [
+            Now {
+                client_runs: false,
+                ..now("b")
+            },
+            Now {
+                is_active: false,
+                ..now("b")
+            },
+            Now {
+                game_runs: true,
+                ..now("b")
+            },
+        ] {
+            assert!((0..12).all(|_| !headset.is_due(&pause)));
+            assert!(headset.is_due(&now("b")), "at once after it");
+            assert!(!headset.is_due(&now("b")));
+        }
+        let asking = Now {
+            is_asking: true,
+            ..now("b")
+        };
+        assert!((0..12).all(|_| !headset.is_due(&asking)), "never two");
+        assert!(headset.is_due(&now("b")));
+        let broken = Now {
+            runtime: None,
+            ..now("")
+        };
+        assert!((0..12).all(|_| !headset.is_due(&broken)));
+    }
+
+    #[test]
+    fn answers_about_the_headset() {
+        let mut headset = Headset::default();
+        headset.is_due(&now("a"));
+        assert!(headset.takes(Some(0)));
+        assert_eq!(headset.answer, Some(true));
+        assert!(!headset.takes(Some(0)), "one line for the same answer");
+        assert!(headset.takes(Some(1)));
+        assert_eq!(headset.answer, Some(false));
+        let game = Now {
+            game_runs: true,
+            client_runs: false,
+            ..now("a")
+        };
+        headset.is_due(&game);
+        assert_eq!(headset.answer, Some(false), "it stays during a game");
+
+        assert!(headset.takes(Some(2)));
+        assert_eq!(headset.answer, None);
+        // A crash, and one that was ended.
+        assert!(!headset.takes(Some(-1_073_741_819)));
+        assert!(!headset.takes(None), "three failures are one line");
+        assert!(headset.takes(Some(0)));
+        assert!(headset.takes(None), "a failure after a good answer");
+        headset.is_due(&now("b"));
+        assert!(headset.takes(None), "a failure of another runtime");
+
+        assert!(headset.takes(Some(0)));
+        let without_client = Now {
+            client_runs: false,
+            ..now("b")
+        };
+        headset.is_due(&without_client);
+        assert_eq!(headset.answer, None);
+    }
+
+    #[test]
+    fn a_game_from_look_to_look() {
+        let progress = |done, is_blocked, has_window| {
+            Some(Progress {
+                done,
+                is_blocked,
+                has_window,
+            })
+        };
+        let going = |done, had_window| Run::Going { done, had_window };
+        let failed = |still_runs| Run::Failed {
+            step: 1,
+            reason: Some("why".to_owned()),
+            log: Vec::new(),
+            still_runs,
+        };
+        let next = |old: Run, has_launcher, progress| {
+            next_run(old, has_launcher, progress, || {
+                ("why".to_owned(), Vec::new())
+            })
+        };
+
+        let run = next(Run::STARTED, true, None);
+        assert_eq!(run, Run::STARTED, "the launcher has not made the game yet");
+        let run = next(run, true, progress(1, false, true));
+        assert_eq!(run, going(1, true));
+        let run = next(run, true, progress(2, false, false));
+        assert_eq!(run, going(2, true), "it had a window");
+        // The launcher tells the end of its game itself.
+        assert_eq!(next(run.clone(), true, None), run);
+        // Without a launcher, nobody can tell how it went.
+        assert_eq!(next(run, false, None), Run::Idle);
+
+        // A game that somebody else started, after a run that failed.
+        let run = next(failed(false), false, progress(1, false, false));
+        assert_eq!(run, going(1, false));
+        assert_eq!(next(failed(false), false, None), failed(false));
+
+        let run = next(Run::STARTED, true, progress(1, true, true));
+        assert_eq!(run, failed(true));
+        assert!(run.is_running() && run.is_played());
+        assert_eq!(next(run.clone(), true, progress(1, true, false)), run);
+        assert_eq!(next(run, false, None), Run::Idle);
+        // Another program of the game was blocked, but the game has OxiVR.
+        let run = next(Run::STARTED, true, progress(2, true, false));
+        assert_eq!(run, going(2, false));
+        assert!(!run.is_played() && !failed(false).is_running());
     }
 
     #[test]
@@ -554,21 +1266,5 @@ mod tests {
         }
         assert!(matches!(new_name(&game, "Mine "), NewName::Same));
         assert!(matches!(new_name(&game, " Żółw "), NewName::Own(name) if name == "Żółw"));
-    }
-
-    #[test]
-    fn errors_in_a_log() {
-        assert!(has_error(
-            "12:00:00.000 UTC ThreadId(1) info: a\n12:00:00.001 UTC ThreadId(12) error: b\n"
-        ));
-        assert!(!has_error(
-            "12:00:00.000 UTC ThreadId(1) info: exit code (0) error: none\n"
-        ));
-        assert!(!has_error(""));
-    }
-
-    #[test]
-    fn text_for_the_log_field() {
-        assert_eq!(for_edit("a\nb\r\nc\0d"), "a\r\nb\r\nc d");
     }
 }

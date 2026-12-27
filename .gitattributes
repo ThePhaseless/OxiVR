@@ -1,1 +1,4 @@
 * text=auto eol=lf
+# Microsoft's texts keep their bytes.
+ci/windows-app-sdk/license.txt -text
+ci/windows-app-sdk/NOTICE.txt -text

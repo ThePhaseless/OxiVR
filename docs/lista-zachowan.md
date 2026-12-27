@@ -5,7 +5,7 @@ Lista zbiera rodzaje zachowań, które gra widzi przez LibOVR, i testy, które j
 Jak czytać kolumnę „Testy”:
 
 - `core/…` i `picture/…` to grupy testów gry testowej. GitHub Actions uruchamia je na udawanych goglach we wszystkich czterech bibliotekach graficznych. Grupy z nazwą biblioteki działają tylko w niej.
-- `swap::…`, `library::…`, `xr::…` i `graphics::…` to testy całości z `crates/oxivr-testgame/tests/e2e`. Testy `library::…` biorą zmyślone biblioteki gier i zmyślony SteamVR.
+- `swap::…`, `library::…`, `window::…`, `xr::…`, `runtime::…` i `graphics::…` to testy całości z `crates/oxivr-testgame/tests/e2e`. Testy `library::…` i `window::…` biorą zmyślone biblioteki gier i zmyślony SteamVR. Testy `window::…` i `runtime::…` używają okna tak jak gracz, a `runtime::…` uruchamiają z niego gry na udawanych goglach.
 - Pozostałe nazwy to testy pojedynczych reguł. Pierwsza część nazwy to plik.
 - „człowiek” oznacza, że resztę może ocenić tylko osoba w goglach albo z prawdziwą kartą graficzną. Kroki są w [README](../README.md#próba-na-goglach), a dla ostatniej tabeli w [próbie listy gier](../README.md#próba-listy-gier).
 
@@ -267,8 +267,8 @@ Test `every_behaviour_names_its_tests` pilnuje, żeby każda nazwa z listy istni
 | Gra przeniesiona, zaktualizowana i usunięta | `library::follows_the_disk`, `games::removed_and_moved` |
 | Aplikacja Mety właśnie zapisuje dane gry | `library::locked_manifest_keeps_the_game`, `games::broken_manifest`, `manifest::broken_json` |
 | Otwarte okno nie blokuje aktualizacji gry | `library::locked_manifest_keeps_the_game` |
-| Nazwa gry, także zmieniona przez gracza | `library::window`, `games::a_library`, `system::programs`, `worker::names_of_the_player`, człowiek |
-| Gra dodana i usunięta przez gracza | `library::window`, `games::added_games`, `files::player_data_comes_back` |
+| Nazwa gry, także zmieniona przez gracza | `window::add_rename_remove`, `window::keyboard`, `games::a_library`, `system::programs`, `worker::names_of_the_player`, człowiek |
+| Gra dodana i usunięta przez gracza | `window::add_rename_remove`, `games::added_games`, `files::player_data_comes_back` |
 | Uszkodzony plik z nazwami i dodanymi grami nie kasuje niczego | `library::broken_player_file_changes_nothing`, `files::broken_player_data_is_kept` |
 | Plik zajęty przez inny program przy zapisie | `files::an_open_file_is_busy`, `sync::a_busy_file_is_tried_again`, `files::replaces_a_file` |
 | Wpisy w bibliotece SteamVR: nazwa, okładka, stały klucz, bez ścieżki i argumentów gry | `library::finds_games_and_registers`, `steamvr::entries`, `games::keys`, człowiek |
@@ -276,14 +276,27 @@ Test `every_behaviour_names_its_tests` pilnuje, żeby każda nazwa z listy istni
 | SteamVR włączony po otwarciu okna dostaje gry bez kliknięcia | `library::registers_a_starting_steamvr`, `worker::when_sync_runs`, człowiek |
 | Gra z biblioteki dostaje OxiVR i swoje argumenty bez zmian | `library::library_game_gets_the_swap` |
 | Gra bez LibOVR uruchamia się tak samo, a OxiVR nic w niej nie robi | `library::game_without_libovr`, człowiek |
-| Jedna kopia gry, także po podwójnym kliknięciu i po zabiciu programu startowego | `library::one_running_copy`, `launch::a_job_name_is_taken_until_it_is_closed`, `names::names_of_a_running_game`, `system::file_ids`, człowiek |
-| Program z innego folderu, który gra zostawiła, nie blokuje następnego uruchomienia | `library::other_programs_do_not_block`, `launch::only_programs_of_the_folder_count`, `names::programs_of_a_folder` |
+| Jedna kopia gry, także po podwójnym kliknięciu i po zabiciu programu startowego | `library::one_running_copy`, `window::one_click_starts`, `launch::a_job_name_is_taken_until_it_is_closed`, `names::names_of_a_running_game`, `system::file_ids`, człowiek |
+| Program z innego folderu, który gra zostawiła, nie blokuje następnego uruchomienia | `library::other_programs_do_not_block`, `running::only_programs_of_the_folder_count`, `names::programs_of_a_folder` |
 | Nieudany start daje komunikat, wpis w dzienniku i zwalnia SteamVR | `library::failed_starts_are_shown`, `texts::problems`, człowiek |
-| Gra, do której OxiVR nie może wejść, także za programem startowym | `library::failed_starts_are_shown`, `library::blocked_behind_a_starter` |
-| Stan SteamVR, środowiska OpenXR i oprogramowania Mety | `library::state_display`, `texts::state_of_the_system`, `system::running`, człowiek |
-| Okno: lista, obrazki, przyciski i jedna kopia okna | `library::window`, `pictures::a_picture_for_every_game`, `pictures::keeps_the_shape` |
-| Dziennik w oknie to dziennik gry, a nie programu startowego | `library::window`, `files::which_log`, `worker::errors_in_a_log`, `worker::text_for_the_log_field` |
-| Obsługa okna z klawiatury i nazwy dla czytnika ekranu | `library::keyboard`, `library::window`, `texts::access_keys_are_unique` |
+| Gra, do której OxiVR nie może wejść, także za programem startowym | `library::failed_starts_are_shown`, `library::blocked_behind_a_starter`, `window::failed_start` |
+| Lista środowisk OpenXR: nazwy, kolejność, znak domyślnego w Windows, zepsute i usunięte | `window::runtimes`, `runtimes::known_runtimes`, `runtimes::what_a_list_shows`, `texts::texts_of_the_window`, człowiek |
+| Wybór środowiska: wspólny, dla jednej gry i na jeden start, także przy ponowieniu | `window::runtimes`, `window::retry_keeps_the_runtime`, `library::runtime_of_a_start` |
+| Środowisko gry uruchomionej z biblioteki SteamVR i gry z uprawnieniami administratora | `library::runtime_of_a_start`, człowiek |
+| Stan oprogramowania Mety | `window::meta`, `system::running`, człowiek |
+| Gra startuje także bez oprogramowania Mety | `library::without_metas_library`, człowiek |
+| Środowisko OpenXR, którego biblioteka ma nazwę albo miejsce LibOVR, dostaje swój plik, a gra dostaje OxiVR | `runtime::a_runtime_with_the_name_of_libovr`, `runtime::a_runtime_in_the_very_place_that_games_ask`, `swap::callers_on_the_stack` |
+| Okno: półka z okładkami i znaczkami, dwa motywy, wąskie okno i jedna kopia okna | `window::shelf`, `pictures::a_picture_for_every_game`, `pictures::covers_the_whole_area`, `layout::tiles`, człowiek |
+| Zamknięcie okna z otwartą listą zapisuje ostatnią zmianę | `window::closes_with_an_open_list` |
+| Dziennik w oknie to końcówka dzienników z tego startu, bez własnych dzienników okna; bardzo długi nie zatrzymuje okna ani nie powiększa karty | `window::failed_start`, `window::long_log`, `files::lines_of_two_logs`, `files::lines_from_before_the_start_come_first`, `files::only_the_end_of_a_log_is_read`, `files::logs_of_single_processes` |
+| Obsługa okna z klawiatury i nazwy dla czytnika ekranu | `window::keyboard`, `texts::texts_of_the_window` |
+| Kroki startu gry aż do obrazu w goglach | `window::steps_of_a_game_that_loads_libovr`, `runtime::steps_to_the_picture`, `start::nothing_is_drawn_ahead`, `swap::stages_are_told_once` |
+| Kroki i koniec gry, którą uruchomił ktoś inny albo której program startowy zniknął | `window::steps_without_the_launcher`, `worker::a_game_from_look_to_look` |
+| Nieudany start w oknie: krok, przyczyna, dziennik, kopiowanie i ponowienie, bez osobnego komunikatu | `window::failed_start`, `window::game_that_ends_at_once`, `start::a_launcher_that_started_nothing` |
+| Zabicie gry: jedno kliknięcie bez okna gry, dwa z oknem; inne programy działają dalej, a następny start jest bezpieczny | `window::kill`, `window::kill_ends_one_run_only` |
+| Windows nie pozwala zakończyć gry | `window::kill_that_windows_refuses` |
+| Pytanie o gogle: kiedy pada, co znaczy odpowiedź i kiedy trafia do dziennika | `runtime::headset`, `window::headset_question_that_fails`, `worker::when_we_ask_for_the_headset`, `worker::answers_about_the_headset`, `runtimes::folder_of_a_client` |
+| Stare dzienniki znikają, a pięćdziesiąt najnowszych zostaje | `window::old_logs`, `files::old_logs_go` |
 | Teksty po polsku i angielsku według języka Windows | `texts::languages`, `texts::texts_of_the_window`, `texts::problems` |
 
 ## Czego nie sprawdza żaden test

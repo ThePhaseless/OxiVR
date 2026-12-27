@@ -1,6 +1,7 @@
-//! The list of games, their start, the window and SteamVR's library.
+//! The list of games, their start and SteamVR's library.
 //!
-//! Meta's libraries are found only through the registry of the user, so these tests write there.
+//! Meta's libraries are found only through the registry of the user, and the OpenXR runtimes only
+//! through the one of the machine, so these tests write there.
 
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
@@ -19,15 +20,17 @@ use windows::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
     TerminateJobObject,
 };
-use windows::Win32::UI::Controls::LVM_GETEDITCONTROL;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_F2, VK_RETURN, VK_TAB};
-use windows::Win32::UI::WindowsAndMessaging::IDYES;
-use windows::core::{HSTRING, Owned};
+use windows::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+};
+use windows::core::{HSTRING, Owned, w};
 
-use crate::run::{Decoy, folder, library_folder, oculus, read, target};
-use crate::screen::{Picture, Reader, Window, has_oxivr, image_path, wait};
+use crate::run::{Decoy, assert_passed, folder, library_folder, oculus, read, target};
+use crate::screen::{Window, has_oxivr, image_path, wait};
+use crate::window::App;
 
 const LIBRARIES: &str = r"HKCU\Software\Oculus VR, LLC\Oculus\Libraries";
+const OPENXR: &str = r"HKLM\SOFTWARE\Khronos\OpenXR\1";
 const APP_KEY: &str = "STEAMVR_APPKEY";
 /// The first words of the file that lists the calls of the stand-in for SteamVR.
 const INIT: &str = "VR_InitInternal2";
@@ -35,17 +38,17 @@ const ADD: &str = "AddApplicationManifest";
 const CANCEL: &str = "CancelApplicationLaunch";
 
 /// Copies the file and makes the folders above the copy.
-fn copy(from: &Path, to: &Path) {
+pub fn copy(from: &Path, to: &Path) {
     fs::create_dir_all(to.parent().unwrap()).unwrap();
     fs::copy(from, to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
 }
 
-fn write(file: &Path, content: impl AsRef<[u8]>) {
+pub fn write(file: &Path, content: impl AsRef<[u8]>) {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(file, content).unwrap();
 }
 
-fn delete(folder: &Path) {
+pub fn delete(folder: &Path) {
     if folder.exists() {
         fs::remove_dir_all(folder).unwrap();
     }
@@ -56,7 +59,7 @@ fn is_below(file: &Path, folder: &Path) -> bool {
     file.starts_with(fs::canonicalize(folder).unwrap())
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub fn same_file(a: &Path, b: &Path) -> bool {
     fs::canonicalize(a).unwrap() == fs::canonicalize(b).unwrap()
 }
 
@@ -72,17 +75,51 @@ fn volume_path(folder: &Path) -> String {
 }
 
 #[track_caller]
-fn exit_code(program: &mut Child) -> i32 {
+pub fn exit_code(program: &mut Child) -> i32 {
     let status = wait("the end of a program", || program.try_wait().unwrap());
     status.code().unwrap()
 }
 
-/// A made-up computer of a player: SteamVR, Meta's libraries and our data folder.
-struct Sandbox {
+/// Runs `reg` on the 64-bit registry.
+#[track_caller]
+fn reg(arguments: &[&str]) {
+    let mut command = Command::new("reg");
+    let done = command.args(arguments).args(["/f", "/reg:64"]).output();
+    let done = done.unwrap();
+    assert!(done.status.success(), "{arguments:?}: {done:?}");
+}
+
+/// The manifest of the OpenXR runtime that Windows uses.
+fn active_runtime() -> Option<String> {
+    let mut text = [0u16; 1024];
+    let mut size = size_of_val(&text) as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SOFTWARE\Khronos\OpenXR\1"),
+            w!("ActiveRuntime"),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some(text.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    // Without a runtime there is no such value.
+    result.ok().ok()?;
+    let end = text.iter().position(|&c| c == 0).unwrap();
+    Some(String::from_utf16(&text[..end]).unwrap())
+}
+
+/// A made-up computer of a player: SteamVR, Meta's libraries, OpenXR runtimes and our data folder.
+pub struct Sandbox {
     /// `LOCALAPPDATA`. CI uploads it, so it holds only small files.
-    data: PathBuf,
+    pub data: PathBuf,
     /// Everything else
-    big: PathBuf,
+    pub big: PathBuf,
+    /// The manifests that are in the registry only for this test
+    runtimes: RefCell<Vec<PathBuf>>,
+    /// The runtime that Windows used before the test
+    old_runtime: Option<String>,
     /// More variables for the programs
     environment: RefCell<Vec<(&'static str, String)>>,
     /// Every program of the test. It ends them all, also after a failure.
@@ -90,7 +127,7 @@ struct Sandbox {
 }
 
 impl Sandbox {
-    fn new(test: &str) -> Self {
+    pub fn new(test: &str) -> Self {
         assert_eq!(
             std::env::var("GITHUB_ACTIONS").as_deref(),
             Ok("true"),
@@ -112,6 +149,8 @@ impl Sandbox {
         let sandbox = Self {
             data: folder(test),
             big: library_folder(test),
+            runtimes: RefCell::default(),
+            old_runtime: active_runtime(),
             environment: RefCell::default(),
             job,
         };
@@ -138,15 +177,13 @@ impl Sandbox {
     }
 
     /// Starts a program with the name of SteamVR's server.
-    // The job of the sandbox ends it.
-    #[allow(clippy::zombie_processes)]
     fn start_steamvr(&self) {
         let server = self.steamvr().join(r"bin\win64\vrserver.exe");
         copy(&target().join("oxivr-testgame.exe"), &server);
-        self.start(self.command(&server).arg("--plain"));
+        self.start_beside(self.command(&server).arg("--plain"));
     }
 
-    fn set(&self, name: &'static str, value: &str) {
+    pub fn set(&self, name: &'static str, value: &str) {
         self.environment.borrow_mut().push((name, value.to_owned()));
     }
 
@@ -156,24 +193,54 @@ impl Sandbox {
     }
 
     /// Makes an empty library and enters it into the registry.
-    fn library(&self, id: &str, root: &Path) -> PathBuf {
+    pub fn library(&self, id: &str, root: &Path) -> PathBuf {
         for folder in ["Manifests", "Software"] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
-        let key = format!(r"{LIBRARIES}\{id}");
-        let path = volume_path(root);
-        let added = Command::new("reg")
-            .args([
-                "add", &key, "/v", "Path", "/t", "REG_SZ", "/d", &path, "/f", "/reg:64",
-            ])
-            .output()
-            .unwrap();
-        assert!(added.status.success(), "{added:?}");
+        self.enter_library(id, &volume_path(root));
         root.to_owned()
     }
 
+    fn enter_library(&self, id: &str, path: &str) {
+        let key = format!(r"{LIBRARIES}\{id}");
+        reg(&["add", &key, "/v", "Path", "/t", "REG_SZ", "/d", path]);
+    }
+
+    /// From now on this library is on a disk that is not there.
+    pub fn unplug(&self, id: &str) {
+        let away = r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\Games";
+        self.enter_library(id, away);
+    }
+
+    pub fn runtime_folder(&self, name: &str) -> PathBuf {
+        self.big.join("runtimes").join(name)
+    }
+
+    /// Makes an OpenXR runtime with this library and enters it into the registry. Returns its
+    /// manifest, which has a folder of its own.
+    pub fn runtime(&self, name: &str, library: &Path) -> PathBuf {
+        let file = self.runtime_folder(name).join("runtime.json");
+        let manifest = json!({
+            "file_format_version": "1.0.0",
+            "runtime": { "name": name, "library_path": library },
+        });
+        write(&file, manifest.to_string());
+        let key = format!(r"{OPENXR}\AvailableRuntimes");
+        let value = file.to_str().unwrap();
+        reg(&["add", &key, "/v", value, "/t", "REG_DWORD", "/d", "0"]);
+        self.runtimes.borrow_mut().push(file.clone());
+        file
+    }
+
+    /// Makes this the runtime that Windows uses.
+    pub fn default_runtime(&self, manifest: &Path) {
+        let file = manifest.to_str().unwrap();
+        let name = "ActiveRuntime";
+        reg(&["add", OPENXR, "/v", name, "/t", "REG_SZ", "/d", file]);
+    }
+
     /// Puts a copy of the test game into the library. Returns its exe.
-    fn install(&self, library: &Path, name: &str, launch: &str, parameters: &str) -> PathBuf {
+    pub fn install(&self, library: &Path, name: &str, launch: &str, parameters: &str) -> PathBuf {
         let exe = library.join("Software").join(name).join(launch);
         copy(&target().join("oxivr-testgame.exe"), &exe);
         write_manifest(
@@ -186,7 +253,7 @@ impl Sandbox {
         exe
     }
 
-    fn command(&self, program: &Path) -> Command {
+    pub fn command(&self, program: &Path) -> Command {
         let mut command = Command::new(program);
         for name in [APP_KEY, "OXIVR_TEST_OPENVR_MODE", "XR_RUNTIME_JSON"] {
             command.env_remove(name);
@@ -198,7 +265,7 @@ impl Sandbox {
         command
     }
 
-    fn start(&self, command: &mut Command) -> Child {
+    pub fn start(&self, command: &mut Command) -> Child {
         let output = self.data.join("output.txt");
         let output = File::options().create(true).append(true).open(output);
         let output = output.unwrap();
@@ -212,9 +279,28 @@ impl Sandbox {
         child
     }
 
+    /// Starts a program that the job of the sandbox ends later.
+    #[allow(clippy::zombie_processes)]
+    pub fn start_beside(&self, command: &mut Command) {
+        self.start(command);
+    }
+
     /// Starts a game like SteamVR and the window do.
     fn start_game(&self, key: &str) -> Child {
         self.start_game_with(target(), key)
+    }
+
+    /// The same program for an ordinary user, while the tests have administrator rights.
+    pub fn as_user(&self, program: &Path) -> Command {
+        let mut command = self.command(&target().join("oxivr-testgame.exe"));
+        command.arg("--as-user").arg(program);
+        command
+    }
+
+    /// Starts a game for an ordinary user, but not from the window.
+    pub fn launch_game(&self, key: &str) {
+        let launcher = target().join("oxivr-launch.exe");
+        self.start_beside(self.as_user(&launcher).args(["--game", key]));
     }
 
     fn start_game_with(&self, programs: &Path, key: &str) -> Child {
@@ -223,13 +309,13 @@ impl Sandbox {
     }
 
     /// Runs `--sync` and returns its exit code.
-    fn sync(&self) -> i32 {
+    pub fn sync(&self) -> i32 {
         let app = target().join("oxivr-app.exe");
         exit_code(&mut self.start(self.command(&app).arg("--sync")))
     }
 
     /// The running programs of the test with this file name.
-    fn programs(&self, name: &str) -> Vec<u32> {
+    pub fn programs(&self, name: &str) -> Vec<u32> {
         let named = |&id: &u32| {
             image_path(id).is_some_and(|exe| exe.file_name().unwrap().eq_ignore_ascii_case(name))
         };
@@ -264,7 +350,7 @@ impl Sandbox {
     }
 
     /// The visible windows of our programs with this class.
-    fn windows(&self, class: &str) -> Vec<Window> {
+    pub fn windows(&self, class: &str) -> Vec<Window> {
         let programs = self.processes();
         let mut windows = Window::all();
         windows.retain(|window| window.class() == class && programs.contains(&window.process()));
@@ -272,7 +358,7 @@ impl Sandbox {
     }
 
     /// The windows of the games, without the one of the made-up `vrserver.exe`.
-    fn games(&self) -> Vec<Window> {
+    pub fn games(&self) -> Vec<Window> {
         let servers = self.programs("vrserver.exe");
         let mut games = self.windows("oxivr-plain");
         games.retain(|game| !servers.contains(&game.process()));
@@ -280,12 +366,12 @@ impl Sandbox {
     }
 
     #[track_caller]
-    fn wait_for_game(&self) -> Window {
+    pub fn wait_for_game(&self) -> Window {
         wait("the window of the game", || self.games().first().copied())
     }
 
     /// The open messages of our programs.
-    fn messages(&self) -> Vec<Window> {
+    pub fn messages(&self) -> Vec<Window> {
         let mut messages = self.windows("#32770");
         messages.retain(|message| message.text() == "OxiVR");
         messages
@@ -328,11 +414,11 @@ impl Sandbox {
         log
     }
 
-    fn own_file(&self, name: &str) -> PathBuf {
+    pub fn own_file(&self, name: &str) -> PathBuf {
         self.data.join("OxiVR").join(name)
     }
 
-    fn log_names(&self, start: &str) -> Vec<String> {
+    pub fn log_names(&self, start: &str) -> Vec<String> {
         // Before the first log there is no folder.
         let logs = fs::read_dir(self.own_file("logs")).into_iter().flatten();
         logs.map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -341,7 +427,7 @@ impl Sandbox {
     }
 
     /// The text of all logs whose name starts like this.
-    fn logs(&self, start: &str) -> String {
+    pub fn logs(&self, start: &str) -> String {
         let folder = self.own_file("logs");
         let names = self.log_names(start);
         names.iter().map(|name| read(&folder, name)).collect()
@@ -389,10 +475,23 @@ impl Drop for Sandbox {
         while !self.processes().is_empty() && begin.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(20));
         }
+        let reg = |arguments: &[&str]| {
+            let mut command = Command::new("reg");
+            let _ = command.args(arguments).args(["/f", "/reg:64"]).output();
+        };
+        for file in self.runtimes.take() {
+            let key = format!(r"{OPENXR}\AvailableRuntimes");
+            reg(&["delete", &key, "/v", file.to_str().unwrap()]);
+        }
+        let name = "ActiveRuntime";
+        if active_runtime() != self.old_runtime {
+            match &self.old_runtime {
+                Some(file) => reg(&["add", OPENXR, "/v", name, "/t", "REG_SZ", "/d", file]),
+                None => reg(&["delete", OPENXR, "/v", name]),
+            }
+        }
         // Without a library in this test there is no such key.
-        let _ = Command::new("reg")
-            .args(["delete", LIBRARIES, "/f", "/reg:64"])
-            .output();
+        reg(&["delete", LIBRARIES]);
     }
 }
 
@@ -401,116 +500,6 @@ fn write_manifest(library: &Path, manifest: Value) {
     let name = manifest["canonicalName"].as_str().unwrap();
     let file = library.join("Manifests").join(format!("{name}.json"));
     write(&file, manifest.to_string());
-}
-
-/// Our window.
-struct App {
-    program: Child,
-    frame: Window,
-    reader: Reader,
-}
-
-impl App {
-    #[track_caller]
-    fn open(sandbox: &Sandbox) -> Self {
-        let program = sandbox.start(&mut sandbox.command(&target().join("oxivr-app.exe")));
-        let frame = wait("the window", || sandbox.windows("OxiVR").first().copied());
-        Self {
-            program,
-            frame,
-            reader: Reader::new(),
-        }
-    }
-
-    #[track_caller]
-    fn close(mut self) {
-        self.frame.close();
-        assert_eq!(exit_code(&mut self.program), 0);
-    }
-
-    fn list(&self) -> Window {
-        self.frame.child("SysListView32")
-    }
-
-    fn log(&self) -> Window {
-        self.frame.child("Edit")
-    }
-
-    /// The names as a screen reader gets them, and the states. `None` while the list changes.
-    fn rows(&self) -> Option<Vec<(String, String)>> {
-        let names = self.reader.rows(self.list())?.into_iter().enumerate();
-        names
-            .map(|(row, name)| Some((name, self.list().cell(row, 1)?)))
-            .collect()
-    }
-
-    #[track_caller]
-    fn wait_for_rows(&self, rows: &[(&str, &str)]) {
-        let mut last = None;
-        let begin = Instant::now();
-        while begin.elapsed() < Duration::from_secs(60) {
-            last = self.rows().or(last);
-            let shown = last.iter().flatten();
-            if shown
-                .map(|(name, state)| (name.as_str(), state.as_str()))
-                .eq(rows.iter().copied())
-            {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        panic!("the list shows {last:?}, not {rows:?}");
-    }
-
-    /// Waits until the line about SteamVR, OpenXR or Meta's software has these words.
-    #[track_caller]
-    fn wait_for_line(&self, line: usize, words: &str) {
-        let texts = self.frame.children().into_iter();
-        let line = texts.filter(|text| text.class() == "Static").nth(line);
-        let line = line.unwrap();
-        wait(&format!("the line with: {words}"), || {
-            line.text().contains(words).then_some(())
-        });
-    }
-
-    fn select(&self, name: &str) {
-        self.reader.select(self.list(), name);
-    }
-
-    #[track_caller]
-    fn click(&self, button: &str) {
-        self.reader.click(self.frame, button);
-    }
-
-    /// The open field for a new name.
-    #[track_caller]
-    fn name_field(&self) -> Window {
-        wait("the field for the name", || {
-            let field = Window::from_message(self.list().ask(LVM_GETEDITCONTROL, 0, 0)?)?;
-            (self.frame.focus() == Some(field)).then_some(field)
-        })
-    }
-
-    /// Types a name into the open field and ends with Enter or Esc.
-    #[track_caller]
-    fn type_name(&self, name: &str, is_kept: bool) {
-        let field = self.name_field();
-        field.type_text(name);
-        wait("the typed name", || (field.text() == name).then_some(()));
-        self.frame
-            .press(if is_kept { VK_RETURN } else { VK_ESCAPE });
-        wait("the end of the field", || (!field.exists()).then_some(()));
-    }
-
-    /// Presses Tab and returns the control that gets the focus.
-    #[track_caller]
-    fn tab(&self) -> Window {
-        let last = wait("a control with the focus", || self.frame.focus());
-        self.frame.press(VK_TAB);
-        wait("another control with the focus", || {
-            self.frame.focus().filter(|&next| next != last)
-        })
-    }
 }
 
 /// A disk in a file, which can be plugged in and out.
@@ -636,22 +625,7 @@ fn finds_games_and_registers() {
 
     // A library that cannot be read does not hide the others.
     let broken = format!(r"{LIBRARIES}\broken");
-    let added = Command::new("reg")
-        .args([
-            "add",
-            &broken,
-            "/v",
-            "Path",
-            "/t",
-            "REG_DWORD",
-            "/d",
-            "1",
-            "/f",
-            "/reg:64",
-        ])
-        .output()
-        .unwrap();
-    assert!(added.status.success(), "{added:?}");
+    reg(&["add", &broken, "/v", "Path", "/t", "REG_DWORD", "/d", "1"]);
 
     let code = sandbox.sync();
     let log = sandbox.logs("oxivr-");
@@ -772,9 +746,9 @@ fn locked_manifest_keeps_the_game() {
     assert_eq!(sandbox.sync(), 0);
     assert_eq!(sandbox.keys(), ["oxivr.game.a-game"]);
     let app = App::open(&sandbox);
-    app.wait_for_rows(&[("A Game", "being updated")]);
+    app.wait_for_rows(&[("A Game", "Being updated")]);
     drop(lock);
-    app.wait_for_rows(&[("A Game", "ready")]);
+    app.wait_for_rows(&[("A Game", "")]);
 
     // Windows refuses this as long as anybody has a file of the folder open.
     let folder = library.join(r"Software\a-game");
@@ -784,7 +758,7 @@ fn locked_manifest_keeps_the_game() {
     });
     app.wait_for_rows(&[]);
     fs::rename(&other, &folder).unwrap();
-    app.wait_for_rows(&[("A Game", "ready")]);
+    app.wait_for_rows(&[("A Game", "")]);
     app.close();
 }
 
@@ -856,17 +830,11 @@ fn registers_a_starting_steamvr() {
     let sandbox = Sandbox::new("registers_a_starting_steamvr");
     sandbox.set_mode("late");
     let app = App::open(&sandbox);
-    app.wait_for_line(0, "SteamVR: installed, not running.");
     // The first try, which the window makes without SteamVR too.
     wait("the first call", || {
         (sandbox.call_names() == [INIT]).then_some(())
     });
     sandbox.start_steamvr();
-    app.wait_for_line(0, "SteamVR: running. OxiVR is still connecting to it.");
-    app.wait_for_line(
-        0,
-        "SteamVR: running. The list of games there is up to date.",
-    );
     let expected = [
         INIT,
         INIT,
@@ -876,7 +844,12 @@ fn registers_a_starting_steamvr() {
         "SetApplicationAutoLaunch",
         "VR_ShutdownInternal",
     ];
+    wait("the list of games in SteamVR", || {
+        (sandbox.call_names().len() >= expected.len()).then_some(())
+    });
     assert_eq!(sandbox.call_names(), expected);
+    // SteamVR that is only starting is no failure for the player.
+    assert_eq!(app.error(), None);
     // Many tries, but one log of them and one of the window.
     assert_eq!(sandbox.log_names("oxivr-sync"), ["oxivr-sync.log"]);
     assert!(sandbox.log_names("oxivr-app").len() <= 1);
@@ -1140,201 +1113,128 @@ fn blocked_behind_a_starter() {
     assert_eq!(exit_code(&mut launcher), 0);
 }
 
+/// Which OpenXR runtime a start uses, from the log of the launcher and the variables of the game.
 #[test]
 #[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
-fn state_display() {
-    let sandbox = Sandbox::new("state_display");
-    // Tests that need this folder make it again.
-    let runtime = oculus().join(r"Support\oculus-runtime");
-    delete(&runtime);
-    fs::remove_file(sandbox.steamvr_paths()).unwrap();
+fn runtime_of_a_start() {
+    const KEY: &str = "oxivr.game.a-game";
+    let sandbox = Sandbox::new("runtime_of_a_start");
+    let library = sandbox.library("first", &sandbox.big.join("first"));
+    // Windows' own command line is a game that writes its variables into a file.
+    let variables = sandbox.data.join("variables.txt");
+    let parameters = format!(r#"/c set > "{}""#, variables.display());
+    let game = sandbox.install(&library, "a-game", "Game.exe", &parameters);
+    copy(Path::new(r"C:\Windows\System32\cmd.exe"), &game);
 
-    let app = App::open(&sandbox);
-    app.wait_for_line(0, "SteamVR: not found.");
-    app.wait_for_line(1, "OpenXR runtime: none is set.");
-    app.wait_for_line(2, "Meta software: not found.");
-    sandbox.install_steamvr();
-    app.wait_for_line(
-        0,
-        "SteamVR: installed, not running. The list of games there is refreshed at its next start.",
-    );
-    fs::create_dir_all(&runtime).unwrap();
-    app.wait_for_line(2, "Meta software: installed, its service is not running.");
-    sandbox.start_steamvr();
-    app.wait_for_line(0, "SteamVR: running.");
-    app.close();
-
-    let other = sandbox.big.join("other.json");
-    sandbox.set("XR_RUNTIME_JSON", other.to_str().unwrap());
-    let app = App::open(&sandbox);
-    let words = format!("OpenXR runtime: {}. OxiVR needs SteamVR.", other.display());
-    app.wait_for_line(1, &words);
-    app.close();
-
+    let names = ["Windows", "Common", "Own", "Once"];
+    let [windows, common, own, once] = names.map(|name| {
+        let library = sandbox.runtime_folder(name).join("library.dll");
+        write(&library, "");
+        sandbox.runtime(name, &library)
+    });
     let steamvr = sandbox.steamvr().join("steamxr_win64.json");
-    sandbox.set("XR_RUNTIME_JSON", steamvr.to_str().unwrap());
-    let app = App::open(&sandbox);
-    app.wait_for_line(1, "OpenXR runtime: SteamVR.");
-    app.close();
+    let steamvr_library = sandbox.steamvr().join(r"bin\vrclient_x64.dll");
+    let manifest = json!({ "runtime": { "library_path": steamvr_library } });
+    write(&steamvr, manifest.to_string());
+    sandbox.default_runtime(&windows);
+
+    // Runs the game to its end. Returns the log of the launcher.
+    let run = |command: &mut Command| {
+        let before = sandbox.log_names("oxivr-launch-");
+        let _ = fs::remove_file(&variables);
+        assert_eq!(exit_code(&mut sandbox.start(command)), 0);
+        let mut logs = sandbox.log_names("oxivr-launch-");
+        logs.retain(|name| !before.contains(name));
+        let [log] = &logs[..] else { panic!("{logs:?}") };
+        sandbox.logs(log)
+    };
+    let assert_uses = |log: &str, manifest: &Path, library: &Path| {
+        let line = format!("the OpenXR runtime is {}\n", manifest.display());
+        assert!(log.contains(&line), "not {}: {log}", manifest.display());
+        let variables = String::from_utf8_lossy(&fs::read(&variables).unwrap()).into_owned();
+        let line = format!("OXIVR_RUNTIME_LIBRARY={}", library.display());
+        let has = |line: &str| variables.lines().any(|other| other == line);
+        assert!(has(&line), "no {line}: {variables}");
+        variables
+    };
+    let assert_chosen = |log: &str, manifest: &Path, library: &Path| {
+        let variables = assert_uses(log, manifest, library);
+        let line = format!("XR_RUNTIME_JSON={}", manifest.display());
+        let has = variables.lines().any(|other| other == line);
+        assert!(has, "no {line}: {variables}");
+    };
+    let library_of = |manifest: &Path| manifest.with_file_name("library.dll");
+    let launcher = target().join("oxivr-launch.exe");
+    let as_user = || {
+        let mut command = sandbox.as_user(&launcher);
+        command.args(["--game", KEY]);
+        command
+    };
+    let choose = |player: Value| write(&sandbox.own_file("player.json"), player.to_string());
+
+    let log = run(&mut as_user());
+    let variables = assert_uses(&log, &windows, &library_of(&windows));
+    assert!(!variables.contains("XR_RUNTIME_JSON"), "{variables}");
+    choose(json!({ "runtime": common }));
+    assert_chosen(&run(&mut as_user()), &common, &library_of(&common));
+    choose(json!({ "runtime": common, "runtimes": { KEY: own } }));
+    assert_chosen(&run(&mut as_user()), &own, &library_of(&own));
+    let log = run(as_user().arg("--runtime").arg(&once));
+    assert_chosen(&log, &once, &library_of(&once));
+    let log = run(as_user().env(APP_KEY, KEY));
+    assert_chosen(&log, &steamvr, &steamvr_library);
+
+    // With administrator rights the OpenXR loader takes the runtime of Windows and nothing else.
+    let mut elevated = sandbox.command(&launcher);
+    elevated.args(["--game", KEY]).env("XR_RUNTIME_JSON", &once);
+    let log = run(&mut elevated);
+    assert_uses(&log, &windows, &library_of(&windows));
+    let line = format!(
+        "ignores the chosen runtime for a program with administrator rights: {}",
+        own.display()
+    );
+    assert!(log.contains(&line), "{log}");
 }
 
 #[test]
 #[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
-fn window() {
-    const STARTED: &str = "started from this window";
-    let sandbox = Sandbox::new("window");
+fn without_metas_library() {
+    const KEY: &str = "oxivr.game.a-game";
+    let sandbox = Sandbox::new("without_metas_library");
     let library = sandbox.library("first", &sandbox.big.join("first"));
-    // The starter program writes a log, and the game itself stays open.
-    sandbox.install(&library, "a-game", "Game.exe", "--plain --starts 1");
-    let cover = Picture {
-        width: 64,
-        pixels: vec![[255, 0, 255, 0]; 64 * 64],
+    let report = sandbox.data.join("report.json");
+    let parameters = format!(
+        r#"--auto --suite load --minor 64 --report "{}""#,
+        report.display()
+    );
+    sandbox.install(&library, "a-game", "Game.exe", &parameters);
+    // Returns the folder in which the game looked, and the log of all launchers.
+    let run = || {
+        let launcher = target().join("oxivr-launch.exe");
+        let mut command = sandbox.as_user(&launcher);
+        let code = exit_code(&mut sandbox.start(command.args(["--game", KEY])));
+        let report: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+        assert_passed(&report);
+        assert_eq!(code, 0, "{report:#}");
+        let path = Path::new(report["library"]["path"].as_str().unwrap());
+        assert_eq!(path.file_name().unwrap(), "oxivr.dll");
+        let asked = Path::new(report["library"]["asked"].as_str().unwrap());
+        (
+            asked.parent().unwrap().to_owned(),
+            sandbox.logs("oxivr-launch-"),
+        )
     };
-    let assets = oculus().join(r"CoreData\Software\StoreAssets\a-game_assets");
-    // Windows looks at the content, not at the ending.
-    write(&assets.join("cover_square_image.jpg"), cover.file());
 
-    let app = App::open(&sandbox);
-    app.wait_for_rows(&[("A Game", "ready")]);
-    assert_eq!(app.reader.name(app.list()), "Games");
-    assert!(app.reader.name(app.log()).starts_with("Log: "));
-    wait("the cover", || {
-        // The selection may give it another shade.
-        let is_cover = |[blue, green, red, _]: &&[u8; 4]| {
-            *blue > green.saturating_add(50) && *red > green.saturating_add(50)
-        };
-        let shown = app.frame.picture().pixels.iter().filter(is_cover).count();
-        (shown > 2000).then_some(())
-    });
+    // Tests that need this folder make it again.
+    let folder = oculus().join(r"Support\oculus-runtime");
+    delete(&folder);
+    let (asked, log) = run();
+    assert!(same_file(&asked, target()), "{}", asked.display());
+    let hint = "Meta's LibOVR is not installed, so LIBOVR_DLL_DIR is ";
+    assert_eq!(log.matches(hint).count(), 1, "{log}");
 
-    app.select("A Game");
-    app.click("Start");
-    let game = sandbox.wait_for_game();
-    app.wait_for_rows(&[("A Game", STARTED)]);
-    let shows_the_game = || {
-        let texts = app.frame.children().into_iter().map(Window::text);
-        let label = texts.into_iter().find(|text| text.starts_with("&Log: "));
-        label.is_some_and(|label| label.starts_with("&Log: Game-"))
-            && app.log().text().contains("OxiVR goes into it")
-    };
-    wait("the log of the game", || shows_the_game().then_some(()));
-    let picture = app.frame.picture().file();
-    fs::write(sandbox.data.join("window.bmp"), picture).unwrap();
-
-    // Another start of the window only shows this one.
-    let mut second = sandbox.start(&mut sandbox.command(&target().join("oxivr-app.exe")));
-    assert_eq!(exit_code(&mut second), 0);
-    assert_eq!(sandbox.windows("OxiVR"), [app.frame]);
-
-    game.close_program();
-    app.wait_for_rows(&[("A Game", "ready")]);
-    app.click("Rename");
-    app.type_name("Żółw 测试", true);
-    app.wait_for_rows(&[("Żółw 测试", "ready")]);
-
-    let added = sandbox.big.join(r"żółć 测试\Added Game.exe");
-    copy(&target().join("oxivr-testgame.exe"), &added);
-    app.click("Add game…");
-    let dialog = wait("the file dialog", || {
-        let mut dialogs = sandbox.windows("#32770").into_iter();
-        dialogs.find(|dialog| dialog.text() == "Choose the file of the game")
-    });
-    app.reader.choose_file(dialog, added.to_str().unwrap());
-    app.wait_for_rows(&[("Added Game", "ready"), ("Żółw 测试", "ready")]);
-    sandbox.install(&library, "b-game", "Game.exe", "");
-    let rows = [
-        ("Added Game", "ready"),
-        ("B Game", "ready"),
-        ("Żółw 测试", "ready"),
-    ];
-    app.wait_for_rows(&rows);
-    // The launcher has written its last line long ago.
-    assert!(shows_the_game(), "{}", app.log().text());
-
-    app.select("Added Game");
-    app.click("Start");
-    wait("the end of the added game", || {
-        let names = sandbox.log_names("oxivr-launch-").into_iter();
-        let mut logs = names.map(|name| sandbox.logs(&name));
-        // Without arguments the test game ends at once with this code.
-        logs.find(|log| {
-            log.contains("the key is oxivr.added.")
-                && log.contains("the game ended with exit code 2")
-        })
-    });
-    app.close();
-
-    let app = App::open(&sandbox);
-    app.wait_for_rows(&rows);
-    app.select("Added Game");
-    app.click("Remove");
-    let question = sandbox.message("Remove “Added Game” from the list?");
-    question.answer(IDYES.0);
-    app.wait_for_rows(&rows[1..]);
-    app.close();
-    let app = App::open(&sandbox);
-    app.wait_for_rows(&rows[1..]);
-    app.close();
-}
-
-#[test]
-#[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
-fn keyboard() {
-    let sandbox = Sandbox::new("keyboard");
-    let library = sandbox.library("first", &sandbox.big.join("first"));
-    sandbox.install(&library, "b-game", "Game.exe", "");
-    let added = sandbox.big.join("Added.exe");
-    copy(&target().join("oxivr-testgame.exe"), &added);
-    let player = json!({ "added": [{ "key": "oxivr.added.0", "path": added }] });
-    write(&sandbox.own_file("player.json"), player.to_string());
-
-    let app = App::open(&sandbox);
-    app.wait_for_rows(&[("Added", "ready"), ("B Game", "ready")]);
-    // Every button is on for a game that the player added.
-    app.select("Added");
-    app.reader.set_focus(app.list());
-    let controls = wait("all buttons are on", || {
-        let mut controls = app.frame.children();
-        controls.retain(|control| control.is_tab_stop());
-        (controls.len() == 7).then_some(controls)
-    });
-    let mut seen = vec![app.list()];
-    loop {
-        let next = app.tab();
-        if next == app.list() {
-            break;
-        }
-        seen.push(next);
-        assert!(seen.len() <= controls.len(), "{seen:?}, not {controls:?}");
-    }
-    assert_eq!(seen, controls);
-    assert!(seen.contains(&app.log()));
-
-    for control in [app.log(), app.list()] {
-        app.reader.set_focus(control);
-        app.frame.press(VK_ESCAPE);
-        // The window takes its messages in order. If Esc asked it to close, it is gone before the
-        // second Tab moves the focus.
-        app.tab();
-        app.tab();
-        assert!(app.frame.exists());
-    }
-
-    app.select("B Game");
-    app.reader.set_focus(app.list());
-    app.frame.press(VK_F2);
-    app.type_name("Renamed", true);
-    app.wait_for_rows(&[("Added", "ready"), ("Renamed", "ready")]);
-    app.reader.set_focus(app.list());
-    app.frame.press(VK_F2);
-    app.type_name("Wrong", false);
-    // A row that comes after the key shows that the key has been handled.
-    sandbox.install(&library, "z-game", "Game.exe", "");
-    let rows = [
-        ("Added", "ready"),
-        ("Renamed", "ready"),
-        ("Z Game", "ready"),
-    ];
-    app.wait_for_rows(&rows);
-    app.close();
+    let _decoy = Decoy::new();
+    let (asked, log) = run();
+    assert!(same_file(&asked, &folder), "{}", asked.display());
+    assert_eq!(log.matches(hint).count(), 1, "{log}");
 }

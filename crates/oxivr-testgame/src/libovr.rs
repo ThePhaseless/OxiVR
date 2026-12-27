@@ -12,11 +12,15 @@ use windows::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
     WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_UI_NONE, WinVerifyTrust,
 };
-use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenIntegrityLevel,
+};
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY, RegGetValueW,
 };
+use windows::Win32::System::SystemServices::SECURITY_MANDATORY_MEDIUM_RID;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenEventW, OpenProcessToken, SYNCHRONIZATION_SYNCHRONIZE,
     WaitForSingleObject,
@@ -283,7 +287,8 @@ pub fn open(options: &Options, report: &mut Report) -> Option<Library> {
     }
 }
 
-fn load(options: &Options, report: &mut Report) -> Result<Library, (OvrResult, String)> {
+/// The work of [`open`]. The report gets only what it learns about the library.
+pub fn load(options: &Options, report: &mut Report) -> Result<Library, (OvrResult, String)> {
     let asked = match &options.library {
         // Windows would look for a path that is not absolute in several folders.
         Some(path) => std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display())),
@@ -296,7 +301,11 @@ fn load(options: &Options, report: &mut Report) -> Result<Library, (OvrResult, S
     let module = unsafe { LoadLibraryW(&HSTRING::from(asked.as_path())) }
         .map_err(|e| (ERROR_LIB_LOAD, format!("{}: {e}", asked.display())))?;
     let path = module_path(module);
-    report.set("library", json!({ "path": path, "version": null }));
+    let asked_path = asked.to_string_lossy();
+    report.set(
+        "library",
+        json!({ "path": path, "version": null, "asked": asked_path }),
+    );
 
     let missing: Vec<&str> = include_str!("../../../docs/eksporty-libovr.txt")
         .lines()
@@ -314,14 +323,18 @@ fn load(options: &Options, report: &mut Report) -> Result<Library, (OvrResult, S
     // The library stays loaded until the process ends.
     let api: &'static Api = Box::leak(Box::new(api));
     let version = unsafe { CStr::from_ptr((api.get_version_string)()) }.to_string_lossy();
-    report.set("library", json!({ "path": path, "version": version }));
+    report.set(
+        "library",
+        json!({ "path": path, "version": version, "asked": asked_path }),
+    );
     Ok(Library { api, module, asked })
 }
 
-/// `LIBOVR_DLL_DIR`, which an elevated process ignores, or the folder of the Meta software.
+/// `LIBOVR_DLL_DIR`, which a process with high integrity ignores, or the folder of the Meta
+/// software.
 fn folder() -> Result<PathBuf, String> {
-    let elevated = is_elevated().map_err(|e| format!("cannot read the process token: {e}"))?;
-    if !elevated && let Some(folder) = std::env::var_os("LIBOVR_DLL_DIR") {
+    let high = is_high_integrity().map_err(|e| format!("cannot read the process token: {e}"))?;
+    if !high && let Some(folder) = std::env::var_os("LIBOVR_DLL_DIR") {
         return Ok(folder.into());
     }
     let mut value = [0u16; 1024];
@@ -343,23 +356,29 @@ fn folder() -> Result<PathBuf, String> {
     Ok(PathBuf::from(base.to_os_string()).join("Support\\oculus-runtime"))
 }
 
-fn is_elevated() -> windows::core::Result<bool> {
+fn is_high_integrity() -> windows::core::Result<bool> {
     let mut token = HANDLE::default();
-    let mut elevation = TOKEN_ELEVATION::default();
+    // The label and, behind it, the SID that it points to. Numbers of 8 bytes, because the label
+    // holds a pointer.
+    let mut buffer = [0u64; 16];
     let mut size = 0;
     unsafe {
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
         let read = GetTokenInformation(
             token,
-            TokenElevation,
-            Some((&raw mut elevation).cast()),
-            size_of::<TOKEN_ELEVATION>() as u32,
+            TokenIntegrityLevel,
+            Some(buffer.as_mut_ptr().cast()),
+            size_of_val(&buffer) as u32,
             &mut size,
         );
         CloseHandle(token)?;
         read?;
+        // SAFETY: Windows wrote the label, and `buffer` still holds the SID.
+        let sid = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        // The level is the last number of the SID, and every label has one.
+        let last = u32::from(*GetSidSubAuthorityCount(sid)) - 1;
+        Ok(*GetSidSubAuthority(sid, last) > SECURITY_MANDATORY_MEDIUM_RID as u32)
     }
-    Ok(elevation.TokenIsElevated != 0)
 }
 
 /// 0 when Windows trusts the signature inside the file.

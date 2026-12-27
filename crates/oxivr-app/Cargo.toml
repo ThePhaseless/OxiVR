@@ -13,3 +13,8 @@ workspace = true
 oxivr-core.workspace = true
 oxivr-library.workspace = true
 windows.workspace = true
+windows-reactor.workspace = true
+
+# For the computer that builds, so a check from Linux does not need it.
+[target.'cfg(windows)'.build-dependencies]
+windows-reactor-setup.workspace = true

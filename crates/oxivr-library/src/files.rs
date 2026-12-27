@@ -1,17 +1,21 @@
-//! Our own files in `%LOCALAPPDATA%\OxiVR`, and the choice of the log that the window shows.
+//! Our own files in `%LOCALAPPDATA%\OxiVR`, and what the window shows of the logs.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde_json::{Map, Value, json};
 
 use crate::games::Game;
+use crate::runtimes::is_same;
 
 /// The log of `--sync`, written anew by each run.
 pub const SYNC_LOG: &str = "oxivr-sync.log";
+
+/// Beside `SYNC_LOG`: the one log of all questions about the headset.
+pub const HEADSET_LOG: &str = "oxivr-headset.log";
 
 const KNOWN_FILE: &str = "games.json";
 const PLAYER_FILE: &str = "player.json";
@@ -86,6 +90,10 @@ pub struct Player {
     /// The player's names by the key of the game.
     pub names: BTreeMap<String, String>,
     pub added: Vec<Added>,
+    /// The manifest of the OpenXR runtime for all games. `None`: the one that Windows uses.
+    pub runtime: Option<PathBuf>,
+    /// The runtimes of single games by their key, for those that differ from `runtime`.
+    pub runtimes: BTreeMap<String, Option<PathBuf>>,
 }
 
 impl Player {
@@ -107,7 +115,24 @@ impl Player {
                     path: text(entry, "path")?,
                 })
             })?;
-            Some(Self { names, added })
+            let runtime = match file.get("runtime") {
+                None => None,
+                Some(runtime) => path_or_null(runtime)?,
+            };
+            let runtimes = match file.get("runtimes") {
+                None => BTreeMap::new(),
+                Some(runtimes) => runtimes
+                    .as_object()?
+                    .iter()
+                    .map(|(key, runtime)| Some((key.clone(), path_or_null(runtime)?)))
+                    .collect::<Option<_>>()?,
+            };
+            Some(Self {
+                names,
+                added,
+                runtime,
+                runtimes,
+            })
         })
     }
 
@@ -118,8 +143,44 @@ impl Player {
             .iter()
             .map(|added| json!({ "key": added.key, "path": added.path }))
             .collect();
-        let file = json!({ "names": self.names, "added": added });
+        let text =
+            |file: &Option<PathBuf>| -> Value { file.as_deref().map(Path::to_string_lossy).into() };
+        let runtimes: Map<String, Value> = self
+            .runtimes
+            .iter()
+            .map(|(key, file)| (key.clone(), text(file)))
+            .collect();
+        let file = json!({
+            "names": self.names,
+            "added": added,
+            "runtime": text(&self.runtime),
+            "runtimes": runtimes,
+        });
         save(folder, PLAYER_FILE, &file)
+    }
+
+    /// The runtime of this game: its own one, else the common one. `None`: the one that Windows
+    /// uses.
+    pub fn used_runtime(&self, key: &str) -> Option<&Path> {
+        self.runtimes.get(key).unwrap_or(&self.runtime).as_deref()
+    }
+
+    /// Sets the runtime of one game, or the common one without a `key`. A game whose runtime is the
+    /// common one follows it from then on.
+    pub fn choose(&mut self, key: Option<&str>, file: Option<PathBuf>) {
+        let Some(key) = key else {
+            self.runtime = file;
+            return;
+        };
+        let is_common = match (&file, &self.runtime) {
+            (Some(file), Some(common)) => is_same(file, common),
+            (file, common) => file == common,
+        };
+        if is_common {
+            self.runtimes.remove(key);
+        } else {
+            self.runtimes.insert(key.to_owned(), file);
+        }
     }
 
     /// Keeps a file that could not be loaded as `player.broken.json`, so that nothing is lost.
@@ -157,6 +218,14 @@ fn save(folder: &Path, name: &str, file: &Value) -> io::Result<()> {
 
 fn text(entry: &Value, name: &str) -> Option<String> {
     entry.get(name)?.as_str().map(str::to_owned)
+}
+
+/// The outer `None` means another type.
+fn path_or_null(value: &Value) -> Option<Option<PathBuf>> {
+    match value {
+        Value::Null => Some(None),
+        value => value.as_str().map(|path| Some(path.into())),
+    }
 }
 
 /// A missing list is an empty one.
@@ -209,35 +278,114 @@ fn busy(error: io::Error) -> io::Error {
     }
 }
 
-/// The log that helps the player most. `logs` are names with their times, in any order. `own` is
-/// the name of the window's exe without `.exe`.
-pub fn log_to_show(
-    mut logs: Vec<(String, SystemTime)>,
-    own: &str,
-    sync_failed: bool,
-    has_error: impl Fn(&str) -> bool,
-) -> Option<String> {
-    if sync_failed && logs.iter().any(|(name, _)| name == SYNC_LOG) {
-        return Some(SYNC_LOG.to_owned());
-    }
-    logs.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
-    logs.into_iter()
-        .map(|(name, _)| name)
-        .find(|name| match program_of(name) {
-            None => false,
-            Some(program) if program == own => false,
-            // The launcher writes its last line after the game has ended, so its log is newer than
-            // the game's. It matters only when it says what went wrong.
-            Some("oxivr-launch") => has_error(name),
-            Some(_) => true,
-        })
-}
-
 /// The program that wrote `<program>-<process id>.log`.
-fn program_of(log: &str) -> Option<&str> {
+pub fn program_of(log: &str) -> Option<&str> {
     let (program, id) = log.strip_suffix(".log")?.rsplit_once('-')?;
     let is_id = !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit());
-    is_id.then_some(program)
+    (is_id && !program.is_empty()).then_some(program)
+}
+
+/// How many logs of single processes stay.
+const KEPT_LOGS: usize = 50;
+
+/// The logs to delete: all of single processes but the newest. `logs` are names with their times,
+/// in any order.
+pub fn old_logs(mut logs: Vec<(String, SystemTime)>) -> Vec<String> {
+    logs.retain(|(name, _)| program_of(name).is_some());
+    logs.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+    let old = logs.into_iter().skip(KEPT_LOGS);
+    old.map(|(name, _)| name).collect()
+}
+
+/// How much of a log is ever read. A game may write a log of any size.
+const LOG_END: u64 = 64 * 1024;
+
+/// The end of a log: whole lines, or the end of a line that is longer than that.
+pub fn end_of_log(log: &Path) -> io::Result<String> {
+    let mut file = File::open(log)?;
+    let start = file.metadata()?.len().saturating_sub(LOG_END);
+    file.seek(SeekFrom::Start(start))?;
+    let mut end = Vec::new();
+    // A game may write faster than we read.
+    file.take(LOG_END).read_to_end(&mut end)?;
+    let mut end = end.as_slice();
+    if start > 0 {
+        let first_line = end.iter().position(|&c| c == b'\n').map(|i| &end[i + 1..]);
+        end = match first_line.filter(|rest| !rest.is_empty()) {
+            Some(rest) => rest,
+            None => {
+                // The last bytes of a cut character.
+                let cut = end.iter().take_while(|&&c| c & 0xc0 == 0x80).count();
+                &end[cut..]
+            }
+        };
+    }
+    Ok(String::from_utf8_lossy(end).into_owned())
+}
+
+/// One line of a log, as the player sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogLine {
+    /// `HH:MM:SS` in local time.
+    pub time: String,
+    pub text: String,
+    pub is_error: bool,
+}
+
+/// How many lines of the logs the window shows.
+const SHOWN_LINES: usize = 200;
+
+/// The last lines of all these logs in one order. `start` is the second of the UTC day when the
+/// start began, `zone` the minutes to add for local time.
+pub fn log_lines(logs: &[String], start: u32, zone: i32) -> Vec<LogLine> {
+    const DAY: i64 = 86_400_000;
+    let start = i64::from(start) * 1000;
+    let mut lines = Vec::new();
+    for log in logs {
+        // A line in another form belongs to the message before it.
+        let (mut time, mut is_error) = (start, false);
+        for line in log.lines() {
+            let text = match entry(line) {
+                Some((of_line, level, text)) => {
+                    (time, is_error) = (of_line, level == "error");
+                    text
+                }
+                None => line,
+            };
+            // The logs have no date, so a time counts as the one nearest to the start: at most
+            // half a day before or after it. That gives the order over midnight.
+            let since_start = (time - start + DAY / 2).rem_euclid(DAY) - DAY / 2;
+            lines.push((since_start, time, text, is_error));
+        }
+    }
+    lines.sort_by_key(|(since_start, ..)| *since_start);
+    let skipped = lines.len().saturating_sub(SHOWN_LINES);
+    let shown = lines.into_iter().skip(skipped);
+    shown
+        .map(|(_, time, text, is_error)| {
+            let local = (time + i64::from(zone) * 60_000).rem_euclid(DAY) / 1000;
+            LogLine {
+                time: format!(
+                    "{:02}:{:02}:{:02}",
+                    local / 3600,
+                    local / 60 % 60,
+                    local % 60
+                ),
+                text: text.to_owned(),
+                is_error,
+            }
+        })
+        .collect()
+}
+
+/// The time in milliseconds, the level and the text of a line that `oxivr_core::log` wrote.
+fn entry(line: &str) -> Option<(i64, &str, &str)> {
+    let (time, rest) = line.split_once(" UTC ThreadId(")?;
+    let (level, text) = rest.split_once(") ")?.1.split_once(": ")?;
+    let mut parts = time.split([':', '.']).map(|part| part.parse::<u32>().ok());
+    let mut part = |limit| parts.next()?.filter(|part| *part < limit).map(i64::from);
+    let time = ((part(24)? * 60 + part(60)?) * 60 + part(60)?) * 1000 + part(1000)?;
+    Some((time, level, text))
 }
 
 #[cfg(test)]
@@ -286,11 +434,45 @@ mod tests {
                 key: "oxivr.added.b".to_owned(),
                 path: r"D:\gry ż\b.exe".to_owned(),
             }],
+            runtime: Some(r"C:\ż\a.json".into()),
+            runtimes: BTreeMap::from([
+                ("oxivr.added.b".to_owned(), None),
+                ("oxivr.game.a".to_owned(), Some("b.json".into())),
+            ]),
         };
         player.save(&folder).unwrap();
         assert_eq!(Player::load(&folder), Ok(player));
-        folder.write(PLAYER_FILE, "\u{feff}{}");
-        assert_eq!(Player::load(&folder), Ok(Player::default()));
+        for text in ["\u{feff}{}", r#"{"names":{},"added":[],"runtime":null}"#] {
+            folder.write(PLAYER_FILE, text);
+            assert_eq!(Player::load(&folder), Ok(Player::default()));
+        }
+    }
+
+    #[test]
+    fn chosen_runtimes() {
+        let mut player = Player::default();
+        let used = |player: &Player, key: &str| player.used_runtime(key).map(Path::to_owned);
+        let [a, b] = ["C:/a.json", "C:/b.json"].map(|file| Some(PathBuf::from(file)));
+
+        assert_eq!(used(&player, "x"), None);
+        player.choose(None, a.clone());
+        player.choose(Some("x"), b.clone());
+        assert_eq!(used(&player, "x"), b);
+        assert_eq!(used(&player, "y"), a);
+
+        // Windows' default is a choice of its own while the common one is another.
+        player.choose(Some("x"), None);
+        assert_eq!(used(&player, "x"), None);
+        assert_eq!(player.runtimes.len(), 1);
+
+        // The common one is no choice of its own, in any spelling.
+        player.choose(Some("x"), Some("c:/A.json".into()));
+        assert_eq!(player.runtimes, BTreeMap::new());
+        player.choose(None, None);
+        assert_eq!(used(&player, "x"), None);
+        player.choose(Some("x"), b);
+        player.choose(Some("x"), None);
+        assert_eq!(player, Player::default());
     }
 
     #[test]
@@ -303,6 +485,9 @@ mod tests {
             r#"{"names":[]}"#,
             r#"{"names":{"a":1}}"#,
             r#"{"added":[{"key":"a"}]}"#,
+            r#"{"runtime":1}"#,
+            r#"{"runtimes":[]}"#,
+            r#"{"runtimes":{"a":1}}"#,
             r#"{"names":{"a":"b"#,
         ] {
             folder.write(PLAYER_FILE, text);
@@ -355,46 +540,152 @@ mod tests {
     }
 
     #[test]
-    fn which_log() {
-        // The first name is the oldest.
-        let show = |names: &[&str], sync_failed, with_error: &str| {
-            let mut logs: Vec<_> = (1..)
-                .zip(names)
-                .map(|(i, name)| {
-                    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(i);
-                    (name.to_string(), time)
-                })
-                .collect();
-            let forwards = log_to_show(logs.clone(), "oxivr", sync_failed, |n| n == with_error);
-            logs.reverse();
-            let backwards = log_to_show(logs, "oxivr", sync_failed, |n| n == with_error);
-            assert_eq!(forwards, backwards);
-            forwards
-        };
-        let game = "oxivr-testgame-1.log";
-        let launcher = "oxivr-launch-1.log";
-        let own = "oxivr-7.log";
+    fn logs_of_single_processes() {
+        assert_eq!(program_of("my-game-22.log"), Some("my-game"));
+        for name in [
+            SYNC_LOG,
+            HEADSET_LOG,
+            "a.log",
+            "a-.log",
+            "-1.log",
+            "a-1.txt",
+        ] {
+            assert_eq!(program_of(name), None, "{name}");
+        }
+    }
 
-        assert_eq!(show(&[], false, ""), None);
-        assert_eq!(show(&[], true, ""), None);
-        assert_eq!(show(&[game, launcher, own], false, "").unwrap(), game);
-        assert_eq!(show(&[game, launcher], false, launcher).unwrap(), launcher);
-        assert_eq!(show(&[launcher, game], false, launcher).unwrap(), game);
-        assert_eq!(show(&[launcher, own], false, ""), None);
+    #[test]
+    fn old_logs_go() {
+        let at = |second| SystemTime::UNIX_EPOCH + Duration::from_secs(second);
+        // The higher the id, the newer the log.
+        let games = |ids: std::ops::Range<u64>| -> Vec<_> {
+            ids.map(|id| (format!("game-{id}.log"), at(id))).collect()
+        };
+        assert_eq!(old_logs(vec![]), Vec::<String>::new());
+        assert_eq!(old_logs(games(1..51)), Vec::<String>::new());
+
+        let mut logs = games(1..53);
+        logs.rotate_left(20);
+        for name in [SYNC_LOG, HEADSET_LOG, "game.log", "game-x.log", "notes.txt"] {
+            logs.push((name.to_owned(), at(0)));
+        }
+        assert_eq!(old_logs(logs), ["game-2.log", "game-1.log"]);
+    }
+
+    #[test]
+    fn only_the_end_of_a_log_is_read() {
+        let folder = Temp::new("end-of-log");
+        let end = |text: &str| end_of_log(&folder.write("a.log", text)).unwrap();
+        assert_eq!(end(""), "");
+        assert_eq!(end("cut\nż\n"), "cut\nż\n");
+
+        let line = "żółw, line of a long log\n";
+        let long = end(&line.repeat(200_000));
+        assert!(long.len() <= LOG_END as usize && long.len() > LOG_END as usize - line.len());
+        assert!(long.lines().all(|other| other == line.trim_end()));
+
+        // One line that is longer than all we read, cut inside of a character.
+        for last in ["", "\n", "x", "x\n"] {
+            let long = end(&("first\n".to_owned() + &"ż".repeat(100_000) + last));
+            assert!(long.starts_with('ż') && long.ends_with(last), "{last:?}");
+            assert!(long.len() > LOG_END as usize - 2);
+        }
+        assert!(end_of_log(&folder.join("missing.log")).is_err());
+    }
+
+    fn lines(logs: &[&str], start: u32, zone: i32) -> Vec<(String, String, bool)> {
+        let logs: Vec<String> = logs.iter().map(|log| log.to_string()).collect();
+        let lines = log_lines(&logs, start, zone).into_iter();
+        lines.map(|l| (l.time, l.text, l.is_error)).collect()
+    }
+
+    fn line(time: &str, text: &str, is_error: bool) -> (String, String, bool) {
+        (time.to_owned(), text.to_owned(), is_error)
+    }
+
+    #[test]
+    fn lines_of_two_logs() {
+        let game = "10:00:01.100 UTC ThreadId(1) info: a: b) c: d\n\
+                    10:00:01.300 UTC ThreadId(12) error: first\nsecond ż\n\
+                    10:00:03.000 UTC ThreadId(1) level 7: e\n";
+        let launcher = "cut\n10:00:01.200 UTC ThreadId(1) debug: f\r\n\
+                        25:00:00.000 UTC ThreadId(1) info: g\n\
+                        10:00:02.000 UTC ThreadId(1) info: exit code (0) error: none";
         assert_eq!(
-            show(&["a-1.log", "my-game-22.log"], false, "").unwrap(),
-            "my-game-22.log"
+            lines(&[game, launcher], 36_000, 0),
+            [
+                line("10:00:00", "cut", false),
+                line("10:00:01", "a: b) c: d", false),
+                line("10:00:01", "f", false),
+                line("10:00:01", "25:00:00.000 UTC ThreadId(1) info: g", false),
+                line("10:00:01", "first", true),
+                line("10:00:01", "second ż", true),
+                line("10:00:02", "exit code (0) error: none", false),
+                line("10:00:03", "e", false),
+            ]
         );
-        assert_eq!(show(&[game, SYNC_LOG], false, "").unwrap(), game);
-        assert_eq!(show(&[SYNC_LOG, game], true, "").unwrap(), SYNC_LOG);
-        assert_eq!(show(&[game], true, "").unwrap(), game);
+        assert_eq!(lines(&[], 0, 0), []);
+    }
+
+    #[test]
+    fn lines_over_midnight_in_local_time() {
+        let before = "23:59:59.900 UTC ThreadId(1) info: a\n";
+        let after = "00:00:00.100 UTC ThreadId(1) info: b\n";
+        for (zone, times) in [
+            (0, ["23:59:59", "00:00:00"]),
+            (60, ["00:59:59", "01:00:00"]),
+            (-210, ["20:29:59", "20:30:00"]),
+            (345, ["05:44:59", "05:45:00"]),
+        ] {
+            assert_eq!(
+                lines(&[after, before], 86_399, zone),
+                [line(times[0], "a", false), line(times[1], "b", false)]
+            );
+        }
+    }
+
+    #[test]
+    fn lines_from_before_the_start_come_first() {
+        let starter = "10:00:07.000 UTC ThreadId(1) info: old\n\
+                       10:01:00.000 UTC ThreadId(1) error: why\n";
         assert_eq!(
-            show(
-                &["a.log", "a-.log", "a-1.txt", "a-x1.log", SYNC_LOG],
-                false,
-                ""
-            ),
-            None
+            lines(&[starter], 36_058, 0),
+            [
+                line("10:00:07", "old", false),
+                line("10:01:00", "why", true)
+            ]
         );
+        // The start was just after midnight.
+        let starter = "23:59:59.000 UTC ThreadId(1) info: old\n\
+                       00:00:02.000 UTC ThreadId(1) error: why\n";
+        assert_eq!(
+            lines(&[starter], 1, 0),
+            [
+                line("23:59:59", "old", false),
+                line("00:00:02", "why", true)
+            ]
+        );
+
+        // Another game that runs has a long log and has just written to it again.
+        let other = "09:00:00.000 UTC ThreadId(1) info: other\n".repeat(SHOWN_LINES + 5)
+            + "10:00:05.000 UTC ThreadId(1) info: other\n";
+        let shown = lines(
+            &[&other, "10:00:06.000 UTC ThreadId(1) error: why"],
+            36_000,
+            0,
+        );
+        assert_eq!(shown.len(), SHOWN_LINES);
+        assert_eq!(shown.last(), Some(&line("10:00:06", "why", true)));
+    }
+
+    #[test]
+    fn only_the_last_lines() {
+        let log: String = (0..SHOWN_LINES + 5)
+            .map(|i| format!("10:00:{:02}.000 UTC ThreadId(1) info: {i}\n", i / 10))
+            .collect();
+        let lines = lines(&[&log], 36_000, 0);
+        assert_eq!(lines.len(), SHOWN_LINES);
+        assert_eq!(lines[0].1, "5");
+        assert_eq!(lines.last().unwrap().1, "204");
     }
 }

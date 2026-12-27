@@ -1,52 +1,27 @@
-//! The window: the state of the computer, the list of games, and the log.
+//! The window: its messages, its state and its frame. `shelf` draws the games and `card` the open
+//! one.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::ErrorKind;
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
-use std::process::Child;
-use std::sync::mpsc::Sender;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use oxivr_core::abi::LOG_ERROR;
 use oxivr_core::log::{self, write_file};
 use oxivr_core::names::STALL_LIMIT;
-use oxivr_library::games::State;
+use oxivr_library::layout::{Layout, TITLE_BAR};
+use oxivr_library::runtimes::{self, Runtime, is_same};
+use oxivr_library::start;
 use oxivr_library::system;
-use oxivr_library::texts::{
-    Label, Language, Problem, TITLE, log_label, remove_question, state_name,
-};
-use windows::Win32::Foundation::{COLORREF, ERROR_CANCELLED, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontIndirectW, DRAW_TEXT_FORMAT, DT_CALCRECT,
-    DT_EDITCONTROL, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, DrawTextW, GetDC, GetSysColor,
-    GetSysColorBrush, HBRUSH, HDC, HFONT, InvalidateRect, ReleaseDC, SelectObject, SetBkColor,
-    SetTextColor,
-};
+use oxivr_library::texts::{Label, Language, Meta, TITLE};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-};
-use windows::Win32::System::SystemServices::{SS_EDITCONTROL, SS_NOPREFIX};
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows::Win32::UI::Controls::{
-    EM_SCROLLCARET, EM_SETSEL, EMF_CENTERED, HIMAGELIST, ICC_LISTVIEW_CLASSES,
-    INITCOMMONCONTROLSEX, InitCommonControlsEx, LIST_VIEW_ITEM_STATE_FLAGS, LVCF_SUBITEM,
-    LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_IMAGE, LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW,
-    LVM_DELETEITEM, LVM_EDITLABELW, LVM_GETEDITCONTROL, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW,
-    LVM_INSERTITEMW, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETIMAGELIST,
-    LVM_SETITEMSTATE, LVM_SETITEMW, LVN_BEGINLABELEDITW, LVN_ENDLABELEDITW, LVN_GETEMPTYMARKUP,
-    LVN_ITEMACTIVATE, LVN_ITEMCHANGED, LVN_KEYDOWN, LVNI_SELECTED, LVS_EDITLABELS,
-    LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_NOCOLUMNHEADER, LVS_REPORT, LVS_SHAREIMAGELISTS,
-    LVS_SHOWSELALWAYS, LVS_SINGLESEL, LVSIL_SMALL, NMHDR, NMLVDISPINFOW, NMLVEMPTYMARKUP,
-    NMLVKEYDOWN, SetWindowTheme, WC_BUTTON, WC_EDIT, WC_LISTVIEW, WC_STATIC,
-};
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_DELETE, VK_ESCAPE, VK_F2,
-    VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
@@ -54,75 +29,41 @@ use windows::Win32::UI::Shell::{
     SIGDN_FILESYSPATH, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW,
-    DefWindowProcW, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, FindWindowW,
-    GWLP_USERDATA, GetClientRect, GetDlgCtrlID, GetMessageW, GetNextDlgTabItem, GetWindowLongPtrW,
-    GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDI_APPLICATION, IDOK, IDYES, IsChild,
-    IsDialogMessageW, IsIconic, LoadCursorW, LoadIconW, MB_ICONERROR, MB_ICONQUESTION, MB_YESNO,
-    MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MINMAXINFO, MSG, MessageBoxW, MoveWindow,
-    NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SPI_GETNONCLIENTMETRICS, SW_RESTORE,
-    SW_SHOWDEFAULT, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    ShowWindowAsync, TranslateMessage, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
-    WM_APP, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_NOTIFY, WM_SETFOCUS, WM_SETFONT, WM_SETREDRAW, WM_SIZE,
-    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    FindWindowW, IsIconic, MESSAGEBOX_STYLE, MessageBoxW, SPI_GETCLIENTAREAANIMATION, SW_RESTORE,
+    SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, ShowWindowAsync,
+    SystemParametersInfoW,
 };
-use windows::core::{Error, HSTRING, Owned, PCWSTR, PWSTR, Result as WinResult, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
+use windows_reactor::*;
 
-use crate::worker::{self, Command, Row, View};
+use crate::icons::{self, Drawings, Palette, glyph, named_glyph};
+use crate::pictures::BACKDROPS;
+use crate::worker::{self, Command, Row, Run};
 
-const CLASS: PCWSTR = w!("OxiVR");
+/// The class that the library gives to every window.
+const CLASS: PCWSTR = w!("WinUIDesktopWin32WindowClass");
 
-/// The ids of the controls. Enter anywhere in the window means `IDOK`.
-const START: i32 = IDOK.0;
-const ADD: i32 = 100;
-const RENAME: i32 = 101;
-const REMOVE: i32 = 102;
-const OPEN_LOGS: i32 = 103;
-const LIST: i32 = 104;
-const LOG: i32 = 105;
-/// Texts, which send nothing.
-const NO_ID: i32 = -1;
+const SIZE: (f64, f64) = (960.0, 600.0);
+const MINIMUM: (f64, f64) = (480.0, 420.0);
 
-// Lengths at 96 DPI.
-const SIZE: (i32, i32) = (760, 640);
-const MINIMUM: (i32, i32) = (560, 420);
-const MARGIN: i32 = 12;
-const GAP: i32 = 8;
-const BUTTON: (i32, i32) = (88, 28);
-const PICTURE: i32 = 64;
+/// A cover grows into the window and goes back.
+const GROW: Duration = Duration::from_millis(500);
+const LEAVE: Duration = Duration::from_millis(320);
+/// The card comes so much later than the cover.
+const CARD: Duration = Duration::from_millis(150);
+/// Between two half steps of a start.
+const STEP: Duration = Duration::from_millis(300);
+/// The skull beats while Kill waits for the second click.
+pub const BEAT: Duration = Duration::from_millis(600);
+/// The light band runs over the skeleton once.
+pub const BAND: Duration = Duration::from_millis(1100);
+/// Long enough for a view to be drawn before the next one.
+const NEXT_VIEW: Duration = Duration::from_millis(16);
 
-struct Window {
-    language: Language,
-    frame: HWND,
-    lines: [HWND; 3],
-    list_label: HWND,
-    list: HWND,
-    start: HWND,
-    add: HWND,
-    rename: HWND,
-    remove: HWND,
-    log_label: HWND,
-    log: HWND,
-    open_logs: HWND,
+const F2: VirtualKey = VirtualKey(0x71);
 
-    dpi: Cell<i32>,
-    font: RefCell<Owned<HFONT>>,
-    commands: Sender<Command>,
-    rows: RefCell<Vec<Row>>,
-    images: RefCell<Option<Owned<HIMAGELIST>>>,
-    /// What came while the player edited a name.
-    new_rows: RefCell<Option<Vec<Row>>>,
-    new_images: RefCell<Option<Owned<HIMAGELIST>>>,
-    /// The launchers that this window started and that still run, by the key of the game.
-    started: RefCell<HashMap<String, Child>>,
-    /// The player asked for the edit field, so the list may open it.
-    may_edit: Cell<bool>,
-    /// The control that gets the focus when the window becomes active again.
-    focus: Cell<HWND>,
-}
+/// The key of the last cell, which adds a game. No game has an empty one.
+pub const ADD: &str = "";
 
 /// Shows the window until the player closes it, or brings the open one to the front.
 pub fn run() -> Result<(), String> {
@@ -141,39 +82,25 @@ pub fn run() -> Result<(), String> {
             None => {}
         }
     };
-    // For the file dialog and the shell. Never undone, because the process ends with this thread.
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-        .ok()
-        .map_err(|e| format!("CoInitializeEx: {e}"))?;
-
-    let language = system::language();
-    let frame = create_frame().map_err(|e| format!("cannot open the window: {e}"))?;
-    let side = scaled(PICTURE, dpi_of(frame)) as u32;
-    let (commands, thread) = worker::start(frame, language, side)?;
-    let window = Window::new(frame, language, commands)
-        .map_err(|e| format!("cannot fill the window: {e}"))?;
-    let window = Box::new(window);
-    let mut message = MSG::default();
-    unsafe {
-        // SAFETY: `window` lives until its frame is gone.
-        SetWindowLongPtrW(frame, GWLP_USERDATA, (&raw const *window) as isize);
-        window.layout();
-        let _ = ShowWindow(frame, SW_SHOWDEFAULT);
-        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-            if !window.takes(&message) {
-                let _ = TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
-        }
+    let (commands, receiver) = channel();
+    let link = Rc::new(Link {
+        language: system::language(),
+        folder: system::data_folder()?,
+        commands,
+        receiver: RefCell::new(Some(receiver)),
+        thread: RefCell::default(),
+    });
+    let result = App::run_component::<Window>(Input(Rc::clone(&link)));
+    // The thread writes the last change and ends.
+    let _ = link.commands.send(Command::Quit);
+    if let Some(thread) = link.thread.take() {
+        let _ = thread.join();
     }
-    // Without the sender in it, the thread writes the last change and ends.
-    drop(window);
-    let _ = thread.join();
-    Ok(())
+    result.map_err(|e| format!("cannot open the window: {e}"))
 }
 
 fn show_open_window() -> bool {
-    let Ok(open) = (unsafe { FindWindowW(CLASS, None) }) else {
+    let Ok(open) = (unsafe { FindWindowW(CLASS, &HSTRING::from(TITLE)) }) else {
         return false;
     };
     unsafe {
@@ -185,777 +112,1357 @@ fn show_open_window() -> bool {
     true
 }
 
-/// A box with one button, or with the buttons in `style`.
-pub fn message(owner: Option<HWND>, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
-    unsafe { MessageBoxW(owner, &HSTRING::from(text), &HSTRING::from(TITLE), style) }
+/// A box with one button, for the time without a window.
+pub fn message(text: &str, style: MESSAGEBOX_STYLE) {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(TITLE), style) };
 }
 
-fn create_frame() -> WinResult<HWND> {
-    unsafe {
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(procedure),
-            lpszClassName: CLASS,
-            hIcon: LoadIconW(None, IDI_APPLICATION)?,
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as usize as _),
-            ..Default::default()
-        };
-        if RegisterClassW(&class) == 0 {
-            return Err(Error::from_thread());
-        }
-        let frame = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            CLASS,
-            &HSTRING::from(TITLE),
-            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            SIZE.0,
-            SIZE.1,
-            None,
-            None,
-            None,
-            None,
-        )?;
-        // Only now it is known on which screen it is.
-        let dpi = dpi_of(frame);
-        let (width, height) = (scaled(SIZE.0, dpi), scaled(SIZE.1, dpi));
-        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
-        SetWindowPos(frame, None, 0, 0, width, height, flags)?;
-        Ok(frame)
+/// What `run` shares with the window.
+struct Link {
+    language: Language,
+    folder: PathBuf,
+    commands: Sender<Command>,
+    /// Until the window starts the worker.
+    receiver: RefCell<Option<Receiver<Command>>>,
+    thread: RefCell<Option<JoinHandle<()>>>,
+}
+
+#[derive(Clone)]
+pub struct Input(Rc<Link>);
+
+impl PartialEq for Input {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 }
 
-unsafe extern "system" fn procedure(
-    frame: HWND,
-    message: u32,
-    wide: WPARAM,
-    long: LPARAM,
-) -> LRESULT {
-    match message {
-        WM_GETMINMAXINFO => {
-            let dpi = dpi_of(frame);
-            // SAFETY: Windows gives this message a writable structure.
-            let info = unsafe { &mut *(long.0 as *mut MINMAXINFO) };
-            info.ptMinTrackSize.x = scaled(MINIMUM.0, dpi);
-            info.ptMinTrackSize.y = scaled(MINIMUM.1, dpi);
-            return LRESULT(0);
-        }
-        WM_DESTROY => {
-            unsafe { PostQuitMessage(0) };
-            return LRESULT(0);
-        }
-        _ => {}
-    }
-    // SAFETY: zero until `run` has set it. After that the window lives longer than its frame.
-    let window = unsafe { (GetWindowLongPtrW(frame, GWLP_USERDATA) as *const Window).as_ref() };
-    window
-        .and_then(|window| window.handle(message, wide, long))
-        .unwrap_or_else(|| unsafe { DefWindowProcW(frame, message, wide, long) })
+/// A button that opens a list or a menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum List {
+    /// The common runtime, in the title bar.
+    Common,
+    /// "Play once on" beside the cover of this game.
+    Once(String),
+    /// The menu of this game.
+    Menu(String),
+    Retry,
 }
 
-/// Handlers run inside each other, because most calls to a control send messages back to the
-/// window. So no `RefCell` stays borrowed for writing during a call to Windows.
-impl Window {
-    fn new(frame: HWND, language: Language, commands: Sender<Command>) -> WinResult<Self> {
-        let classes = INITCOMMONCONTROLSEX {
-            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_LISTVIEW_CLASSES,
-        };
-        let _ = unsafe { InitCommonControlsEx(&classes) };
-        let child = |class, text: &str, style: u32, id: i32| {
-            let framed = [WC_LISTVIEW, WC_EDIT].contains(&class);
-            unsafe {
-                CreateWindowExW(
-                    if framed {
-                        WS_EX_CLIENTEDGE
-                    } else {
-                        WINDOW_EX_STYLE(0)
-                    },
-                    class,
-                    &HSTRING::from(text),
-                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
-                    0,
-                    0,
-                    0,
-                    0,
-                    Some(frame),
-                    Some(HMENU(id as isize as _)),
-                    None,
-                    None,
-                )
-            }
-        };
-        let line = || child(WC_STATIC, "", SS_NOPREFIX.0 | SS_EDITCONTROL.0, NO_ID);
-        let button = |label: Label, id| {
-            let kind = if id == START {
-                BS_DEFPUSHBUTTON
-            } else {
-                BS_PUSHBUTTON
-            };
-            let style = WS_TABSTOP.0 | kind as u32;
-            child(WC_BUTTON, label.text(language), style, id)
-        };
-        // The order is that of the Tab key. A label belongs to the control created after it: its
-        // access key goes there, and screen readers read it as the name.
-        let list_style = LVS_REPORT
-            | LVS_SINGLESEL
-            | LVS_SHOWSELALWAYS
-            | LVS_EDITLABELS
-            | LVS_NOCOLUMNHEADER
-            | LVS_SHAREIMAGELISTS;
-        let log_style = (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32;
-        let window = Self {
-            language,
-            frame,
-            lines: [line()?, line()?, line()?],
-            list_label: child(WC_STATIC, Label::Games.text(language), 0, NO_ID)?,
-            list: child(WC_LISTVIEW, "", WS_TABSTOP.0 | list_style, LIST)?,
-            start: button(Label::Start, START)?,
-            add: button(Label::Add, ADD)?,
-            rename: button(Label::Rename, RENAME)?,
-            remove: button(Label::Remove, REMOVE)?,
-            log_label: child(WC_STATIC, &log_label(None, language), 0, NO_ID)?,
-            log: child(WC_EDIT, "", WS_TABSTOP.0 | WS_VSCROLL.0 | log_style, LOG)?,
-            open_logs: button(Label::OpenLogs, OPEN_LOGS)?,
-            dpi: Cell::new(dpi_of(frame)),
-            font: RefCell::new(message_font(dpi_of(frame))),
-            commands,
-            rows: RefCell::default(),
-            images: RefCell::default(),
-            new_rows: RefCell::default(),
-            new_images: RefCell::default(),
-            started: RefCell::default(),
-            may_edit: Cell::new(false),
-            focus: Cell::new(HWND::default()),
-        };
-        window.focus.set(window.list);
+#[derive(Clone)]
+pub enum Message {
+    View(worker::View),
+    Backdrop(String, [EncodedImage; BACKDROPS]),
+    Size(WindowSize),
+    Scheme(ColorScheme),
+    /// Only draws the window again.
+    Redraw,
+    Scrolled(ScrollViewMetrics),
+    /// The new grid is where the old one was.
+    Restored,
+    LogScrolled(ScrollViewMetrics),
+    Key(VirtualKey),
+    /// This cell has the focus, or a button in it.
+    Focused(String),
+    Unfocused(String),
+    /// Something in the window has got the focus, so no list is open any more.
+    FocusMoved,
+    FocusMissed,
+    Refocus,
+    /// Shows this game, and starts it when it does not run. The runtime is for this start only.
+    Open(String, Option<PathBuf>),
+    Grow,
+    ShowCard,
+    Back,
+    /// The cover has arrived.
+    Moved,
+    Step,
+    /// Starts the open game again.
+    Again,
+    Kill,
+    KillUnfocused,
+    Beat,
+    Show,
+    ListOpened(List),
+    /// The player picked this runtime in a list.
+    Picked(List, PathBuf),
+    /// The player picked this item in the menu of a game.
+    Menu(String, String),
+    Name(String),
+    /// `false`: the player gave up.
+    NameDone(bool),
+    NameUnfocused,
+    Add,
+    Owner(isize),
+    /// The answer of the file dialog. `None`: the player closed it.
+    Chosen(Result<Option<PathBuf>, String>),
+    Band,
+    CloseError,
+    Logs,
+    Copy,
+}
 
-        let extended = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize;
-        window.ask_list(LVM_SETEXTENDEDLISTVIEWSTYLE, extended as usize, extended);
-        // Only the look of the selection.
-        let _ = unsafe { SetWindowTheme(window.list, w!("Explorer"), None) };
-        for (index, label) in [Label::GameColumn, Label::StateColumn].iter().enumerate() {
-            let text = HSTRING::from(label.text(language));
-            let column = LVCOLUMNW {
-                mask: LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM,
-                pszText: PWSTR(text.as_ptr().cast_mut()),
-                iSubItem: index as i32,
-                ..Default::default()
-            };
-            window.ask_list(LVM_INSERTCOLUMNW, index, (&raw const column) as isize);
-        }
-        window.use_font();
-        window.update_buttons();
-        Ok(window)
-    }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Phase {
+    /// The large cover lies over its tile, not visible, and is still being decoded.
+    AtTile,
+    Growing,
+    /// The grid is gone, also for the keyboard and for screen readers.
+    Filled,
+    Leaving,
+}
 
-    /// `None`: Windows does what it always does.
-    fn handle(&self, message: u32, wide: WPARAM, long: LPARAM) -> Option<LRESULT> {
-        match message {
-            WM_APP => {
-                // SAFETY: only our thread sends this, and each view one time.
-                self.show(*unsafe { Box::from_raw(long.0 as *mut View) });
-            }
-            // Only clicks. The log field sends other notices.
-            WM_COMMAND if wide.0 >> 16 == 0 => self.command(low_word(wide)),
-            WM_NOTIFY => return self.notified(long),
-            WM_SIZE => self.layout(),
-            WM_DPICHANGED => {
-                self.dpi.set(low_word(wide));
-                // SAFETY: Windows gives this message the new place of the window.
-                let place = unsafe { *(long.0 as *const RECT) };
-                let old = self.font.replace(message_font(self.dpi.get()));
-                self.use_font();
-                drop(old);
-                let side = scaled(PICTURE, self.dpi.get());
-                self.send(Command::PictureSize(side as u32));
-                let _ = unsafe {
-                    SetWindowPos(
-                        self.frame,
-                        None,
-                        place.left,
-                        place.top,
-                        place.right - place.left,
-                        place.bottom - place.top,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    )
-                };
-                self.layout();
-            }
-            WM_ACTIVATE => {
-                let focus = unsafe { GetFocus() };
-                if low_word(wide) == WA_INACTIVE as i32 && self.owns(focus) {
-                    self.focus.set(focus);
+/// The game whose cover fills the window.
+pub struct Open {
+    pub key: String,
+    pub phase: Phase,
+    pub backdrops: Option<[EncodedImage; BACKDROPS]>,
+    pub has_card: bool,
+    /// The worker has not answered to a start yet.
+    is_starting: bool,
+    /// The half steps that are drawn, see `start::next`.
+    pub shown: usize,
+    /// The last step has been seen, so the steps go.
+    pub is_settled: bool,
+    /// The next click on Kill ends the game.
+    pub is_sure: bool,
+    /// The skull is large now.
+    pub is_beating: bool,
+    /// Kill was clicked, so the cover goes back when the game has ended.
+    is_ending: bool,
+    /// The log has not been scrolled to its end yet.
+    log_is_new: bool,
+    /// The growing or the leaving takes this long.
+    pub time: Duration,
+}
+
+/// Where the pointer is. Its handlers run at once and ask for a new view only after a change.
+#[derive(Clone, Default, PartialEq)]
+pub struct Pointer {
+    /// The key of a cell, or of a row in a list.
+    pub over: Option<String>,
+    pub is_pressed: bool,
+    /// The player uses the keyboard now, so what has the focus shows it.
+    pub is_away: bool,
+}
+
+pub struct Window {
+    pub language: Language,
+    commands: Sender<Command>,
+    /// Windows' setting for animations.
+    has_motion: bool,
+    pub colours: Palette,
+    /// The card and the cover are always dark.
+    pub dark: Palette,
+    pub drawings: Drawings,
+    size: WindowSize,
+    /// `None` until the worker has looked for the first time.
+    pub view: Option<worker::View>,
+
+    pub pointer: Rc<RefCell<Pointer>>,
+    /// The cell with the focus.
+    pub focused: Option<String>,
+    pub tiles: HashMap<String, ElementRef>,
+    pub name_field: ElementRef,
+    pub card: ElementRef,
+    common_list: ElementRef,
+    /// What gets the focus after the next view. The number makes each wish a new one.
+    focus: (u32, Option<ElementRef>),
+    focus_tries: u32,
+
+    pub shelf: ElementRef<ScrollView>,
+    pub scroll: f64,
+    /// The grid is new and has to go back to `scroll`.
+    pub is_restoring: bool,
+    pub log: ElementRef<ScrollView>,
+
+    pub open: Option<Open>,
+    pub open_list: Option<List>,
+    /// The last list that was closed, with a number. A new key on its button closes it.
+    closed_list: Option<(List, u64)>,
+    /// The key of the game, the new name so far, and when it began.
+    pub renaming: Option<(String, String, Instant)>,
+    /// The file dialog is open or on its way.
+    is_choosing: bool,
+    pub is_adding: bool,
+    /// The light band over the skeleton. `true`: it runs to its right end.
+    pub band: Option<bool>,
+    /// The first one is shown.
+    errors: Vec<String>,
+    closed_errors: usize,
+
+    // One timer for each purpose: a new one in the same field cancels the old one.
+    moving: Option<ComponentTimer>,
+    card_timer: Option<ComponentTimer>,
+    stepping: Option<ComponentTimer>,
+    beating: Option<ComponentTimer>,
+    band_timer: Option<ComponentTimer>,
+    refocusing: Option<ComponentTimer>,
+}
+
+impl Component for Window {
+    type Input = Input;
+    type Message = Message;
+
+    fn create(Input(link): &Input, context: &ComponentContext<Self>) -> Self {
+        let mut errors = Vec::new();
+        if let Some(receiver) = link.receiver.take() {
+            let window = context.completion();
+            let (language, folder) = (link.language, link.folder.clone());
+            let sender = link.commands.clone();
+            let thread = thread::Builder::new()
+                .spawn(move || worker::run(window, language, folder, sender, &receiver));
+            match thread {
+                Ok(thread) => link.thread.replace(Some(thread)),
+                Err(e) => {
+                    write_file(LOG_ERROR, &format!("no thread for the list of games: {e}"));
+                    errors.push(e.to_string());
+                    None
                 }
-                return None;
-            }
-            WM_SETFOCUS => {
-                let last = self.focus.get();
-                let is_usable = self.owns(last) && unsafe { IsWindowEnabled(last) }.as_bool();
-                focus(if is_usable { last } else { self.list });
-            }
-            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
-                let brush = unsafe {
-                    let context = HDC(wide.0 as _);
-                    SetBkColor(context, COLORREF(GetSysColor(COLOR_WINDOW)));
-                    SetTextColor(context, COLORREF(GetSysColor(COLOR_WINDOWTEXT)));
-                    GetSysColorBrush(COLOR_WINDOW)
-                };
-                return Some(LRESULT(brush.0 as isize));
-            }
-            _ => return None,
-        }
-        Some(LRESULT(0))
-    }
-
-    /// The keys that Windows would not handle in our way. `true`: the message is done.
-    fn takes(&self, message: &MSG) -> bool {
-        if message.message == WM_KEYDOWN {
-            let is = |key: u16| message.wParam.0 == usize::from(key);
-            // The log field keeps Tab for itself, and closes the window on Esc.
-            if message.hwnd == self.log && is(VK_TAB.0) {
-                let back = unsafe { GetKeyState(VK_SHIFT.0.into()) } < 0;
-                if let Ok(next) = unsafe { GetNextDlgTabItem(self.frame, Some(self.log), back) } {
-                    focus(next);
-                }
-                return true;
-            }
-            if message.hwnd == self.log && is(VK_ESCAPE.0) {
-                return true;
-            }
-            // Windows asks the look of the button, which it does not keep up to date when the
-            // focus came in another way than by its own Tab.
-            let buttons = [self.add, self.rename, self.remove, self.open_logs];
-            if buttons.contains(&message.hwnd) && is(VK_RETURN.0) {
-                self.command(unsafe { GetDlgCtrlID(message.hwnd) });
-                return true;
-            }
-        }
-        // The edit field in the list wants Enter and Esc.
-        !self.is_editing() && unsafe { IsDialogMessageW(self.frame, message) }.as_bool()
-    }
-
-    fn command(&self, id: i32) {
-        match id {
-            START => self.start(),
-            ADD => self.add(),
-            RENAME => self.rename(),
-            REMOVE => self.remove(),
-            OPEN_LOGS => self.open_logs(),
-            // Also Esc, which must not close the window.
-            _ => {}
-        }
-    }
-
-    fn notified(&self, long: LPARAM) -> Option<LRESULT> {
-        // SAFETY: every notice starts with this header.
-        let header = unsafe { &*(long.0 as *const NMHDR) };
-        if header.hwndFrom != self.list {
-            return None;
-        }
-        match header.code {
-            LVN_ITEMCHANGED => self.update_buttons(),
-            LVN_ITEMACTIVATE => self.start(),
-            LVN_KEYDOWN => {
-                // SAFETY: this is the structure of the notice.
-                let key = unsafe { &*(long.0 as *const NMLVKEYDOWN) }.wVKey;
-                if key == VK_F2.0 {
-                    self.rename();
-                } else if key == VK_DELETE.0 {
-                    self.remove();
-                }
-            }
-            // 1 refuses. A slow double click asks for it too.
-            LVN_BEGINLABELEDITW => {
-                return Some(LRESULT(isize::from(!self.may_edit.get())));
-            }
-            LVN_ENDLABELEDITW => {
-                // SAFETY: this is the structure of the notice.
-                let item = unsafe { &(*(long.0 as *const NMLVDISPINFOW)).item };
-                let rows = self.rows.borrow();
-                // Without a text the player has given up.
-                if !item.pszText.is_null()
-                    && let Some(row) = rows.get(item.iItem as usize)
-                {
-                    // SAFETY: the edit field gives a text with a zero at its end.
-                    let name = unsafe { item.pszText.to_hstring() }.to_string_lossy();
-                    self.send(Command::Rename(row.key.clone(), name));
-                }
-                // 0 leaves the old text. The new one comes back with the list when it is saved.
-            }
-            LVN_GETEMPTYMARKUP => {
-                // SAFETY: this is the structure of the notice, and Windows reads what we write.
-                let hint = unsafe { &mut *(long.0 as *mut NMLVEMPTYMARKUP) };
-                hint.dwFlags = EMF_CENTERED;
-                let text = Label::EmptyList.text(self.language);
-                let text = text.encode_utf16().chain([0]);
-                hint.szMarkup
-                    .iter_mut()
-                    .zip(text)
-                    .for_each(|(to, c)| *to = c);
-                return Some(LRESULT(1));
-            }
-            _ => return None,
-        }
-        Some(LRESULT(0))
-    }
-
-    fn show(&self, view: View) {
-        let mut new_lines = false;
-        for (line, text) in self.lines.iter().zip(&view.lines) {
-            new_lines |= set_text(*line, text);
-        }
-        if new_lines {
-            self.layout();
-        }
-        let label = log_label(view.log_name.as_deref(), self.language);
-        set_text(self.log_label, &label);
-        if set_text(self.log, &view.log) {
-            let end = unsafe { GetWindowTextLengthW(self.log) };
-            send(self.log, EM_SETSEL, end as usize, end as isize);
-            send(self.log, EM_SCROLLCARET, 0, 0);
-        }
-
-        if view.rows.is_some() {
-            self.new_rows.replace(view.rows);
-        }
-        if view.images.is_some() {
-            self.new_images.replace(view.images);
-        }
-        if !self.is_editing() {
-            // Not before the field is closed, because only this call says that a game has ended.
-            let ended = self.forget_ended();
-            if let Some(images) = self.new_images.take() {
-                self.ask_list(LVM_SETIMAGELIST, LVSIL_SMALL as usize, images.0);
-                let old = self.images.replace(Some(images));
-                drop(old);
-            }
-            match self.new_rows.take() {
-                Some(rows) => self.replace_rows(rows),
-                None if ended => self.show_rows(),
-                None => {}
-            }
-        }
-        for text in &view.errors {
-            message(Some(self.frame), text, MB_ICONERROR);
-        }
-    }
-
-    /// Shows other rows, with the same game selected and the list scrolled as before.
-    fn replace_rows(&self, rows: Vec<Row>) {
-        let selected = self.selected();
-        let select = match selected {
-            Some((index, old)) => Some(
-                rows.iter()
-                    .position(|row| row.key == old.key)
-                    .unwrap_or(index),
-            ),
-            None if self.rows.borrow().is_empty() => Some(0),
-            // The player has clicked beside the rows.
-            None => None,
-        };
-        let count = rows.len();
-        let old_count = self.rows.replace(rows).len();
-
-        send(self.list, WM_SETREDRAW, 0, 0);
-        for index in (count..old_count).rev() {
-            self.ask_list(LVM_DELETEITEM, index, 0);
-        }
-        for index in old_count..count {
-            let item = LVITEMW {
-                iItem: index as i32,
-                ..Default::default()
             };
-            self.ask_list(LVM_INSERTITEMW, 0, (&raw const item) as isize);
         }
-        self.show_rows();
-        if let Some(index) = select.map(|index| index.min(count.saturating_sub(1))) {
-            let state = LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0);
-            let item = LVITEMW {
-                state,
-                stateMask: state,
-                ..Default::default()
-            };
-            self.ask_list(LVM_SETITEMSTATE, index, (&raw const item) as isize);
-        }
-        send(self.list, WM_SETREDRAW, 1, 0);
-        let _ = unsafe { InvalidateRect(Some(self.list), None, true) };
-        // The scroll bar may have come or gone.
-        self.fit_columns();
-        self.update_buttons();
-    }
-
-    /// Writes all texts of the list.
-    fn show_rows(&self) {
-        for (index, row) in self.rows.borrow().iter().enumerate() {
-            let state = match self.started.borrow().contains_key(&row.key) {
-                true => Label::Started.text(self.language),
-                false => row.state,
-            };
-            for (column, text) in [&row.name, state].into_iter().enumerate() {
-                let text = HSTRING::from(text);
-                let item = LVITEMW {
-                    mask: match column {
-                        0 => LVIF_TEXT | LVIF_IMAGE,
-                        _ => LVIF_TEXT,
-                    },
-                    iItem: index as i32,
-                    iSubItem: column as i32,
-                    pszText: PWSTR(text.as_ptr().cast_mut()),
-                    iImage: index as i32,
-                    ..Default::default()
-                };
-                self.ask_list(LVM_SETITEMW, 0, (&raw const item) as isize);
-            }
-        }
-        self.update_buttons();
-    }
-
-    fn selected(&self) -> Option<(usize, Row)> {
-        let index = self.ask_list(LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
-        let index = usize::try_from(index).ok()?;
-        Some((index, self.rows.borrow().get(index)?.clone()))
-    }
-
-    fn update_buttons(&self) {
-        let row = self.selected().map(|(_, row)| row);
-        let is_started = |row: &Row| self.started.borrow().contains_key(&row.key);
-        let can_start = row.as_ref().is_some_and(|row| !is_started(row));
-        for (button, on) in [
-            (self.start, can_start),
-            (self.rename, row.is_some()),
-            (self.remove, row.is_some_and(|row| row.added)),
-        ] {
-            // A control that is off would keep the focus and drop every key.
-            if !on && unsafe { GetFocus() } == button {
-                focus(self.list);
-            }
-            let _ = unsafe { EnableWindow(button, on) };
-        }
-    }
-
-    /// Is the player typing a name?
-    fn is_editing(&self) -> bool {
-        self.ask_list(LVM_GETEDITCONTROL, 0, 0) != 0
-    }
-
-    fn start(&self) {
-        if self.forget_ended() {
-            self.show_rows();
-        }
-        let Some((_, row)) = self.selected() else {
-            return;
-        };
-        if self.started.borrow().contains_key(&row.key) {
-            return;
-        }
-        let launcher = std::env::current_exe().map(|own| own.with_file_name("oxivr-launch.exe"));
-        let child = launcher.and_then(|launcher| {
-            std::process::Command::new(launcher)
-                .args(["--game", &row.key])
-                .creation_flags(CREATE_NO_WINDOW.0)
-                .spawn()
-        });
-        match child {
-            Ok(child) => {
-                // So that the game, or a message of the launcher, comes to the front.
-                if let Err(e) = unsafe { AllowSetForegroundWindow(child.id()) } {
-                    write_file(LOG_ERROR, &format!("AllowSetForegroundWindow: {e}"));
-                }
-                self.started.borrow_mut().insert(row.key, child);
-                self.show_rows();
-            }
-            Err(e) => {
-                let problem = match e.kind() {
-                    ErrorKind::NotFound => Problem::Incomplete,
-                    _ => Problem::Windows,
-                };
-                let text = problem.text(&row.name, self.language);
-                self.fail(&format!("cannot start oxivr-launch.exe: {e}"), &text);
-            }
-        }
-    }
-
-    /// Forgets the launchers that have ended. `true` when there was one.
-    fn forget_ended(&self) -> bool {
-        let mut started = self.started.borrow_mut();
-        let count = started.len();
-        started.retain(|_, child| matches!(child.try_wait(), Ok(None)));
-        started.len() != count
-    }
-
-    fn add(&self) {
-        match self.choose_program() {
-            Ok(exe) => self.send(Command::Add(exe)),
-            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => {}
-            // Windows' own text, in the player's language.
-            Err(e) => self.fail(&format!("the file dialog failed: {e}"), &e.message()),
-        }
-    }
-
-    fn choose_program(&self) -> WinResult<PathBuf> {
-        let name = HSTRING::from(Label::Programs.text(self.language));
-        let types = [COMDLG_FILTERSPEC {
-            pszName: PCWSTR(name.as_ptr()),
-            pszSpec: w!("*.exe"),
-        }];
-        unsafe {
-            let dialog: IFileOpenDialog =
-                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            let options = FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR;
-            dialog.SetOptions(dialog.GetOptions()? | options)?;
-            dialog.SetFileTypes(&types)?;
-            dialog.SetTitle(&HSTRING::from(Label::ChooseGame.text(self.language)))?;
-            dialog.Show(Some(self.frame))?;
-            let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-            let exe = PathBuf::from(OsString::from_wide(path.as_wide()));
-            CoTaskMemFree(Some(path.0.cast()));
-            Ok(exe)
-        }
-    }
-
-    fn rename(&self) {
-        if let Some((index, _)) = self.selected() {
-            // The list opens the field only when it has the focus.
-            focus(self.list);
-            self.may_edit.set(true);
-            self.ask_list(LVM_EDITLABELW, index, 0);
-            self.may_edit.set(false);
-        }
-    }
-
-    fn remove(&self) {
-        let Some((_, row)) = self.selected().filter(|(_, row)| row.added) else {
-            return;
-        };
-        let question = remove_question(&row.name, self.language);
-        if message(Some(self.frame), &question, MB_YESNO | MB_ICONQUESTION) == IDYES {
-            self.send(Command::Remove(row.key));
-        }
-    }
-
-    fn open_logs(&self) {
-        let folder = log::folder().unwrap_or_default();
-        // Before the first log there is none. If this fails, the next call says so.
-        let _ = std::fs::create_dir_all(&folder);
-        let result = unsafe {
-            let file = HSTRING::from(folder.as_path());
-            ShellExecuteW(
-                Some(self.frame),
-                w!("open"),
-                &file,
-                None,
-                None,
-                SW_SHOWNORMAL,
+        let mut has_motion = BOOL(1);
+        // SAFETY: this question writes one BOOL.
+        let _ = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some((&raw mut has_motion).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
             )
         };
-        // Up to 32 it is an error number.
-        let code = result.0 as usize;
-        if code <= 32 {
-            let text = Label::LogsNotOpened.text(self.language);
-            self.fail(
-                &format!("cannot open {}: error {code}", folder.display()),
-                text,
-            );
+        Self {
+            language: link.language,
+            commands: link.commands.clone(),
+            has_motion: has_motion.as_bool(),
+            colours: Palette::new(ColorScheme::Light),
+            dark: Palette::new(ColorScheme::Dark),
+            drawings: Drawings::default(),
+            size: WindowSize {
+                width: SIZE.0,
+                height: SIZE.1,
+            },
+            view: None,
+            pointer: Rc::default(),
+            focused: None,
+            tiles: HashMap::from([(ADD.to_owned(), ElementRef::new())]),
+            name_field: ElementRef::new(),
+            card: ElementRef::new(),
+            common_list: ElementRef::new(),
+            focus: (0, None),
+            focus_tries: 0,
+            shelf: ElementRef::new(),
+            scroll: 0.0,
+            is_restoring: false,
+            log: ElementRef::new(),
+            open: None,
+            open_list: None,
+            closed_list: None,
+            renaming: None,
+            is_choosing: false,
+            is_adding: false,
+            band: None,
+            errors,
+            closed_errors: 0,
+            moving: None,
+            card_timer: None,
+            stepping: None,
+            beating: None,
+            band_timer: None,
+            refocusing: None,
         }
     }
 
-    /// Logs the reason and shows the text for the player.
-    fn fail(&self, reason: &str, text: &str) {
-        write_file(LOG_ERROR, reason);
-        let text = crate::with_log(text, self.language);
-        message(Some(self.frame), &text, MB_ICONERROR);
+    fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
+        match message {
+            Message::View(view) => self.show(view, context),
+            Message::Backdrop(key, pictures) => {
+                if let Some(open) = self.open.as_mut().filter(|open| open.key == key) {
+                    open.backdrops = Some(pictures);
+                }
+            }
+            Message::Size(size) => self.size = size,
+            Message::Scheme(scheme) => {
+                self.colours = Palette::new(scheme);
+                // The accent may have changed too.
+                self.dark = Palette::new(ColorScheme::Dark);
+            }
+            Message::Redraw => {}
+            Message::Restored => self.is_restoring = false,
+            Message::Scrolled(view) if self.is_restoring => {
+                // Before the first layout there is nothing to scroll.
+                if view.extent_height > 0.0 {
+                    let sender = context.sender();
+                    let shelf = &self.shelf;
+                    let _ = shelf.request_scroll_to(0.0, self.scroll, false, move |_| {
+                        let _ = sender.send(Message::Restored);
+                    });
+                }
+            }
+            Message::Scrolled(view) if self.open.is_none() => self.scroll = view.vertical_offset,
+            Message::Scrolled(_) => {}
+            Message::LogScrolled(view) => {
+                if let Some(open) = &mut self.open
+                    && open.log_is_new
+                    && view.extent_height > 0.0
+                {
+                    open.log_is_new = false;
+                    // WinUI takes the last place that there is.
+                    let end = view.extent_height;
+                    let _ = self.log.request_scroll_to(0.0, end, false, |_| {});
+                }
+            }
+
+            Message::Key(VirtualKey::ESCAPE) => self.go_back(context),
+            Message::Key(F2) => {
+                if let Some(key) = self.focused.clone() {
+                    self.rename(&key);
+                }
+            }
+            Message::Key(key) => self.move_focus(key),
+            Message::Focused(key) => self.focused = Some(key),
+            Message::Unfocused(key) => {
+                if self.focused.as_ref() == Some(&key) {
+                    self.focused = None;
+                }
+            }
+            Message::FocusMoved => self.open_list = None,
+            Message::FocusMissed => {
+                // The element may need a moment before it takes the focus.
+                if self.focus_tries < 5 {
+                    self.focus_tries += 1;
+                    let time = Duration::from_millis(50);
+                    self.refocusing = Some(context.set_timeout(time, Message::Refocus));
+                }
+            }
+            Message::Refocus => self.focus.0 += 1,
+
+            Message::Open(key, once) => self.open(key, once, context),
+            Message::Grow => self.grow(context),
+            Message::ShowCard => {
+                if let Some(open) = self.open.as_mut().filter(|o| o.phase != Phase::Leaving) {
+                    open.has_card = true;
+                }
+            }
+            Message::Back => self.go_back(context),
+            Message::Moved => match self.open.as_mut().map(|open| &mut open.phase) {
+                Some(phase @ Phase::Growing) => *phase = Phase::Filled,
+                Some(Phase::Leaving) => self.close(),
+                _ => {}
+            },
+
+            Message::Step => {
+                self.stepping = None;
+                self.draw_step(context);
+            }
+            Message::Again => {
+                let once = self.open_row().and_then(|row| row.once.clone());
+                self.start_again(once, context);
+            }
+            Message::Kill => self.kill(context),
+            Message::KillUnfocused => self.calm(),
+            Message::Beat => {
+                if let Some(open) = self.open.as_mut().filter(|open| open.is_sure) {
+                    open.is_beating = !open.is_beating;
+                    self.beating = Some(context.set_timeout(BEAT, Message::Beat));
+                }
+            }
+            Message::Show => {
+                if let Some(open) = &self.open {
+                    self.send(Command::Show(open.key.clone()));
+                }
+            }
+
+            Message::ListOpened(list) => self.open_list = Some(list),
+            Message::Picked(list, file) => self.picked(list, file, context),
+            Message::Menu(key, item) => match item.as_str() {
+                "rename" => self.rename(&key),
+                "remove" => self.send(Command::Remove(key)),
+                item => {
+                    if let Some(file) = item.strip_prefix(USE) {
+                        let file = self.to_store(Path::new(file));
+                        self.send(Command::Choose(Some(key), file));
+                    }
+                }
+            },
+            Message::Name(name) => {
+                if let Some((_, new, _)) = &mut self.renaming {
+                    *new = name;
+                }
+            }
+            Message::NameDone(is_new) => {
+                if let Some((key, name, _)) = self.renaming.take() {
+                    self.focus_tile(&key);
+                    if is_new {
+                        self.send(Command::Rename(key, name));
+                    }
+                }
+            }
+            Message::NameUnfocused => match &self.renaming {
+                // The menu gives the focus back when it closes, a moment after the field got it.
+                Some((.., since)) if since.elapsed() < Duration::from_millis(500) => {
+                    self.focus_on(&self.name_field.clone());
+                }
+                _ => {
+                    if let Some((key, name, _)) = self.renaming.take() {
+                        self.send(Command::Rename(key, name));
+                    }
+                }
+            },
+
+            Message::Add => {
+                if !self.is_adding && !self.is_choosing {
+                    self.is_choosing =
+                        context.run_window(|window| Message::Owner(window.as_raw() as isize));
+                }
+            }
+            Message::Owner(owner) => {
+                let language = self.language;
+                let window = context.completion();
+                let thread = thread::Builder::new().spawn(move || {
+                    // The window may be gone already.
+                    let _ = window.complete(Message::Chosen(choose_program(owner, language)));
+                });
+                if let Err(e) = thread {
+                    self.is_choosing = false;
+                    self.fail("no thread for the file dialog", &e.to_string());
+                }
+            }
+            Message::Chosen(chosen) => {
+                self.is_choosing = false;
+                match chosen {
+                    Ok(None) => {}
+                    Ok(Some(exe)) => {
+                        self.is_adding = true;
+                        self.send(Command::Add(exe));
+                        if self.has_motion {
+                            self.band = Some(false);
+                            self.band_timer = Some(context.set_timeout(NEXT_VIEW, Message::Band));
+                        }
+                    }
+                    Err(text) => self.fail("the file dialog failed", &text),
+                }
+            }
+            Message::Band => self.move_band(context),
+            Message::CloseError => {
+                if !self.errors.is_empty() {
+                    self.errors.remove(0);
+                    self.closed_errors += 1;
+                }
+            }
+            Message::Logs => self.open_logs(),
+            Message::Copy => self.copy_log(),
+        }
     }
 
-    fn send(&self, command: Command) {
+    fn view(&self, _: &Input, context: &mut ViewContext<Self>) -> View {
+        context.window_title(TITLE);
+        context.window_visuals(
+            WindowVisuals::new()
+                .backdrop(SystemBackdrop::Mica)
+                // The library sets the theme only for the whole window, and its buttons lie on the
+                // cover.
+                .theme(match &self.open {
+                    Some(open) if open.phase == Phase::Filled => WindowTheme::Dark,
+                    _ => WindowTheme::System,
+                })
+                .client_size(SIZE.0, SIZE.1)
+                .constraints(WindowConstraints {
+                    min_width: Some(MINIMUM.0),
+                    min_height: Some(MINIMUM.1),
+                    ..Default::default()
+                }),
+        );
+        context.on_window_size(context.callback(Message::Size));
+        context.on_color_scheme(context.callback(Message::Scheme));
+        let (shelf, scrolled) = (self.shelf.clone(), context.callback(Message::Scrolled));
+        context.use_effect_guard("shelf", (), move || {
+            shelf.observe_view(move |view| scrolled.call(view))
+        });
+        let (log, scrolled) = (self.log.clone(), context.callback(Message::LogScrolled));
+        context.use_effect_guard("log", (), move || {
+            log.observe_view(move |view| scrolled.call(view))
+        });
+        let (number, target) = self.focus.clone();
+        let sender = context.sender();
+        context.use_effect("focus", number, move || {
+            let missed = move || _ = sender.send(Message::FocusMissed);
+            if let Some(target) = target {
+                let later = missed.clone();
+                let asked = target.request_focus_result(move |result| {
+                    if result == Ok(false) {
+                        later();
+                    }
+                });
+                if !asked {
+                    missed();
+                }
+            }
+            None
+        });
+
+        let layout = Layout::new(self.size.width, self.size.height);
+        // The later ones are on top.
+        let mut layers = Vec::new();
+        if !matches!(&self.open, Some(open) if open.phase == Phase::Filled) {
+            layers.push(keyed("shelf", self.shelf(&layout, context)));
+        }
+        if let Some(open) = &self.open
+            && let Some(row) = self.open_row()
+        {
+            layers.push(keyed("cover", self.cover(&layout, open, row, context)));
+            layers.push(keyed("veil", self.veil(open)));
+            layers.push(keyed("card", self.card(&layout, open, row, context)));
+        }
+        if let Some(text) = self.errors.first() {
+            layers.push(keyed(
+                format!("error {}", self.closed_errors),
+                InfoBar::new()
+                    .margin(Thickness::new(24.0, TITLE_BAR + 4.0, 24.0, 0.0))
+                    .vertical_alignment(VerticalAlignment::Top)
+                    .automation_id("error")
+                    .severity(InfoBarSeverity::Error)
+                    .message(text)
+                    .is_open(true)
+                    .is_closable(true)
+                    .on_closed(context.message(Message::CloseError)),
+            ));
+        }
+        layers.push(keyed("title", self.title_bar(context)));
+
+        Border::new()
+            .on_preview_key_down(self.keys(context))
+            .on_got_focus(context.callback(|_: FocusEventInfo| Message::FocusMoved))
+            .content(Grid::new().keyed_children(layers))
+            .into()
+    }
+}
+
+/// Before the manifest in the key of a menu item.
+pub const USE: &str = "use ";
+
+impl Window {
+    pub fn send(&self, command: Command) {
         if self.commands.send(command).is_err() {
             write_file(LOG_ERROR, "the thread with the list of games has ended");
         }
     }
 
-    fn ask_list(&self, message: u32, wide: usize, long: isize) -> isize {
-        send(self.list, message, wide, long)
+    pub fn text(&self, label: Label) -> &'static str {
+        label.text(self.language)
     }
 
-    fn owns(&self, control: HWND) -> bool {
-        !control.is_invalid() && unsafe { IsChild(self.frame, control) }.as_bool()
-    }
-
-    fn use_font(&self) {
-        let font = self.font.borrow().0 as usize;
-        for control in self.lines.into_iter().chain([
-            self.list_label,
-            self.list,
-            self.start,
-            self.add,
-            self.rename,
-            self.remove,
-            self.log_label,
-            self.log,
-            self.open_logs,
-        ]) {
-            send(control, WM_SETFONT, font, 1);
+    /// The time of a motion, or none when the player has turned motions off.
+    pub fn time(&self, time: Duration) -> Duration {
+        match self.has_motion {
+            true => time,
+            false => Duration::ZERO,
         }
     }
 
-    fn layout(&self) {
-        let mut area = RECT::default();
-        if unsafe { GetClientRect(self.frame, &mut area) }.is_err() || area.right == 0 {
-            // Minimised.
+    pub fn rows(&self) -> &[Row] {
+        self.view.as_ref().map_or(&[], |view| &view.rows)
+    }
+
+    fn row(&self, key: &str) -> Option<&Row> {
+        self.rows().iter().find(|row| row.key == key)
+    }
+
+    pub fn open_row(&self) -> Option<&Row> {
+        self.row(&self.open.as_ref()?.key)
+    }
+
+    /// The state of the open game, as its card shows it.
+    pub fn open_run(&self) -> Run {
+        match (&self.open, self.open_row()) {
+            (Some(open), _) if open.is_starting => Run::STARTED,
+            (_, Some(row)) => row.run.clone(),
+            _ => Run::Idle,
+        }
+    }
+
+    /// The runtime behind a choice. `None` in the choice: the one of Windows.
+    pub fn runtime(&self, chosen: Option<&Path>) -> Option<&Runtime> {
+        let mut all = self.view.iter().flat_map(|view| &view.runtimes);
+        all.find(|runtime| is_chosen(runtime, chosen))
+    }
+
+    /// The name of the runtime behind a choice.
+    pub fn runtime_name(&self, chosen: Option<&Path>) -> String {
+        match (self.runtime(chosen), chosen) {
+            (Some(runtime), _) => runtime.name.clone(),
+            (None, Some(file)) => {
+                let name = file.file_stem().unwrap_or_default();
+                name.to_string_lossy().into_owned()
+            }
+            (None, None) => "OpenXR".to_owned(),
+        }
+    }
+
+    /// The choice of this runtime as we store it: the one of Windows is stored as "follow Windows".
+    fn to_store(&self, file: &Path) -> Option<PathBuf> {
+        let is_default = |r: &Runtime| r.is_default && is_same(&r.file, file);
+        let mut all = self.view.iter().flat_map(|view| &view.runtimes);
+        (!all.any(is_default)).then(|| file.to_owned())
+    }
+
+    /// Takes what the worker has found.
+    fn show(&mut self, mut new: worker::View, context: &ComponentContext<Self>) {
+        self.errors.append(&mut new.errors);
+        let is_answer = new.answered;
+        let old = self.view.replace(new).unwrap_or_default();
+        let keys: Vec<String> = self.rows().iter().map(|row| row.key.clone()).collect();
+        self.tiles.retain(|key, _| key == ADD || keys.contains(key));
+        for key in &keys {
+            self.tiles.entry(key.clone()).or_default();
+        }
+        if is_answer {
+            self.is_adding = false;
+            self.band = None;
+            self.band_timer = None;
+            let is_new = |key: &&String| old.rows.iter().all(|row| row.key != **key);
+            if self.open.is_none()
+                && let Some(key) = keys.iter().find(is_new)
+            {
+                self.focus_tile(key);
+            }
+        }
+        if let Some((key, ..)) = &self.renaming
+            && !keys.contains(key)
+        {
+            self.renaming = None;
+        }
+        self.follow(&old, context);
+    }
+
+    /// Moves the open game on to what the worker says of it.
+    fn follow(&mut self, old: &worker::View, context: &ComponentContext<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let rows = self.view.iter().flat_map(|view| &view.rows);
+        let Some(row) = rows.into_iter().find(|row| row.key == open.key) else {
+            // It has left the list.
+            self.close();
+            return;
+        };
+        let was_starting = std::mem::take(&mut open.is_starting);
+        let before = old.rows.iter().find(|row| row.key == open.key);
+        let run = row.run.clone();
+        if !was_starting && before.is_some_and(|before| before.run == run) {
             return;
         }
-        let scale = |length| scaled(length, self.dpi.get());
-        let (margin, gap, small_gap) = (scale(MARGIN), scale(GAP), scale(4));
-        let width = area.right - 2 * margin;
-        let place = |control, x, y, width, height| {
-            let _ = unsafe { MoveWindow(control, x, y, width, height, true) };
-        };
-        let line_height = self.measure("X", width, DT_SINGLELINE).1;
-        let button_height = scale(BUTTON.1).max(line_height + scale(10));
-        let button_width = |button| {
-            let text = text_of(button);
-            (self.measure(&text, width, DT_SINGLELINE).0 + scale(24)).max(scale(BUTTON.0))
-        };
-
-        // From the top.
-        let mut top = margin;
-        for line in self.lines {
-            let format = DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX;
-            let height = self.measure(&text_of(line), width, format).1;
-            let height = height.max(line_height);
-            place(line, margin, top, width, height);
-            top += height + small_gap;
+        match &run {
+            Run::Failed { step, .. } => {
+                // An error is drawn at once.
+                open.shown = start::target(*step);
+                open.is_settled = false;
+                open.log_is_new = true;
+                open.is_ending &= run.is_running();
+                self.stepping = None;
+            }
+            Run::Going { .. } => open.is_settled = false,
+            Run::Idle => {
+                open.shown = 0;
+                if std::mem::take(&mut open.is_ending) {
+                    self.go_back(context);
+                }
+            }
         }
-        top += gap - small_gap;
-        place(self.list_label, margin, top, width, line_height);
-        top += line_height + small_gap;
-
-        // From the bottom.
-        let mut bottom = area.bottom - margin - button_height;
-        let open_width = button_width(self.open_logs);
-        place(self.open_logs, margin, bottom, open_width, button_height);
-        bottom -= gap;
-        // The list and the log share what the fixed heights leave.
-        let free = bottom - top - 2 * gap - button_height - line_height - small_gap;
-        let log_height = (area.bottom / 4).min(free / 2).max(0);
-        bottom -= log_height;
-        place(self.log, margin, bottom, width, log_height);
-        bottom -= line_height + small_gap;
-        place(self.log_label, margin, bottom, width, line_height);
-        bottom -= gap + button_height;
-        let mut left = margin;
-        for button in [self.start, self.add, self.rename, self.remove] {
-            let width = button_width(button);
-            place(button, left, bottom, width, button_height);
-            left += width + gap;
+        if !run.is_played() {
+            self.calm();
         }
-        place(self.list, margin, top, width, (bottom - gap - top).max(0));
-        self.fit_columns();
+        self.draw_step(context);
+        self.announce(&run);
     }
 
-    /// The states get the width that the longest of them needs, the names get the rest.
-    fn fit_columns(&self) {
-        let mut area = RECT::default();
-        let _ = unsafe { GetClientRect(self.list, &mut area) };
-        let states = [
-            State::Ready,
-            State::Away,
-            State::Updating,
-            State::FileMissing,
-            State::Not64Bit,
+    /// Draws the next half step of the start, and later the ones after it.
+    fn draw_step(&mut self, context: &ComponentContext<Self>) {
+        let Run::Going { done, .. } = self.open_run() else {
+            return;
+        };
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let target = start::target(done);
+        if self.stepping.is_some() && open.shown < target {
+            return;
+        }
+        if open.shown == target {
+            // The last circle stays for a moment, and then the steps go.
+            open.is_settled = done == start::STEPS;
+            return;
+        }
+        open.shown = start::next(open.shown, target);
+        let time = if self.has_motion {
+            STEP
+        } else {
+            Duration::ZERO
+        };
+        self.stepping = Some(context.set_timeout(time, Message::Step));
+    }
+
+    /// Tells screen readers how the start goes on.
+    fn announce(&self, run: &Run) {
+        let names = self.step_names();
+        let text = match run {
+            Run::Idle => return,
+            Run::Going { done: 0, .. } => self.text(Label::StartsNow).to_owned(),
+            Run::Going { done, .. } => {
+                format!("{}: {}", names[done - 1], self.text(Label::StepDone))
+            }
+            Run::Failed { step, reason, .. } => {
+                let failed = self.text(Label::StepFailed);
+                let reason = reason.as_deref().unwrap_or_default();
+                format!("{}: {failed}. {reason}", names[*step])
+            }
+        };
+        let notification = AutomationNotification::new(text)
+            .activity_id("start")
+            .processing(AutomationNotificationProcessing::All);
+        // The button is always there.
+        let _ = self.common_list.request_notification(notification);
+    }
+
+    /// The names of the steps of the open game.
+    pub fn step_names(&self) -> [String; start::STEPS] {
+        [
+            self.text(Label::StepGame).to_owned(),
+            TITLE.to_owned(),
+            self.runtime_name(self.used_runtime()),
+            self.text(Label::StepHeadset).to_owned(),
         ]
-        .map(|state| state_name(&state, self.language));
-        let state = states
-            .into_iter()
-            .chain([Label::Started.text(self.language)])
-            .map(|text| self.measure(text, i32::MAX, DT_SINGLELINE).0)
-            .max()
-            .unwrap_or_default()
-            + scaled(24, self.dpi.get());
-        self.ask_list(LVM_SETCOLUMNWIDTH, 1, state as isize);
-        let name = (area.right - state).max(0);
-        self.ask_list(LVM_SETCOLUMNWIDTH, 0, name as isize);
     }
 
-    /// Width and height of the text.
-    fn measure(&self, text: &str, width: i32, format: DRAW_TEXT_FORMAT) -> (i32, i32) {
-        if text.is_empty() {
-            // The pointer of an empty slice points to nothing, and `DrawTextW` reads there.
-            return (0, 0);
+    /// The runtime that the title bar names: the one of the open game, or the common one.
+    fn used_runtime(&self) -> Option<&Path> {
+        match self.open_row().filter(|_| self.is_open()) {
+            Some(row) => row.once.as_deref().or(row.runtime.as_deref()),
+            None => self.view.as_ref()?.common.as_deref(),
         }
-        let mut text: Vec<u16> = text.encode_utf16().collect();
-        let mut area = RECT {
-            right: width,
-            ..Default::default()
+    }
+
+    fn is_open(&self) -> bool {
+        matches!(&self.open, Some(open) if open.phase != Phase::Leaving)
+    }
+
+    fn open(&mut self, key: String, once: Option<PathBuf>, context: &ComponentContext<Self>) {
+        let Some(row) = self.row(&key).filter(|_| self.open.is_none()) else {
+            return;
         };
-        unsafe {
-            let context = GetDC(Some(self.frame));
-            let old = SelectObject(context, (**self.font.borrow()).into());
-            DrawTextW(context, &mut text, &mut area, format | DT_CALCRECT);
-            SelectObject(context, old);
-            ReleaseDC(Some(self.frame), context);
+        let (run, has_cover) = (row.run.clone(), row.cover.is_some());
+        let runs = run.is_running();
+        let (shown, is_settled) = match run {
+            Run::Going { done, .. } => (start::target(done), done == start::STEPS),
+            Run::Failed { step, .. } if runs => (start::target(step), false),
+            _ => (0, false),
+        };
+        self.close_list(&List::Once(key.clone()));
+        self.renaming = None;
+        self.stepping = None;
+        // The shelf hears nothing of the pointer while a game is open.
+        self.pointer.take();
+        self.send(Command::Open(Some(key.clone())));
+        if !runs {
+            self.send(Command::Start(key.clone(), once));
         }
-        (area.right, area.bottom)
+        self.open = Some(Open {
+            key,
+            phase: Phase::AtTile,
+            backdrops: None,
+            has_card: false,
+            is_starting: !runs,
+            shown,
+            is_settled,
+            is_sure: false,
+            is_beating: false,
+            is_ending: false,
+            log_is_new: true,
+            time: self.time(GROW),
+        });
+        // So that a held Enter reaches nothing that ends the game.
+        self.focus_on(&self.card.clone());
+        // The cover first has to lie over its tile. The longer time is for the case that Windows
+        // never says that the picture is there.
+        let limit = match has_cover {
+            true => Duration::from_secs(1),
+            false => NEXT_VIEW,
+        };
+        self.moving = Some(context.set_timeout(limit, Message::Grow));
+    }
+
+    fn grow(&mut self, context: &ComponentContext<Self>) {
+        let (time, card) = (self.time(GROW), self.time(CARD));
+        if let Some(open) = &mut self.open
+            && open.phase == Phase::AtTile
+        {
+            open.phase = Phase::Growing;
+            self.moving = Some(context.set_timeout(time, Message::Moved));
+            self.card_timer = Some(context.set_timeout(card, Message::ShowCard));
+        }
+    }
+
+    /// Sends the cover back to its tile.
+    fn go_back(&mut self, context: &ComponentContext<Self>) {
+        self.calm();
+        let time = self.time(LEAVE);
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        match open.phase {
+            Phase::AtTile => {
+                self.close();
+                return;
+            }
+            Phase::Leaving => return,
+            Phase::Growing => {}
+            Phase::Filled => self.is_restoring = true,
+        }
+        open.phase = Phase::Leaving;
+        open.time = time;
+        open.has_card = false;
+        self.moving = Some(context.set_timeout(time, Message::Moved));
+    }
+
+    fn close(&mut self) {
+        self.calm();
+        self.stepping = None;
+        self.moving = None;
+        if let Some(open) = self.open.take() {
+            self.send(Command::Open(None));
+            self.focus_tile(&open.key);
+        }
+    }
+
+    fn start_again(&mut self, once: Option<PathBuf>, context: &ComponentContext<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        open.is_starting = true;
+        open.is_ending = false;
+        open.is_settled = false;
+        open.shown = 0;
+        let key = open.key.clone();
+        self.send(Command::Start(key, once));
+        self.stepping = None;
+        self.focus_on(&self.card.clone());
+        self.draw_step(context);
+    }
+
+    fn kill(&mut self, context: &ComponentContext<Self>) {
+        let run = self.open_run();
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        if run.is_played() && !open.is_sure {
+            open.is_sure = true;
+            if self.has_motion {
+                open.is_beating = true;
+                self.beating = Some(context.set_timeout(BEAT, Message::Beat));
+            }
+            return;
+        }
+        open.is_ending = true;
+        let key = open.key.clone();
+        self.send(Command::Kill(key));
+        self.calm();
+    }
+
+    /// Kill needs its first click again.
+    fn calm(&mut self) {
+        self.beating = None;
+        if let Some(open) = &mut self.open {
+            open.is_sure = false;
+            open.is_beating = false;
+        }
+    }
+
+    fn picked(&mut self, list: List, file: PathBuf, context: &ComponentContext<Self>) {
+        self.close_list(&list);
+        match list {
+            List::Common => {
+                let file = self.to_store(&file);
+                self.send(Command::Choose(None, file));
+                self.focus_on(&self.common_list.clone());
+            }
+            List::Once(key) => self.open(key, Some(file), context),
+            List::Retry => self.start_again(Some(file), context),
+            List::Menu(_) => {}
+        }
+    }
+
+    fn close_list(&mut self, list: &List) {
+        self.open_list = None;
+        let number = self.closed_list.take().map_or(0, |(_, number)| number);
+        self.closed_list = Some((list.clone(), number + 1));
+    }
+
+    /// The key of the button with this list.
+    pub fn list_key(&self, list: &List) -> u64 {
+        match &self.closed_list {
+            Some((closed, number)) if closed == list => *number,
+            _ => 0,
+        }
+    }
+
+    fn rename(&mut self, key: &str) {
+        if let Some(row) = self.row(key) {
+            self.renaming = Some((key.to_owned(), row.name.clone(), Instant::now()));
+            self.focus_on(&self.name_field.clone());
+        }
+    }
+
+    fn move_focus(&mut self, key: VirtualKey) {
+        let keys = self.rows().iter().map(|row| row.key.as_str());
+        let keys: Vec<&str> = keys.chain([ADD]).collect();
+        let focused = self.focused.as_deref();
+        let index = keys.iter().position(|key| Some(*key) == focused);
+        let columns = Layout::new(self.size.width, self.size.height).columns as isize;
+        let step = match key {
+            VirtualKey::LEFT => -1,
+            VirtualKey::RIGHT => 1,
+            VirtualKey::UP => -columns,
+            _ => columns,
+        };
+        let next = index.and_then(|index| keys.get(index.checked_add_signed(step)?));
+        if let Some(next) = next.map(|next| next.to_string()) {
+            self.focus_tile(&next);
+        }
+    }
+
+    fn focus_tile(&mut self, key: &str) {
+        if let Some(tile) = self.tiles.get(key).cloned() {
+            self.focus_on(&tile);
+        }
+    }
+
+    /// Gives it the focus as soon as the next view is there.
+    fn focus_on(&mut self, target: &ElementRef) {
+        self.focus = (self.focus.0 + 1, Some(target.clone()));
+        self.focus_tries = 0;
+    }
+
+    /// Sends the light band to its right end, or puts it back to its left one.
+    fn move_band(&mut self, context: &ComponentContext<Self>) {
+        if let Some(goes) = &mut self.band {
+            *goes = !*goes;
+            let time = if *goes { BAND } else { NEXT_VIEW };
+            self.band_timer = Some(context.set_timeout(time, Message::Band));
+        }
+    }
+
+    fn open_logs(&mut self) {
+        let folder = log::folder().unwrap_or_default();
+        // Before the first log there is none. If this fails, the next call says so.
+        let _ = std::fs::create_dir_all(&folder);
+        let result = unsafe {
+            let file = HSTRING::from(folder.as_path());
+            ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL)
+        };
+        // Up to 32 it is an error number.
+        let code = result.0 as usize;
+        if code <= 32 {
+            let reason = format!("cannot open {}: error {code}", folder.display());
+            self.fail(&reason, self.text(Label::LogsNotOpened));
+        }
+    }
+
+    /// Logs the reason and tells the player where it is.
+    fn fail(&mut self, reason: &str, text: &str) {
+        write_file(LOG_ERROR, &format!("{reason}: {text}"));
+        self.errors.push(crate::with_log(text, self.language));
+    }
+
+    /// Runs `change` with every event of the pointer, and draws the window again when something
+    /// changed.
+    pub fn on_pointer(
+        &self,
+        context: &ViewContext<Self>,
+        change: impl Fn(&mut Pointer, PointerEventInfo) + 'static,
+    ) -> RoutedCallback<PointerEventInfo> {
+        let (pointer, sender) = (Rc::clone(&self.pointer), context.sender());
+        RoutedCallback::new(move |info: PointerEventInfo| {
+            let mut now = pointer.borrow_mut();
+            let old = now.clone();
+            change(&mut now, info);
+            if *now != old {
+                let _ = sender.send(Message::Redraw);
+            }
+            false
+        })
+    }
+
+    /// Follows the pointer over this part of the window.
+    pub fn hovered(&self, part: Border, key: &str, context: &ViewContext<Self>) -> Border {
+        let over = {
+            let key = key.to_owned();
+            self.on_pointer(context, move |pointer, info| {
+                pointer.is_away = false;
+                pointer.is_pressed &= info.is_left_button_pressed;
+                if pointer.over.as_ref() != Some(&key) {
+                    pointer.over = Some(key.clone());
+                }
+            })
+        };
+        let key = key.to_owned();
+        let left = self.on_pointer(context, move |pointer, _| {
+            // The next part may have got the pointer first.
+            if pointer.over.as_ref() == Some(&key) {
+                pointer.over = None;
+            }
+        });
+        part.on_pointer_entered(over.clone())
+            .on_pointer_moved(over)
+            .on_pointer_exited(left)
+    }
+
+    /// The keys that belong to no single control.
+    fn keys(&self, context: &ViewContext<Self>) -> RoutedCallback<KeyEventInfo> {
+        let pointer = Rc::clone(&self.pointer);
+        let (sender, keys) = (context.sender(), context.callback(Message::Key));
+        let is_open = self.open.is_some();
+        let is_in_grid = !is_open && self.renaming.is_none() && self.focused.is_some();
+        RoutedCallback::new(move |info: KeyEventInfo| {
+            if !std::mem::replace(&mut pointer.borrow_mut().is_away, true) {
+                let _ = sender.send(Message::Redraw);
+            }
+            let is_ours = match info.key {
+                VirtualKey::ESCAPE => is_open,
+                VirtualKey::LEFT | VirtualKey::RIGHT | VirtualKey::UP | VirtualKey::DOWN | F2 => {
+                    is_in_grid
+                }
+                _ => false,
+            };
+            if is_ours {
+                keys.call(info.key);
+            }
+            is_ours
+        })
+    }
+
+    fn title_bar(&self, context: &mut ViewContext<Self>) -> TitleBar {
+        let is_open = self.is_open();
+        // The bar has other spaces of its own with and without the back button.
+        let margin = match is_open {
+            true => Thickness::new(10.0, 0.0, 8.0, 0.0),
+            false => Thickness::new(14.0, 0.0, -4.0, 0.0),
+        };
+        let logo = self
+            .drawings
+            .icon(icons::HEADSET, self.colours.accent, 20.0)
+            .margin(margin);
+        let bar = TitleBar::new()
+            .vertical_alignment(VerticalAlignment::Top)
+            .preferred_height(WindowTitleBarHeight::Tall)
+            .title(TITLE)
+            .left_header(logo)
+            .is_back_button_visible(is_open)
+            .on_back_requested(context.message(Message::Back));
+        match &self.view {
+            None => bar,
+            Some(view) => {
+                let button = keyed(
+                    self.list_key(&List::Common),
+                    self.runtime_button(view, context),
+                );
+                bar.right_header(Grid::new().keyed_children([button]))
+            }
+        }
+    }
+
+    fn runtime_button(&self, view: &worker::View, context: &mut ViewContext<Self>) -> View {
+        let chosen = self.used_runtime();
+        let runtime = self.runtime(chosen);
+        let name = self.runtime_name(chosen);
+        let colours = &self.colours;
+        let (shape, colour, headset) = match view.headset {
+            None => {
+                let pale = Color {
+                    a: colours.text.a / 2,
+                    ..colours.text
+                };
+                (icons::HEADSET_OUTLINE, pale, None)
+            }
+            Some(true) => (icons::HEADSET, colours.text, Some(Label::HeadsetOn)),
+            Some(false) => (
+                icons::HEADSET_CROSSED,
+                colours.warning,
+                Some(Label::HeadsetOut),
+            ),
+        };
+        let warning = match runtime {
+            None if chosen.is_none() => Some(Label::NoRuntime),
+            Some(runtime) if runtime.library.is_some() => None,
+            _ => Some(Label::RuntimeBroken),
+        };
+        let mut parts: Vec<View> = vec![
+            self.drawings.icon(shape, colour, 22.0).into(),
+            TextBlock::new()
+                .text(&name)
+                .font_size(12.0)
+                .max_width(200.0)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .vertical_alignment(VerticalAlignment::Center)
+                .into(),
+        ];
+        if let Some(warning) = warning {
+            let icon = named_glyph(icons::WARNING, self.text(warning), 14.0, colours.warning);
+            parts.push(icon.into());
+        }
+        parts.push(glyph(icons::CHEVRON, 12.0).into());
+
+        let state = warning.or(headset).map(|label| self.text(label));
+        let full_name = match state {
+            Some(state) => format!("{name}, {state}"),
+            None => name,
+        };
+        let button = Button::new()
+            .element_ref(&self.common_list)
+            .style(ButtonStyle::Subtle)
+            .height(36.0)
+            // The border of the button takes 1.
+            .padding(Thickness::xy(9.0, 0.0))
+            .automation_id("runtime")
+            .automation_name(&full_name)
+            .on_click(context.message(Message::ListOpened(List::Common)))
+            .content(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children(parts),
+            )
+            .flyout_with(self.common_flyout(view, context));
+        match state {
+            Some(state) => button.tooltip(state),
+            None => button,
+        }
+    }
+
+    /// The common runtime, Meta's software and the logs.
+    fn common_flyout(&self, view: &worker::View, context: &mut ViewContext<Self>) -> Flyout {
+        let line = || {
+            Border::new()
+                .height(1.0)
+                .margin(Thickness::xy(0.0, 4.0))
+                .background(self.colours.line)
+        };
+        let (icon, colour, meta) = match view.meta {
+            Meta::Running => (icons::CHECK, self.colours.success, Label::MetaRunning),
+            Meta::Stopped => (icons::CROSS, self.colours.warning, Label::MetaStopped),
+            Meta::Missing => (icons::CROSS, self.colours.muted, Label::MetaMissing),
+        };
+        let meta = self.text(meta);
+        let text = |text: &str| {
+            TextBlock::new()
+                .text(text)
+                .vertical_alignment(VerticalAlignment::Center)
+        };
+        let in_row = |name: TextBlock, icon: View| {
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((name, Border::new().grid_column(1).content(icon)))
+        };
+        let name = match view.meta {
+            Meta::Missing => text("Meta").foreground(self.colours.muted),
+            _ => text("Meta"),
+        };
+        let icon = named_glyph(icon, meta, 16.0, colour).automation_id("meta");
+        let meta = Border::new()
+            .height(36.0)
+            .padding(Thickness::xy(11.0, 0.0))
+            // Without a background it is not under the pointer, and has no tooltip.
+            .background(Color::transparent())
+            .content(in_row(name, icon.into()))
+            .tooltip(meta);
+        let log = self.text(Label::Log);
+        let logs = Button::new()
+            .style(ButtonStyle::Subtle)
+            .height(36.0)
+            .padding(Thickness::xy(10.0, 0.0))
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+            .automation_id("logs")
+            .automation_name(log)
+            .on_click(context.message(Message::Logs))
+            .content(in_row(text(log), glyph(icons::LOG, 16.0).into()));
+        let parts = StackPanel::new().children((
+            self.runtime_list(view.common.as_deref(), 212.0, &List::Common, context),
+            line(),
+            meta,
+            line(),
+            logs,
+        ));
+        flyout(212.0, parts).placement(FlyoutPlacement::BottomEdgeAlignedRight)
+    }
+
+    /// The runtimes that the player can pick here. In the title bar a click chooses, elsewhere it
+    /// starts a game.
+    pub fn runtime_list(
+        &self,
+        chosen: Option<&Path>,
+        width: f64,
+        list: &List,
+        context: &mut ViewContext<Self>,
+    ) -> ScrollView {
+        let starts = *list != List::Common;
+        // Without the border and the padding of the list, and the sides of a row.
+        let width = width - 10.0 - 22.0;
+        let all = self.view.as_ref().map_or(&[][..], |view| &view.runtimes);
+        let rows = runtimes::shown(all, chosen).map(|runtime| {
+            let is_chosen = is_chosen(runtime, chosen);
+            let is_broken = runtime.library.is_none();
+            let key = format!("list {}", runtime.file.display());
+            let mark = if starts {
+                is_chosen.then(|| {
+                    let icon = icons::HEADSET_OUTLINE;
+                    self.drawings.icon(icon, self.colours.muted, 14.0)
+                })
+            } else {
+                runtime.is_default.then(|| {
+                    let icon = icons::WINDOWS;
+                    let icon = self.drawings.icon(icon, self.colours.muted, 14.0);
+                    icon.automation_name(self.text(Label::WindowsDefault))
+                })
+            };
+            let mark: Option<View> = mark.map(|mark| match starts {
+                true => mark.into(),
+                false => mark.tooltip(self.text(Label::WindowsDefault)),
+            });
+            // The mark, the warning and the play icon take 14 and 8 of space each.
+            let icons_count = [mark.is_some(), is_broken, starts];
+            let icons_width = 22.0 * icons_count.iter().filter(|is| **is).count() as f64;
+            let mut left: Vec<View> = vec![
+                TextBlock::new()
+                    .text(&runtime.name)
+                    .max_width(width - icons_width)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .into(),
+            ];
+            left.extend(mark);
+            let mut right: Vec<View> = Vec::new();
+            if is_broken {
+                let name = self.text(Label::RuntimeBroken);
+                let icon = named_glyph(icons::WARNING, name, 14.0, self.colours.warning);
+                right.push(icon.into());
+            }
+            if starts {
+                let is_over = self.pointer.borrow().over.as_ref() == Some(&key);
+                let icon = glyph(icons::PLAY, 14.0).opacity(if is_over { 1.0 } else { 0.0 });
+                right.push(icon.into());
+            }
+            let side_by_side = |parts| {
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children(parts)
+            };
+            let bar = Border::new()
+                .width(3.0)
+                .height(16.0)
+                .corner_radius(2.0)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .background(self.colours.accent)
+                .opacity(if is_chosen && !starts { 1.0 } else { 0.0 });
+            let content = Grid::new().children((
+                bar,
+                side_by_side(left).margin(Thickness::xy(11.0, 0.0)),
+                side_by_side(right)
+                    .margin(Thickness::xy(11.0, 0.0))
+                    .horizontal_alignment(HorizontalAlignment::Right),
+            ));
+            let tooltip = match is_broken {
+                true => self.text(Label::RuntimeBroken),
+                false => &runtime.name,
+            };
+            let button = Button::new()
+                .style(ButtonStyle::Subtle)
+                .height(36.0)
+                .padding(0.0)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                .automation_name(&runtime.name)
+                .automation_help_text(match is_broken {
+                    true => self.text(Label::RuntimeBroken),
+                    false => "",
+                })
+                .automation_id(if is_chosen { "chosen" } else { "runtime-row" })
+                .on_click(context.message(Message::Picked(list.clone(), runtime.file.clone())))
+                .content(content)
+                .tooltip(tooltip);
+            let row = self.hovered(Border::new(), &key, context).content(button);
+            keyed(key, row)
+        });
+        let rows: Vec<KeyedView> = rows.collect();
+        ScrollView::new()
+            .max_height(234.0)
+            .horizontal_scroll_bar_visibility(ScrollingScrollBarVisibility::Hidden)
+            .content(StackPanel::new().keyed_children(rows))
     }
 }
 
-/// The font that Windows uses in message boxes.
-fn message_font(dpi: i32) -> Owned<HFONT> {
-    let mut metrics = NONCLIENTMETRICSW {
-        cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
-        ..Default::default()
+/// Is this the runtime of the choice? `None`: the one of Windows.
+pub fn is_chosen(runtime: &Runtime, chosen: Option<&Path>) -> bool {
+    chosen.map_or(runtime.is_default, |chosen| is_same(chosen, &runtime.file))
+}
+
+/// A list of this width with a padding of 4.
+pub fn flyout(width: f64, content: impl Into<View>) -> Flyout {
+    // WinUI gives every flyout a padding of its own, which only its content can take back.
+    let padding = Thickness::new(-16.0, -15.0, -16.0, -17.0);
+    Flyout::rich(
+        Border::new()
+            // Without the border of the flyout.
+            .width(width - 2.0)
+            .margin(padding)
+            .padding(4.0)
+            .content(content),
+    )
+}
+
+/// Lays a soft shadow under a part of the window. WinUI's own one cannot be reached.
+pub fn with_shadow(part: View, radius: f64, blur: f64, drop: f64, alpha: u8) -> Grid {
+    const LAYERS: u8 = 8;
+    let mut parts: Vec<View> = (1..=LAYERS)
+        .map(|layer| {
+            let out = blur * f64::from(layer) / f64::from(LAYERS);
+            Border::new()
+                .margin(Thickness::new(-out, drop - out, -out, -drop - out))
+                .corner_radius(radius + out)
+                .background(Color::argb(alpha / LAYERS, 0, 0, 0))
+                .is_hit_test_visible(false)
+                .into()
+        })
+        .collect();
+    parts.push(part);
+    Grid::new().children(parts)
+}
+
+/// Asks the player for the exe of a game. It needs a thread of its own that ends after it, so that
+/// the window goes on drawing. The error is Windows' own text, in the player's language.
+fn choose_program(owner: isize, language: Language) -> Result<Option<PathBuf>, String> {
+    let ask = || unsafe {
+        // Never undone, because the thread ends with this call.
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let name = HSTRING::from(Label::Programs.text(language));
+        let types = [COMDLG_FILTERSPEC {
+            pszName: PCWSTR(name.as_ptr()),
+            pszSpec: w!("*.exe"),
+        }];
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let options = FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR;
+        dialog.SetOptions(dialog.GetOptions()? | options)?;
+        dialog.SetFileTypes(&types)?;
+        dialog.SetTitle(&HSTRING::from(Label::ChooseGame.text(language)))?;
+        dialog.Show(Some(HWND(owner as _)))?;
+        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let exe = PathBuf::from(OsString::from_wide(path.as_wide()));
+        CoTaskMemFree(Some(path.0.cast()));
+        Ok(exe)
     };
-    // SAFETY: the new font belongs only to us.
-    unsafe {
-        let size = metrics.cbSize;
-        let result = SystemParametersInfoForDpi(
-            SPI_GETNONCLIENTMETRICS.0,
-            size,
-            Some((&raw mut metrics).cast()),
-            0,
-            dpi as u32,
-        );
-        if let Err(e) = result {
-            write_file(LOG_ERROR, &format!("cannot read the font of Windows: {e}"));
-        }
-        Owned::new(CreateFontIndirectW(&metrics.lfMessageFont))
+    match ask() {
+        Ok(exe) => Ok(Some(exe)),
+        Err(e) if windows::core::Error::code(&e) == ERROR_CANCELLED.to_hresult() => Ok(None),
+        Err(e) => Err(e.message()),
     }
-}
-
-fn dpi_of(window: HWND) -> i32 {
-    unsafe { GetDpiForWindow(window) as i32 }
-}
-
-fn scaled(length: i32, dpi: i32) -> i32 {
-    length * dpi / 96
-}
-
-fn send(control: HWND, message: u32, wide: usize, long: isize) -> isize {
-    unsafe { SendMessageW(control, message, Some(WPARAM(wide)), Some(LPARAM(long))) }.0
-}
-
-fn focus(control: HWND) {
-    // It fails only for a control that has just gone.
-    let _ = unsafe { SetFocus(Some(control)) };
-}
-
-fn text_of(control: HWND) -> String {
-    let length = unsafe { GetWindowTextLengthW(control) };
-    let mut text = vec![0; length as usize + 1];
-    let length = unsafe { GetWindowTextW(control, &mut text) };
-    String::from_utf16_lossy(&text[..length as usize])
-}
-
-/// Sets the text only when it is another one, because a new text flickers and moves the caret.
-fn set_text(control: HWND, text: &str) -> bool {
-    let is_new = text_of(control) != text;
-    if is_new && let Err(e) = unsafe { SetWindowTextW(control, &HSTRING::from(text)) } {
-        write_file(LOG_ERROR, &format!("SetWindowTextW: {e}"));
-    }
-    is_new
-}
-
-fn low_word(value: WPARAM) -> i32 {
-    (value.0 & 0xffff) as i32
 }

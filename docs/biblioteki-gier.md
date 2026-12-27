@@ -1,6 +1,7 @@
-# Meta's game libraries and SteamVR's library
+# Meta's game libraries, SteamVR's library and OpenXR runtimes
 
-What OxiVR has to know to list the player's games and to enter them into SteamVR. Research of 27 December 2026, for
+What OxiVR has to know to list the player's games, to enter them into SteamVR and to start them on the OpenXR runtime
+that the player wants. Research of 27 December 2026, for
 interoperability. No program of Meta was executed. Descriptions are in our own words.
 
 Labels: **[O]** observed in a file, in code or in strings, **[D]** documented by the maker, **[3]** measured or done by
@@ -12,6 +13,7 @@ Sources:
   files of one Unreal game from the store.
 - SteamVR: strings of `vrserver.exe` and `vrclient_x64.dll` and the web interface, build of 12 December 2026, as the
   project SteamTracking publishes them. A string shows that a feature exists, not its exact rules.
+- OpenXR: the source and documentation of the Khronos loader 1.1.65.
 - OpenVR: `openvr.h` 2.18.4, the open part of `openvr_api`, the OpenVR wiki and the issues of ValveSoftware/openvr
   (`#106` and so on).
 - Other projects: ReviveNext, ed-unofficial-patch, Quest1-SteamOS, VipleStream, bs-manager, MelonLoader,
@@ -145,8 +147,7 @@ use the same names, and probably the same sizes [I].
 `VR_ShutdownInternal` [O]. Every program of the player can write the path file, so a process elevated through UAC must
 not load a library that it names.
 
-The active OpenXR runtime is `ActiveRuntime` under `SOFTWARE\Khronos\OpenXR\1`, HKLM, 64-bit view. The variable
-`XR_RUNTIME_JSON` wins over it, except in elevated programs [O].
+SteamVR's own OpenXR runtime is the manifest `steamxr_win64.json` in SteamVR's folder [O].
 
 ### Connection
 
@@ -205,11 +206,80 @@ The games are in the library under "Non Steam", called "Other Apps" before autum
 entries show no picture, whatever the manifest says. The same build of SteamVR shows them on a Quest through Steam
 Link [3].
 
-## 9. Open points
+## 9. OpenXR runtimes
+
+### Which ones there are
+
+All keys are in HKLM, 64-bit view, under `SOFTWARE\Khronos\OpenXR\1`.
+
+| Fact | Label |
+|---|---|
+| `ActiveRuntime` (REG_SZ) is the manifest of the runtime that Windows uses | [D], [O] |
+| `AvailableRuntimes` is a key. The name of each value is a manifest, the value a DWORD; every number but 0 switches the runtime off | [D] |
+| A manifest is JSON. `runtime.library_path` is the library, relative to the manifest's folder. A bare file name is searched by Windows. `runtime.name` may be missing | [D] |
+| The variable `XR_RUNTIME_JSON` names a manifest and wins over `ActiveRuntime` | [D] |
+| A process with a high integrity level ignores this variable. The level decides, not the elevation of the token | [O] |
+
+A runtime whose manifest or library cannot be read is broken. The window lists it only while it is chosen.
+
+### Which one a game gets
+
+| Start | Runtime |
+|---|---|
+| From SteamVR's library | SteamVR's own one. The player wears a headset in SteamVR already |
+| From the window, "Play once on…" | the one picked there |
+| Any other start by key | the game's own choice, else the common one, else that of Windows |
+| By path, `oxivr-launch.exe <game.exe>` | `XR_RUNTIME_JSON` of the caller, else that of Windows |
+| With administrator rights, by any way | `ActiveRuntime`. The launcher logs that a choice was ignored |
+
+The launcher passes the choice in `XR_RUNTIME_JSON`, so nothing in the registry changes.
+
+### Does its client run?
+
+Asking a runtime for a headset can start its programs. So OxiVR first looks for a running program from the folder of
+the runtime's manifest, or from the folder above it when that one holds an exe [I]. This rule needs no names. It has
+two limits:
+
+- A service that always runs, such as Meta's, always counts as a running client.
+- A runtime whose manifest lies in the Windows folder or in the root of a drive is never asked, because some program
+  always runs from there. The headset icon then stays pale.
+
+### Is a headset connected?
+
+`oxivr.exe --headset` makes an OpenXR instance without a session and calls `xrGetSystem`. The error
+`XR_ERROR_FORM_FACTOR_UNAVAILABLE` means that no headset is there [D]. It is a process of its own, because a runtime's
+libraries can crash and may stay loaded.
+
+OxiVR asks only the common runtime and only while its own window is the active one: when it becomes active, when the
+client starts, when the runtime changes, when a game has ended, and then about every ten seconds. While a game from the
+list runs it does not ask, and the last answer stays. Whether every runtime leaves another VR program alone during such
+a question is [U].
+
+### Runtimes that load LibOVR
+
+- Meta's OpenXR runtime loads LibOVR by its usual name, `LibOVRRT64_1.dll`, and it can do so whenever one of its
+  functions is called [O]. A game asks for the same file, so the path does not tell who wants it.
+- OxiVR in the game therefore looks at the call stack of the loading thread. When our own OpenXR loader or the library of
+  the runtime is on it, the load is left alone. Every other one gets OxiVR. The launcher names the runtime's library in
+  `OXIVR_RUNTIME_LIBRARY`.
+- The limit: a game can bring an OpenXR loader of its own. If the library of its runtime has the name of LibOVR too, that
+  one load gets OxiVR, because nothing tells it from a load of the game. The log line `the game loads <file>, it gets
+  OxiVR` shows it.
+
+### Games without Meta's software
+
+The code for LibOVR inside a game looks in `LIBOVR_DLL_DIR` first and then in Meta's folder [O]. A process with a high
+integrity level ignores the variable [O]. When Meta's file is missing and the variable is not set, the launcher sets it
+to OxiVR's folder. SDKs 1.3 to 1.55 that we checked also want Meta's signature on the file; 1.64 does not. The versions
+between were not checked [O]. OxiVR changes nothing about that check, so such a game needs Meta's software.
+
+## 10. Open points
 
 | Unknown | What OxiVR does |
 |---|---|
 | Does SteamVR pass `STEAMVR_APPKEY` to our launcher on Windows? | The launcher logs it. A person compares the keys in SteamVR's log |
 | Does a cancelled start free SteamVR on Windows? | It cancels in any case. A person checks a second start |
 | Does the list in SteamVR change at once? | It says "after the next start" |
+| Does a question about the headset disturb another VR program of the same runtime? | It asks only while its own window is active. A person plays a game that OxiVR does not know with the window open |
+| Where does Virtual Desktop keep its manifest? | The rule for the client also looks one folder up |
 | Which sizes do covers of store games have? | The window scales them, SteamVR gets the file as it is |

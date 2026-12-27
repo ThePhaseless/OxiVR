@@ -28,11 +28,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
+      # The build downloads 172 MB for the window otherwise.
+      - name: Windows App SDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~\AppData\Local\windows-reactor-setup
+          key: windows-app-sdk-${{ hashFiles('ci/windows-app-sdk/files.txt') }}
       - run: cargo build --workspace
       - name: Check the software graphics adapter
         run: ./target/debug/oxivr-testgame.exe --probe-gpu
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # Before the first window opens, and no later step builds the window's program. So all tests
+      # of the window run on the files that a player gets.
+      - name: Leave only the shipped files of the Windows App SDK
+        run: ./ci/app-sdk.ps1 -Target target/debug
 
       # Up to the package, nothing needs XRMimic.
       - run: ./ci/setup-windows.ps1 -Target target/debug
@@ -40,29 +50,15 @@ jobs:
         run: 'cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 swap::'
       - name: Game list tests
         run: 'cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 library::'
-      - name: Turn the picture of the window into a PNG
-        if: always()
-        run: |
-          $picture = "$PWD/target/debug/e2e/runs/window/window.bmp"
-          if (Test-Path $picture) {
-            Add-Type -AssemblyName System.Drawing
-            $bitmap = [System.Drawing.Bitmap]::new($picture)
-            $bitmap.Save("$PWD/window.png", [System.Drawing.Imaging.ImageFormat]::Png)
-            $bitmap.Dispose()
-          }
-      - name: Picture of the window
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: window
-          if-no-files-found: ignore
-          path: window.png
+      - name: Window tests
+        run: 'cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 window::'
       - name: Collect the package
         run: |
           New-Item -ItemType Directory package | Out-Null
           Copy-Item target/debug/oxivr-app.exe package/oxivr.exe
           Copy-Item target/debug/oxivr-launch.exe, target/debug/oxivr.dll, target/debug/openxr_loader.dll,
-            target/debug/oxivr-testgame.exe, docs/gry-nieobslugiwane.md package
+            target/debug/oxivr-testgame.exe, docs/gry-nieobslugiwane.md, docs/licencje.md package
+          ./ci/app-sdk.ps1 -Target target/debug -Package package
       - name: Package for the test with a headset
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -121,6 +117,36 @@ jobs:
 
       - name: OpenXR tests
         run: 'cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 xr::'
+      - name: Starts from the window
+        run: 'cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 runtime::'
+
+      # The states of the window, each in the light and in the dark theme as long as the shelf shows:
+      #   shelf    all games              menu     runtimes in the menu of a game
+      #   list     runtimes in the title  once     runtimes for one start
+      #   adding   the band over the skeleton, the only picture with animations
+      # An open game is always dark:
+      #   start    a game without a window that has loaded LibOVR. One with a window has a second
+      #            button already; start-with-show is such a game, one step further.
+      #   running  a game in the headset  error    a game that ended at once
+      # narrow is the shelf in the narrowest window.
+      - name: Turn the pictures of the window into PNGs
+        if: always()
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          New-Item -ItemType Directory -Force pictures | Out-Null
+          foreach ($file in Get-ChildItem target/debug/e2e/runs/window*/*.bmp, target/debug/e2e/runs/runtime*/*.bmp) {
+            $bitmap = [System.Drawing.Bitmap]::new($file.FullName)
+            $bitmap.Save("$PWD/pictures/$($file.BaseName).png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $bitmap.Dispose()
+            Remove-Item $file
+          }
+      - name: Pictures of the window
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window
+          if-no-files-found: ignore
+          path: pictures
 
       # Beside the reports, because one artifact cannot hold files of two drives.
       - name: Collect the logs of OxiVR

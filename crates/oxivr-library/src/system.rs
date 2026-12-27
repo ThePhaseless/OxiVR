@@ -7,12 +7,17 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf};
 
+use oxivr_inject::image_path;
 use windows::Win32::Foundation::{
     ERROR_DEV_NOT_EXIST, ERROR_DEVICE_NOT_CONNECTED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA,
     ERROR_NO_MORE_FILES, ERROR_NO_MORE_ITEMS, ERROR_NO_SUCH_DEVICE, ERROR_NOT_READY,
     ERROR_PATH_NOT_FOUND, ERROR_SERVICE_DOES_NOT_EXIST, HANDLE, WIN32_ERROR,
 };
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenIntegrityLevel,
+};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetBinaryTypeW, GetFileInformationByHandle,
     GetFileVersionInfoSizeW, GetFileVersionInfoW, GetVolumePathNamesForVolumeNameW, VerQueryValueW,
@@ -25,20 +30,30 @@ use windows::Win32::System::LibraryLoader::{
     LoadResource, LockResource, SizeofResource,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_WOW64_64KEY,
-    REG_ROUTINE_FLAGS, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY, RegEnumKeyExW,
-    RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE,
+    KEY_WOW64_64KEY, REG_DWORD, REG_ROUTINE_FLAGS, REG_SAM_FLAGS, RRF_RT_REG_SZ,
+    RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY, RegEnumKeyExW, RegEnumValueW, RegGetValueW,
+    RegOpenKeyExW,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Services::{
     OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS,
     SERVICE_RUNNING, SERVICE_STATUS,
 };
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+use windows::Win32::System::SystemServices::{
+    SECURITY_MANDATORY_MEDIUM_RID, TIME_ZONE_ID_DAYLIGHT, TIME_ZONE_ID_STANDARD,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows::core::{Error, HSTRING, Owned, PCWSTR, PWSTR, Result as WinResult};
 
 use crate::games::{Library, Program, volume_and_rest};
+use crate::runtimes::{self, Runtime};
 use crate::steamvr::runtime_folder;
-use crate::texts::{Language, Meta, Runtime, SteamVr};
+use crate::texts::{Language, Meta};
 
 const LIBRARIES: &str = r"Software\Oculus VR, LLC\Oculus\Libraries";
 const OCULUS: &str = r"SOFTWARE\Oculus VR, LLC\Oculus";
@@ -121,15 +136,61 @@ fn library_root(id: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn subkeys(root: HKEY, key: &str) -> WinResult<Vec<String>> {
+/// A key in the 64-bit view. `None`: there is no such key.
+fn open_key(root: HKEY, key: &str, access: REG_SAM_FLAGS) -> WinResult<Option<Owned<HKEY>>> {
     let mut opened = HKEY::default();
-    let access = KEY_ENUMERATE_SUB_KEYS | KEY_WOW64_64KEY;
+    let access = access | KEY_WOW64_64KEY;
     match unsafe { RegOpenKeyExW(root, &HSTRING::from(key), None, access, &mut opened) } {
-        ERROR_FILE_NOT_FOUND => return Ok(Vec::new()),
-        result => result.ok()?,
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        result => {
+            result.ok()?;
+            // SAFETY: the new handle belongs only to us.
+            Ok(Some(unsafe { Owned::new(opened) }))
+        }
     }
-    // SAFETY: the new handle belongs only to us.
-    let opened = unsafe { Owned::new(opened) };
+}
+
+/// The values of a key that are numbers of 32 bits, with their names.
+fn numbers(root: HKEY, key: &str) -> WinResult<Vec<(String, u32)>> {
+    let Some(opened) = open_key(root, key, KEY_QUERY_VALUE)? else {
+        return Ok(Vec::new());
+    };
+    let mut numbers = Vec::new();
+    // The name of a value has at most 16383 characters.
+    let mut name = vec![0u16; 16384];
+    for index in 0.. {
+        let mut length = name.len() as u32;
+        let (mut kind, mut number) = (0, 0u32);
+        let mut size = size_of::<u32>() as u32;
+        let result = unsafe {
+            RegEnumValueW(
+                *opened,
+                index,
+                Some(PWSTR(name.as_mut_ptr())),
+                &mut length,
+                None,
+                Some(&mut kind),
+                Some((&raw mut number).cast()),
+                Some(&mut size),
+            )
+        };
+        match result {
+            ERROR_NO_MORE_ITEMS => break,
+            // Longer than a number, so it is none.
+            ERROR_MORE_DATA => continue,
+            result => result.ok()?,
+        }
+        if kind == REG_DWORD.0 && size as usize == size_of::<u32>() {
+            numbers.push((until_zero(&name), number));
+        }
+    }
+    Ok(numbers)
+}
+
+fn subkeys(root: HKEY, key: &str) -> WinResult<Vec<String>> {
+    let Some(opened) = open_key(root, key, KEY_ENUMERATE_SUB_KEYS)? else {
+        return Ok(Vec::new());
+    };
     let mut names = Vec::new();
     loop {
         // The name of a key has at most 255 characters.
@@ -304,6 +365,14 @@ pub fn program_runs(name: &str) -> WinResult<bool> {
         unsafe { ProcessIdToSessionId(id, &mut session) }.map(|()| session)
     };
     let own = session(std::process::id())?;
+    any_process(|process| {
+        until_zero(&process.szExeFile).eq_ignore_ascii_case(name)
+            && session(process.th32ProcessID).is_ok_and(|session| session == own)
+    })
+}
+
+/// Does one of the running processes fit? Those of all sessions are asked.
+fn any_process(fits: impl Fn(&PROCESSENTRY32W) -> bool) -> WinResult<bool> {
     // SAFETY: the new handle belongs only to us.
     let processes = unsafe { Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?) };
     let mut process = PROCESSENTRY32W {
@@ -312,9 +381,7 @@ pub fn program_runs(name: &str) -> WinResult<bool> {
     };
     let mut next = unsafe { Process32FirstW(*processes, &mut process) };
     while next.is_ok() {
-        if until_zero(&process.szExeFile).eq_ignore_ascii_case(name)
-            && session(process.th32ProcessID).is_ok_and(|session| session == own)
-        {
+        if fits(&process) {
             return Ok(true);
         }
         next = unsafe { Process32NextW(*processes, &mut process) };
@@ -350,45 +417,113 @@ pub fn steamvr_folder() -> Result<Option<PathBuf>, String> {
     }
 }
 
-pub fn steamvr() -> Result<SteamVr, String> {
-    if !steamvr_folder()?.is_some_and(|folder| folder.join(r"bin\vrclient_x64.dll").is_file()) {
-        return Ok(SteamVr::Missing);
-    }
-    match steamvr_runs()? {
-        true => Ok(SteamVr::Running),
-        false => Ok(SteamVr::Stopped),
-    }
-}
-
 pub fn steamvr_runs() -> Result<bool, String> {
     program_runs("vrserver.exe").map_err(|e| format!("cannot list the running programs: {e}"))
 }
 
-/// The runtime that the OpenXR loader gives to a program without administrator rights.
-pub fn runtime() -> Result<Runtime, String> {
-    let file = match std::env::var_os("XR_RUNTIME_JSON").filter(|file| !file.is_empty()) {
-        Some(file) => Some(PathBuf::from(file)),
-        None => registry_text(
-            HKEY_LOCAL_MACHINE,
-            OPENXR,
-            "ActiveRuntime",
-            RRF_SUBKEY_WOW6464KEY,
-        )
-        .map_err(|e| format!("cannot read the OpenXR runtime: {e}"))?
-        .map(PathBuf::from),
-    };
-    let Some(file) = file else {
-        return Ok(Runtime::None);
-    };
-    let folder = file
-        .parent()
-        .and_then(|folder| fs::canonicalize(folder).ok());
-    let steamvr = steamvr_folder()?.and_then(|folder| fs::canonicalize(folder).ok());
-    if folder.is_some() && folder == steamvr {
-        Ok(Runtime::SteamVr)
-    } else {
-        Ok(Runtime::Other(file.display().to_string()))
+/// Do we run with more rights than an ordinary program? The OpenXR loader and Meta's library then
+/// ignore the variables that choose another runtime or folder.
+pub fn is_high_integrity() -> WinResult<bool> {
+    let mut token = HANDLE::default();
+    // The label and, behind it, the SID that it points to. Numbers of 8 bytes, because the label
+    // holds a pointer.
+    let mut buffer = [0u64; 16];
+    let mut size = 0;
+    unsafe {
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+        // SAFETY: the new handle belongs only to us.
+        let token = Owned::new(token);
+        GetTokenInformation(
+            *token,
+            TokenIntegrityLevel,
+            Some(buffer.as_mut_ptr().cast()),
+            size_of_val(&buffer) as u32,
+            &mut size,
+        )?;
+        // SAFETY: Windows wrote the label, and `buffer` still holds the SID.
+        let sid = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        // The level is the last number of the SID, and every label has one.
+        let last = u32::from(*GetSidSubAuthorityCount(sid)) - 1;
+        Ok(*GetSidSubAuthority(sid, last) > SECURITY_MANDATORY_MEDIUM_RID as u32)
     }
+}
+
+/// The manifest that the OpenXR loader takes in a program with our rights. `None`: Windows has no
+/// runtime.
+pub fn default_runtime() -> Result<Option<PathBuf>, String> {
+    let variable = std::env::var_os("XR_RUNTIME_JSON").filter(|file| !file.is_empty());
+    if let Some(file) = variable
+        // Like the loader, which counts as an ordinary program when it cannot tell.
+        && !is_high_integrity().unwrap_or(false)
+    {
+        return Ok(Some(file.into()));
+    }
+    let view = RRF_SUBKEY_WOW6464KEY;
+    registry_text(HKEY_LOCAL_MACHINE, OPENXR, "ActiveRuntime", view)
+        .map(|file| file.map(PathBuf::from))
+        .map_err(|e| format!("cannot read the OpenXR runtime: {e}"))
+}
+
+/// All runtimes that this computer names, also the broken ones. `in_use` are the player's choices.
+pub fn runtimes(in_use: &[PathBuf]) -> Result<Vec<Runtime>, String> {
+    let available = numbers(HKEY_LOCAL_MACHINE, &format!(r"{OPENXR}\AvailableRuntimes"))
+        .map_err(|e| format!("cannot list the OpenXR runtimes: {e}"))?;
+    // The name is the manifest. Any other number than 0 switches the runtime off.
+    let available = available
+        .into_iter()
+        .filter(|(file, off)| *off == 0 && !file.is_empty())
+        .map(|(file, _)| file.into())
+        .collect();
+    Ok(runtimes::all(available, default_runtime()?, in_use))
+}
+
+/// Does a program of this runtime run? `false` also when the runtime has no folder of its own, so
+/// that nobody can tell.
+pub fn client_runs(manifest: &Path) -> WinResult<bool> {
+    // The folder of Windows is never longer than this.
+    let mut windows = [0u16; 260];
+    if unsafe { GetSystemWindowsDirectoryW(Some(&mut windows)) } == 0 {
+        return Err(Error::from_thread());
+    }
+    let windows = PathBuf::from(until_zero(&windows));
+    let Some(folder) = runtimes::client_folder(manifest, &windows) else {
+        return Ok(false);
+    };
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    let folder = lower(&folder);
+    any_process(|process| {
+        let (rights, id) = (PROCESS_QUERY_LIMITED_INFORMATION, process.th32ProcessID);
+        // SAFETY: the new handle belongs only to us.
+        let process = unsafe { OpenProcess(rights, false, id).map(|h| Owned::new(h)) };
+        // We may not look at some programs of Windows and of other users.
+        process
+            .and_then(|process| image_path(*process))
+            .is_ok_and(|exe| lower(&exe).starts_with(&folder))
+    })
+}
+
+/// SteamVR's own OpenXR runtime. `None` when SteamVR is not installed.
+pub fn steamvr_runtime() -> Result<Option<PathBuf>, String> {
+    let file = steamvr_folder()?.map(|folder| folder.join("steamxr_win64.json"));
+    Ok(file.filter(|file| file.is_file()))
+}
+
+/// Meta's LibOVR, which games look for. `None` when Meta's software is not installed.
+pub fn meta_library() -> Result<Option<PathBuf>, String> {
+    let file = base()?.map(|base| base.join(r"Support\oculus-runtime\LibOVRRT64_1.dll"));
+    Ok(file.filter(|file| file.is_file()))
+}
+
+/// The minutes to add to UTC for the player's local time now. 0 when Windows does not know.
+pub fn minutes_from_utc() -> i32 {
+    let mut zone = TIME_ZONE_INFORMATION::default();
+    let season = match unsafe { GetTimeZoneInformation(&mut zone) } {
+        TIME_ZONE_ID_STANDARD => zone.StandardBias,
+        TIME_ZONE_ID_DAYLIGHT => zone.DaylightBias,
+        // This zone has no summer time, or the call failed and `zone` is still empty.
+        _ => 0,
+    };
+    -(zone.Bias + season)
 }
 
 pub fn meta() -> Result<Meta, String> {
@@ -429,10 +564,12 @@ fn until_zero(text: &[u16]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Foundation::SYSTEMTIME;
     use windows::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
     use windows::Win32::System::LibraryLoader::{
         BeginUpdateResourceW, EndUpdateResourceW, UpdateResourceW,
     };
+    use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
     use windows::core::w;
 
     use super::*;
@@ -463,6 +600,42 @@ mod tests {
             subkeys(HKEY_LOCAL_MACHINE, r"SOFTWARE\OxiVR has no such key"),
             Ok(vec![])
         );
+
+        let numbers = |key| numbers(HKEY_LOCAL_MACHINE, key).unwrap();
+        let values = numbers(VERSION);
+        let has = |name| values.iter().any(|(other, _)| other == name);
+        assert!(has("InstallDate"), "{values:?}");
+        assert!(!has("SystemRoot"), "a text is no number");
+        assert!(numbers(r"SOFTWARE\OxiVR has no such key").is_empty());
+    }
+
+    #[test]
+    fn integrity_can_be_read() {
+        is_high_integrity().unwrap();
+    }
+
+    #[test]
+    fn client_of_a_runtime() {
+        let own = std::env::current_exe().unwrap();
+        assert_eq!(client_runs(&own.with_file_name("xr.json")), Ok(true));
+        let upper = PathBuf::from(own.to_string_lossy().to_uppercase());
+        assert_eq!(client_runs(&upper.with_file_name("XR.JSON")), Ok(true));
+        // Below a folder of its own, because the folder above counts too when it has a program.
+        let temp = Temp::new("client");
+        let other = temp.write(r"client\xr.json", "");
+        assert_eq!(client_runs(&other), Ok(false));
+        let in_windows = windows_folder().join(r"System32\xr.json");
+        assert_eq!(client_runs(&in_windows), Ok(false));
+    }
+
+    #[test]
+    fn local_time() {
+        let minutes = |time: SYSTEMTIME| i32::from(time.wHour) * 60 + i32::from(time.wMinute);
+        let zone = minutes_from_utc();
+        let (utc, local) = unsafe { (GetSystemTime(), GetLocalTime()) };
+        let off = (minutes(local) - minutes(utc) - zone).rem_euclid(24 * 60);
+        // The minute may change between the two calls.
+        assert!(off <= 1, "{zone}: {off}");
     }
 
     #[test]

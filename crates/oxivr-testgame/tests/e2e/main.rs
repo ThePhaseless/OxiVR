@@ -1,10 +1,11 @@
 //! End-to-end tests: the launcher, our DLL and the test game in real processes.
 //!
-//! `swap::` needs no OpenXR runtime, and neither does `library::`, which plays with the list of
-//! games, the window and a stand-in for SteamVR. `xr::` runs on the simulator XRMimic, see
-//! `ci/XRMIMIC.md`, and so does `graphics::`, with games that do not use Direct3D 11; its OpenGL
-//! and Vulkan tests need the drivers of `-Mesa` too. All need a folder that `ci/setup-windows.ps1`
-//! has prepared, so they are `#[ignore]`. The other tests check the helpers and run everywhere.
+//! `swap::` needs no OpenXR runtime. Neither do `library::`, which plays with the list of games and a
+//! stand-in for SteamVR, and `window::`, which uses the window like a player. `xr::` runs on the
+//! simulator XRMimic, see `ci/XRMIMIC.md`. So do `runtime::`, which starts its games from the
+//! window, and `graphics::`, with games that do not use Direct3D 11; its OpenGL and Vulkan tests need
+//! the drivers of `-Mesa` too. All need a folder that `ci/setup-windows.ps1` has prepared, so they
+//! are `#[ignore]`. The other tests check the helpers and run everywhere.
 
 // The parts without Windows calls are built on other systems for their unit tests.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -13,8 +14,12 @@ mod control;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
+mod runtime;
+#[cfg(windows)]
 mod screen;
 mod trace;
+#[cfg(windows)]
+mod window;
 
 /// Judges what the game wrote and what the simulator reports. No Windows code.
 mod judge {
@@ -1575,7 +1580,7 @@ mod xr {
     /// The angles are the tangents 1.20, 0.95, 1.10 and 1.15 for the left eye; the right eye is
     /// its mirror image. Small eyes keep the software renderer fast. The empty `extensions` line
     /// switches off every optional extension. The play area is wider than deep.
-    const DEVICE: &str = "\
+    pub const DEVICE: &str = "\
 name=OxiVR CI headset
 eye_width=512
 eye_height=512

@@ -3,23 +3,26 @@
 #![cfg(windows)]
 
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use minhook::MinHook;
 use oxivr_core::abi::{LOG_ERROR, LOG_INFO};
 use oxivr_core::names::{
-    GAME_FOLDER, GAME_JOB, blocked_event, in_folder, is_hmd_event, is_libovr, ready_event,
+    GAME_FOLDER, GAME_JOB, RUNTIME_LIBRARY, Stage, blocked_event, in_folder, is_hmd_event,
+    is_libovr, ready_event, same_file, stage_event,
 };
 use oxivr_inject::{image_path, inject};
 use windows::Win32::Foundation::{GetLastError, HANDLE, HMODULE, SetLastError};
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
+use windows::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 use windows::Win32::System::JobObjects::OpenJobObjectW;
 use windows::Win32::System::LibraryLoader::{
-    GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_AS_DATAFILE,
-    LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE, LOAD_LIBRARY_AS_IMAGE_RESOURCE, LOAD_LIBRARY_FLAGS,
-    LOAD_WITH_ALTERED_SEARCH_PATH,
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW, GetProcAddress,
+    LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+    LOAD_LIBRARY_FLAGS, LOAD_WITH_ALTERED_SEARCH_PATH,
 };
 use windows::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, JOB_OBJECT_QUERY};
 use windows::Win32::System::Threading::{
@@ -66,6 +69,11 @@ fn swap() -> &'static Swap {
 
 /// Has this process loaded LibOVR? Then it is the game itself, and what it starts is a helper.
 static HAS_LIBOVR: AtomicBool = AtomicBool::new(false);
+
+/// The events of the stages in the order of `Stage::ALL`, 0 for one that could not be opened. Only a
+/// program of the game has them. They are never closed, so what a start has reached can be read as
+/// long as the game runs.
+static STAGES: OnceLock<[isize; Stage::ALL.len()]> = OnceLock::new();
 
 /// How many calls into the OpenXR runtime are open that may start its own programs. It counts for
 /// the whole process, because the runtime may start them from a thread of its own.
@@ -179,8 +187,8 @@ fn game() -> Option<(String, PathBuf)> {
     Some((job, std::env::var_os(GAME_FOLDER)?.into()))
 }
 
-/// Keeps the name of the game's job alive as long as this process of the game runs. The name goes
-/// with its last handle, and the launcher may end before the game.
+/// Keeps the names of the game's job and of its stage events alive as long as this process of the
+/// game runs. A name goes with its last handle, and the launcher may end before the game.
 fn hold_game() {
     let Some((job, folder)) = game() else { return };
     if !std::env::current_exe().is_ok_and(|exe| in_folder(&exe, &folder)) {
@@ -189,6 +197,34 @@ fn hold_game() {
     // Never closed.
     if let Err(e) = unsafe { OpenJobObjectW(JOB_OBJECT_QUERY, false, &HSTRING::from(&job)) } {
         log::write(LOG_ERROR, &format!("cannot hold {job}: {e}"));
+    }
+    let _ = STAGES.set(open_stages(&job));
+}
+
+fn open_stages(job: &str) -> [isize; Stage::ALL.len()] {
+    Stage::ALL.map(|stage| {
+        let name = stage_event(job, stage);
+        match unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(&name)) } {
+            Ok(event) => event.0 as isize,
+            Err(e) => {
+                log::write(LOG_ERROR, &format!("cannot open {name}: {e}"));
+                0
+            }
+        }
+    })
+}
+
+/// Tells the launcher and the window that the game has come this far.
+pub fn reached(stage: Stage) {
+    static DONE: [AtomicBool; Stage::ALL.len()] =
+        [const { AtomicBool::new(false) }; Stage::ALL.len()];
+    let Some(events) = STAGES.get() else { return };
+    let event = events[stage as usize];
+    if event == 0 || DONE[stage as usize].swap(true, Ordering::Relaxed) {
+        return;
+    }
+    if let Err(e) = unsafe { SetEvent(HANDLE(event as *mut c_void)) } {
+        log::write(LOG_ERROR, &format!("cannot set the event {stage:?}: {e}"));
     }
 }
 
@@ -227,6 +263,46 @@ fn module_path(module: HMODULE) -> windows::core::Result<HSTRING> {
     }
 }
 
+/// Is one of these libraries on the call stack of this thread?
+fn called_from(libraries: &[PathBuf]) -> bool {
+    let mut frames = [std::ptr::null_mut(); 256];
+    let count = unsafe { RtlCaptureStackBackTrace(0, &mut frames, None) };
+    let mut modules: Vec<HMODULE> = frames[..usize::from(count)]
+        .iter()
+        .filter_map(|&frame| {
+            let mut module = HMODULE::default();
+            // Code that a program makes at run time lies in no module.
+            unsafe {
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                        | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    PCWSTR(frame as *const u16),
+                    &mut module,
+                )
+            }
+            .ok()?;
+            Some(module)
+        })
+        .collect();
+    modules.dedup();
+    modules.into_iter().any(|module| {
+        module_path(module).is_ok_and(|path| {
+            let path = path.to_os_string();
+            libraries
+                .iter()
+                .any(|library| same_file(Path::new(&path), library))
+        })
+    })
+}
+
+/// The libraries whose loads belong to the OpenXR runtime: our own loader, which loads the runtime,
+/// and the runtime itself, when the launcher knows it.
+fn runtime_libraries(own_path: &HSTRING) -> Vec<PathBuf> {
+    let loader = PathBuf::from(own_path.to_os_string()).with_file_name("openxr_loader.dll");
+    let runtime = std::env::var_os(RUNTIME_LIBRARY).map(PathBuf::from);
+    std::iter::once(loader).chain(runtime).collect()
+}
+
 unsafe extern "system" fn load_library(
     name: PCWSTR,
     file: HANDLE,
@@ -241,7 +317,18 @@ unsafe extern "system" fn load_library(
         if name.is_null() || (flags & as_data).0 != 0 || !is_libovr(name.as_wide()) {
             return (swap.load_library)(name, file, flags);
         }
+        // Who asks decides, and not the asked path: a game and an OpenXR runtime can ask for the
+        // very same file. The mark of `runtime_call` does not help either, because it counts for
+        // every thread and the runtime also loads libraries outside of such a call.
+        if called_from(&runtime_libraries(&swap.own_path)) {
+            log::write(
+                LOG_INFO,
+                &format!("the OpenXR runtime loads {}, left alone", name.display()),
+            );
+            return (swap.load_library)(name, file, flags);
+        }
         HAS_LIBOVR.store(true, Ordering::SeqCst);
+        reached(Stage::Library);
         // Before the call, so the game still sees the last Windows error of the call.
         log::write(
             LOG_INFO,
@@ -411,7 +498,10 @@ fn file_name(process: HANDLE) -> String {
 mod tests {
     use super::*;
     use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows::Win32::System::Threading::{SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
+    use windows::Win32::System::LibraryLoader::LoadLibraryExW;
+    use windows::Win32::System::Threading::{
+        ResetEvent, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
+    };
 
     #[test]
     fn games_see_a_headset() {
@@ -443,6 +533,50 @@ mod tests {
         assert!(in_runtime_call());
         drop(second);
         assert!(!in_runtime_call());
+    }
+
+    /// The only test that sets `STAGES`, because they belong to the whole process.
+    #[test]
+    fn stages_are_told_once() {
+        let job = format!(r"Local\OxiVR-test-stages-{}", std::process::id());
+        let events = Stage::ALL.map(|stage| unsafe {
+            let name = HSTRING::from(stage_event(&job, stage));
+            Owned::new(CreateEventW(None, true, false, &name).unwrap())
+        });
+        let set = || {
+            events
+                .each_ref()
+                .map(|event| unsafe { WaitForSingleObject(**event, 0) } == WAIT_OBJECT_0)
+        };
+
+        reached(Stage::Library);
+        assert_eq!(set(), [false; 4]);
+        STAGES.set(open_stages(&job)).unwrap();
+        // What came before the events were there does not count as told.
+        reached(Stage::Library);
+        assert_eq!(set(), [false, true, false, false]);
+        reached(Stage::Picture);
+        assert_eq!(set(), [false, true, false, true]);
+        unsafe { ResetEvent(*events[1]) }.unwrap();
+        reached(Stage::Library);
+        assert_eq!(set(), [false, false, false, true]);
+    }
+
+    #[test]
+    fn callers_on_the_stack() {
+        let own = std::env::current_exe().unwrap();
+        // It is loaded, but it has not called us.
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let other = system.join("version.dll");
+        let name = HSTRING::from(other.as_os_str());
+        unsafe { LoadLibraryExW(&name, None, LOAD_WITH_ALTERED_SEARCH_PATH) }.unwrap();
+        let gone = own.with_file_name("not-loaded.dll");
+
+        assert!(called_from(std::slice::from_ref(&own)));
+        assert!(!called_from(std::slice::from_ref(&other)));
+        assert!(!called_from(std::slice::from_ref(&gone)));
+        assert!(!called_from(&[]));
+        assert!(called_from(&[gone, other, own]));
     }
 
     #[test]

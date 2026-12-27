@@ -1,47 +1,45 @@
-//! What a player sees and does: windows, messages, keys, and UI Automation, which is also the way
-//! of a screen reader.
+//! What a player sees and does: windows, messages, the screen, the mouse, keys, and UI Automation,
+//! which is also the way of a screen reader.
 
 use std::ffi::OsString;
+use std::fmt::Debug;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, GdiFlush, SelectObject,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, GdiFlush, GetDC, ReleaseDC, SRCCOPY, SelectObject,
 };
-use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
-use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
 };
-use windows::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx,
-};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE, QueryFullProcessImageNameW,
-    WaitForSingleObject,
+    QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Children,
-    TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
-    UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_InvokePatternId, UIA_NamePropertyId,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_SelectionItemPatternId, UIA_ValuePatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationScrollPattern,
+    IUIAutomationValuePattern, TreeScope_Descendants, UIA_AutomationIdPropertyId,
+    UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId, UIA_EditControlTypeId,
+    UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_NamePropertyId, UIA_PATTERN_ID,
+    UIA_ScrollPatternId, UIA_ValuePatternId,
 };
-use windows::Win32::UI::Controls::{LVITEMW, LVM_GETITEMTEXTW};
-use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VIRTUAL_KEY};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GUITHREADINFO, GWL_STYLE, GetClassNameW, GetDlgItem,
-    GetGUIThreadInfo, GetParent, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
-    IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CHAR, WM_CLOSE,
-    WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WS_TABSTOP,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetDlgItem, GetForegroundWindow, GetParent,
+    GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IsWindowVisible, PostMessageW,
+    SET_WINDOW_POS_FLAGS, SMTO_ABORTIFHUNG, SWP_NOSIZE, SendMessageTimeoutW, SetCursorPos,
+    SetWindowPos, WM_CLOSE, WM_GETTEXT, WM_GETTEXTLENGTH,
 };
 use windows::core::{BOOL, BSTR, Interface, Owned, PWSTR, Result as WinResult};
 
@@ -64,6 +62,21 @@ pub fn wait<T>(signal: &str, mut look: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// Looks until it sees what is expected. When the time runs out, the test fails with the last look.
+#[track_caller]
+pub fn wait_for<T: PartialEq + Debug>(what: &str, expected: &T, look: impl Fn() -> T) {
+    let begin = Instant::now();
+    let mut last = look();
+    while last != *expected {
+        assert!(
+            begin.elapsed() < LIMIT,
+            "{what}: {last:?}, not {expected:?}"
+        );
+        std::thread::sleep(LOOK_PERIOD);
+        last = look();
+    }
+}
+
 /// The exe of a running process. `None` when it has ended.
 pub fn image_path(process: u32) -> Option<PathBuf> {
     let mut path = vec![0u16; 32768];
@@ -78,14 +91,15 @@ pub fn image_path(process: u32) -> Option<PathBuf> {
     Some(OsString::from_wide(&path[..length as usize]).into())
 }
 
-/// Has this process loaded `oxivr.dll`?
-pub fn has_oxivr(process: u32) -> bool {
+/// The libraries that this process has loaded, each with its full path.
+pub fn modules(process: u32) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
     // SAFETY: the new handle belongs only to us.
     let Ok(modules) =
         (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, process).map(|h| Owned::new(h)) })
     else {
         // The process changes its list right now, or has ended.
-        return false;
+        return paths;
     };
     let mut module = MODULEENTRY32W {
         dwSize: size_of::<MODULEENTRY32W>() as u32,
@@ -93,12 +107,19 @@ pub fn has_oxivr(process: u32) -> bool {
     };
     let mut next = unsafe { Module32FirstW(*modules, &mut module) };
     while next.is_ok() {
-        if until_zero(&module.szModule).eq_ignore_ascii_case("oxivr.dll") {
-            return true;
-        }
+        paths.push(until_zero(&module.szExePath).into());
         next = unsafe { Module32NextW(*modules, &mut module) };
     }
-    false
+    paths
+}
+
+/// Has this process loaded `oxivr.dll`?
+pub fn has_oxivr(process: u32) -> bool {
+    let is_oxivr = |path: &PathBuf| {
+        let name = path.file_name().unwrap_or_default();
+        name.eq_ignore_ascii_case("oxivr.dll")
+    };
+    modules(process).iter().any(is_oxivr)
 }
 
 fn until_zero(text: &[u16]) -> String {
@@ -120,23 +141,13 @@ impl Window {
         windows
     }
 
-    /// The controls directly in this window, in the order of the Tab key.
-    pub fn children(self) -> Vec<Self> {
+    /// The controls directly in this window.
+    fn children(self) -> Vec<Self> {
         let mut windows: Vec<Self> = Vec::new();
         let target = LPARAM(&raw mut windows as isize);
         let _ = unsafe { EnumChildWindows(Some(self.0), Some(collect), target) };
         windows.retain(|child| unsafe { GetParent(child.0) }.is_ok_and(|parent| parent == self.0));
         windows
-    }
-
-    pub fn child(self, class: &str) -> Self {
-        let mut children = self.children().into_iter();
-        let child = children.find(|child| child.class().eq_ignore_ascii_case(class));
-        child.unwrap_or_else(|| panic!("the window has no {class}"))
-    }
-
-    pub fn from_message(result: isize) -> Option<Self> {
-        (result != 0).then_some(Self(HWND(result as _)))
     }
 
     pub fn class(self) -> String {
@@ -157,34 +168,17 @@ impl Window {
     }
 
     pub fn process(self) -> u32 {
-        self.ids().1
-    }
-
-    /// The ids of its thread and its process.
-    fn ids(self) -> (u32, u32) {
         let mut process = 0;
-        let thread = unsafe { GetWindowThreadProcessId(self.0, Some(&mut process)) };
-        (thread, process)
+        unsafe { GetWindowThreadProcessId(self.0, Some(&mut process)) };
+        process
     }
 
     pub fn exists(self) -> bool {
         unsafe { IsWindow(Some(self.0)) }.as_bool()
     }
 
-    pub fn is_enabled(self) -> bool {
-        unsafe { IsWindowEnabled(self.0) }.as_bool()
-    }
-
-    /// Does the Tab key stop here now?
-    pub fn is_tab_stop(self) -> bool {
-        let style = unsafe { GetWindowLongW(self.0, GWL_STYLE) } as u32;
-        style & WS_TABSTOP.0 != 0
-            && self.is_enabled()
-            && unsafe { IsWindowVisible(self.0) }.as_bool()
-    }
-
     /// Sends a message and waits for the answer. `None` when the window is gone or hangs.
-    pub fn ask(self, message: u32, wide: usize, long: isize) -> Option<isize> {
+    fn ask(self, message: u32, wide: usize, long: isize) -> Option<isize> {
         let mut answer = 0;
         let (wide, long) = (WPARAM(wide), LPARAM(long));
         let sent = unsafe {
@@ -201,13 +195,9 @@ impl Window {
         (sent.0 != 0).then_some(answer as isize)
     }
 
-    fn post(self, message: u32, wide: usize, long: isize) {
-        // It fails only for a window that has just gone, and then the next wait says what is missing.
-        let _ = unsafe { PostMessageW(Some(self.0), message, WPARAM(wide), LPARAM(long)) };
-    }
-
     pub fn close(self) {
-        self.post(WM_CLOSE, 0, 0);
+        // It fails only for a window that has just gone, and then the next wait says what is missing.
+        let _ = unsafe { PostMessageW(Some(self.0), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     }
 
     /// Closes the window like a player and returns when its process has ended.
@@ -223,11 +213,6 @@ impl Window {
         assert_eq!(end, WAIT_OBJECT_0, "the program goes on without its window");
     }
 
-    /// Presses a button of a message box by its id.
-    pub fn answer(self, button: i32) {
-        self.post(WM_COMMAND, button as usize, 0);
-    }
-
     /// The text of a message box. The icon is a `Static` too, but without a text.
     pub fn message(self) -> String {
         let children = self.children().into_iter();
@@ -238,71 +223,73 @@ impl Window {
             .unwrap_or_default()
     }
 
-    /// The control that gets the keys, also while another program is in front.
-    pub fn focus(self) -> Option<Self> {
-        let mut info = GUITHREADINFO {
-            cbSize: size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        unsafe { GetGUIThreadInfo(self.ids().0, &mut info) }.ok()?;
-        (!info.hwndFocus.is_invalid()).then_some(Self(info.hwndFocus))
-    }
-
-    /// Presses a key in the control with the focus. The message goes through the loop of the
-    /// program, like a real one.
-    #[track_caller]
-    pub fn press(self, key: VIRTUAL_KEY) {
-        wait("a control with the focus", || self.focus()).post(WM_KEYDOWN, key.0.into(), 1);
-    }
-
-    /// Types into this field.
-    pub fn type_text(self, text: &str) {
-        text.encode_utf16()
-            .for_each(|c| self.post(WM_CHAR, c.into(), 1));
-    }
-
-    /// The text of a cell, when this is a list. The list writes it into its own process.
-    pub fn cell(self, row: usize, column: i32) -> Option<String> {
-        const LENGTH: usize = 512;
-        let text_at = size_of::<LVITEMW>();
-        let size = text_at + LENGTH * size_of::<u16>();
-        let rights = PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE;
-        let mut text = [0u16; LENGTH];
-        unsafe {
-            // SAFETY: the new handle belongs only to us.
-            let process = Owned::new(OpenProcess(rights, false, self.process()).ok()?);
-            let kind = MEM_COMMIT | MEM_RESERVE;
-            let memory = VirtualAllocEx(*process, None, size, kind, PAGE_READWRITE);
-            if memory.is_null() {
-                return None;
-            }
-            let there = memory.byte_add(text_at);
-            let item = LVITEMW {
-                iSubItem: column,
-                pszText: PWSTR(there.cast()),
-                cchTextMax: LENGTH as i32,
-                ..Default::default()
-            };
-            let answer =
-                WriteProcessMemory(*process, memory, (&raw const item).cast(), text_at, None)
-                    .ok()
-                    .and_then(|()| self.ask(LVM_GETITEMTEXTW, row, memory as isize))
-                    .and_then(|_| {
-                        let bytes = size_of_val(&text);
-                        ReadProcessMemory(*process, there, text.as_mut_ptr().cast(), bytes, None)
-                            .ok()
-                    });
-            let _ = VirtualFreeEx(*process, memory, 0, MEM_RELEASE);
-            answer?;
-        }
-        Some(until_zero(&text))
-    }
-
-    /// What the window shows, also when it is behind others.
-    pub fn picture(self) -> Picture {
-        const RENDER_FULL_CONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
+    pub fn place(self) -> RECT {
         let mut place = RECT::default();
         unsafe { GetWindowRect(self.0, &mut place) }.unwrap();
+        place
+    }
+
+    /// Does the player use this window now?
+    pub fn is_in_front(self) -> bool {
+        unsafe { GetForegroundWindow() == self.0 }
+    }
+
+    /// Puts the window above all others, near the corner of the screen.
+    pub fn lay_on_top(self) {
+        self.set_place(SWP_NOSIZE, 0, 0);
+    }
+
+    /// The same with another size.
+    pub fn resize(self, width: i32, height: i32) {
+        self.set_place(SET_WINDOW_POS_FLAGS(0), width, height);
+    }
+
+    fn set_place(self, flags: SET_WINDOW_POS_FLAGS, width: i32, height: i32) {
+        unsafe { SetWindowPos(self.0, Some(HWND_TOPMOST), 8, 8, width, height, flags) }.unwrap();
+    }
+
+    /// Clicks on the empty part of the title bar, unless the player uses the window already. Windows
+    /// lets no other program bring it to the front. The mouse stays there, away from every button.
+    #[track_caller]
+    pub fn to_front(self) {
+        let place = self.place();
+        unsafe { SetCursorPos(place.left + 300, place.top + 24) }.unwrap();
+        if self.is_in_front() {
+            return;
+        }
+        let mouse = |flags| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        send(&[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)]);
+        wait("the window in front", || self.is_in_front().then_some(()));
+    }
+
+    /// Presses a key like a player who uses this window.
+    #[track_caller]
+    pub fn press(self, key: VIRTUAL_KEY) {
+        self.to_front();
+        let key = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: key,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        send(&[key(Default::default()), key(KEYEVENTF_KEYUP)]);
+    }
+
+    /// The part of the screen where the window is, so its open menus and lists are there too.
+    pub fn screen(self) -> Picture {
+        let place = self.place();
         let (width, height) = (place.right - place.left, place.bottom - place.top);
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -321,22 +308,31 @@ impl Window {
         let mut pixels = vec![[0; 4]; (width * height) as usize];
         // SAFETY: the bitmap has room for exactly these pixels and lives until they are copied.
         unsafe {
-            let context = CreateCompatibleDC(None);
+            let screen = GetDC(None);
+            let context = CreateCompatibleDC(Some(screen));
             let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0);
             let bitmap = Owned::new(bitmap.unwrap());
             let old = SelectObject(context, (*bitmap).into());
-            let printed = PrintWindow(self.0, context, RENDER_FULL_CONTENT);
+            let (x, y) = (place.left, place.top);
+            let copied = BitBlt(context, 0, 0, width, height, Some(screen), x, y, SRCCOPY);
             let _ = GdiFlush();
             std::ptr::copy_nonoverlapping(bits.cast(), pixels.as_mut_ptr(), pixels.len());
             SelectObject(context, old);
             let _ = DeleteDC(context);
-            assert!(printed.as_bool(), "PrintWindow failed");
+            ReleaseDC(None, screen);
+            copied.unwrap();
         }
         Picture {
             width: width as u32,
             pixels,
         }
     }
+}
+
+#[track_caller]
+fn send(inputs: &[INPUT]) {
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    assert_eq!(sent as usize, inputs.len(), "Windows took no input");
 }
 
 unsafe extern "system" fn collect(window: HWND, windows: LPARAM) -> BOOL {
@@ -352,6 +348,12 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// Blue, green and red of one pixel.
+    pub fn at(&self, x: i32, y: i32) -> [u8; 3] {
+        let [blue, green, red, _] = self.pixels[y as usize * self.width as usize + x as usize];
+        [blue, green, red]
+    }
+
     /// As a BMP file.
     pub fn file(&self) -> Vec<u8> {
         const HEADERS: u32 = 54;
@@ -370,6 +372,14 @@ impl Picture {
     }
 }
 
+/// What an element in UI Automation has to be.
+#[derive(Clone, Copy, Debug)]
+pub enum By<'a> {
+    Id(&'a str),
+    Name(&'a str),
+    Kind(UIA_CONTROLTYPE_ID),
+}
+
 /// UI Automation.
 pub struct Reader(IUIAutomation);
 
@@ -382,130 +392,172 @@ impl Reader {
         }
     }
 
-    fn element(&self, window: Window) -> WinResult<IUIAutomationElement> {
-        unsafe { self.0.ElementFromHandle(window.0) }
+    fn element(&self, window: Window) -> WinResult<Element> {
+        unsafe { self.0.ElementFromHandle(window.0) }.map(Element)
     }
 
-    /// The name that a screen reader says for this control.
-    pub fn name(&self, window: Window) -> String {
-        let name = self.element(window);
-        let name = name.and_then(|element| unsafe { element.CurrentName() });
-        String::from_utf16_lossy(&name.unwrap())
-    }
-
-    pub fn set_focus(&self, window: Window) {
-        unsafe { self.element(window).unwrap().SetFocus() }.unwrap();
-        wait("the focus", || {
-            (window.focus() == Some(window)).then_some(())
-        });
-    }
-
-    /// What this element can do. `None` when it cannot do that.
-    fn pattern<T: Interface>(element: &IUIAutomationElement, id: UIA_PATTERN_ID) -> Option<T> {
-        unsafe { element.GetCurrentPatternAs(id) }.ok()
-    }
-
-    /// The names of all rows with the way to select them. `None` when the list changes right now.
-    fn row_elements(
-        &self,
-        list: Window,
-    ) -> Option<Vec<(String, IUIAutomationSelectionItemPattern)>> {
-        let mut rows = Vec::new();
+    fn condition(&self, by: &[By]) -> WinResult<IUIAutomationCondition> {
         unsafe {
-            let all = self.0.CreateTrueCondition().ok()?;
-            let children = self.element(list).ok()?;
-            let children = children.FindAll(TreeScope_Children, &all).ok()?;
-            for index in 0..children.Length().ok()? {
-                let child = children.GetElement(index).ok()?;
-                // Scroll bars and the header cannot be selected.
-                if let Some(select) = Self::pattern(&child, UIA_SelectionItemPatternId) {
-                    let name = child.CurrentName().ok()?;
-                    rows.push((String::from_utf16_lossy(&name), select));
-                }
+            let mut all = self.0.CreateTrueCondition()?;
+            for part in by {
+                let (property, value) = match *part {
+                    By::Id(id) => (UIA_AutomationIdPropertyId, BSTR::from(id).into()),
+                    By::Name(name) => (UIA_NamePropertyId, BSTR::from(name).into()),
+                    By::Kind(kind) => (UIA_ControlTypePropertyId, VARIANT::from(kind.0)),
+                };
+                let part = self.0.CreatePropertyCondition(property, &value)?;
+                all = self.0.CreateAndCondition(&all, &part)?;
             }
+            Ok(all)
         }
-        Some(rows)
     }
 
-    pub fn rows(&self, list: Window) -> Option<Vec<String>> {
-        let rows = self.row_elements(list)?;
-        Some(rows.into_iter().map(|(name, _)| name).collect())
-    }
-
-    #[track_caller]
-    pub fn select(&self, list: Window, name: &str) {
-        wait(&format!("the row {name} is selected"), || {
-            let rows = self.row_elements(list)?;
-            let (_, row) = rows.iter().find(|(row, _)| row == name)?;
-            unsafe {
-                if row.CurrentIsSelected().ok()?.as_bool() {
-                    return Some(());
-                }
-                row.Select().ok()?;
-            }
-            None
-        });
-    }
-
-    fn find(
-        &self,
-        window: Window,
-        property: UIA_PROPERTY_ID,
-        value: &str,
-        kind: UIA_CONTROLTYPE_ID,
-    ) -> Option<IUIAutomationElement> {
-        unsafe {
-            let value = VARIANT::from(BSTR::from(value));
-            let value = self.0.CreatePropertyCondition(property, &value).ok()?;
-            let kind = VARIANT::from(kind.0);
-            let kind = self
+    /// Everything of this kind below the element. Nothing, too, while the window changes it.
+    pub fn below(&self, element: &Element, by: &[By]) -> Vec<Element> {
+        let find = || unsafe {
+            let found = element
                 .0
-                .CreatePropertyCondition(UIA_ControlTypePropertyId, &kind);
-            let both = self.0.CreateAndCondition(&value, &kind.ok()?).ok()?;
-            let root = self.element(window).ok()?;
-            root.FindFirst(TreeScope_Descendants, &both).ok()
-        }
+                .FindAll(TreeScope_Descendants, &self.condition(by)?)?;
+            let all = 0..found.Length()?;
+            all.map(|index| found.GetElement(index).map(Element))
+                .collect::<WinResult<_>>()
+        };
+        find().unwrap_or_default()
     }
 
-    /// Presses the button with this name, as soon as that is possible.
-    #[track_caller]
-    pub fn click(&self, window: Window, name: &str) {
-        let button = wait(&format!("the button {name}"), || {
-            let button = self.find(window, UIA_NamePropertyId, name, UIA_ButtonControlTypeId)?;
-            let is_on = unsafe { button.CurrentIsEnabled() }.ok()?.as_bool();
-            is_on.then_some(button)
-        });
-        Self::invoke(&button);
+    /// The same in the uppermost window of the program that has one. An open list or menu may be a
+    /// window of its own.
+    pub fn all(&self, process: u32, by: &[By]) -> Vec<Element> {
+        let windows = Window::all().into_iter();
+        let mut found = windows
+            .filter(|window| window.process() == process)
+            .filter_map(|window| Some(self.below(&self.element(window).ok()?, by)));
+        found.find(|found| !found.is_empty()).unwrap_or_default()
     }
 
-    #[track_caller]
-    fn invoke(button: &IUIAutomationElement) {
-        let button: IUIAutomationInvokePattern =
-            Self::pattern(button, UIA_InvokePatternId).expect("a button that can be pressed");
-        unsafe { button.Invoke() }.unwrap();
+    /// The element that gets the keys.
+    pub fn focused(&self) -> Option<Element> {
+        unsafe { self.0.GetFocusedElement() }.ok().map(Element)
     }
 
     /// Chooses the file in an open file dialog of Windows.
     #[track_caller]
     pub fn choose_file(&self, dialog: Window, file: &str) {
         wait("the name in the file dialog", || {
-            let id = UIA_AutomationIdPropertyId;
-            let field = self.find(dialog, id, "1148", UIA_EditControlTypeId)?;
-            let field: IUIAutomationValuePattern = Self::pattern(&field, UIA_ValuePatternId)?;
-            unsafe {
-                // The dialog may still empty the field while it opens, so it is read back later.
-                if field.CurrentValue().ok()? == file {
-                    return Some(());
-                }
-                field.SetValue(&BSTR::from(file)).ok()?;
+            let by = [By::Id("1148"), By::Kind(UIA_EditControlTypeId)];
+            let root = self.element(dialog).ok()?;
+            let field = self.below(&root, &by).into_iter().next()?;
+            // The dialog may still empty the field while it opens, so it is read back later.
+            if field.value()? == file {
+                return Some(());
             }
+            field.set_value(file);
             None
         });
         // Not by its automation id "1": the files in the dialog are numbered in the same way.
         let button = Window(unsafe { GetDlgItem(Some(dialog.0), 1) }.unwrap());
-        Self::invoke(&self.element(button).unwrap());
+        self.element(button).unwrap().press();
         wait("the end of the file dialog", || {
             (!dialog.exists()).then_some(())
         });
     }
+}
+
+/// A part of a window in UI Automation. What an element that has gone says is empty.
+#[derive(Clone)]
+pub struct Element(IUIAutomationElement);
+
+impl Element {
+    /// What a screen reader says for it.
+    pub fn name(&self) -> String {
+        text(unsafe { self.0.CurrentName() })
+    }
+
+    pub fn id(&self) -> String {
+        text(unsafe { self.0.CurrentAutomationId() })
+    }
+
+    /// What a screen reader says behind the name.
+    pub fn help(&self) -> String {
+        text(unsafe { self.0.CurrentHelpText() })
+    }
+
+    /// Where it is on the screen. Empty when it is scrolled away.
+    pub fn place(&self) -> RECT {
+        unsafe { self.0.CurrentBoundingRectangle() }.unwrap_or_default()
+    }
+
+    /// Does the middle of the other one lie on this one?
+    pub fn is_under(&self, other: &Self) -> bool {
+        let (own, other) = (self.place(), other.place());
+        let middle = POINT {
+            x: (other.left + other.right) / 2,
+            y: (other.top + other.bottom) / 2,
+        };
+        (own.left..own.right).contains(&middle.x) && (own.top..own.bottom).contains(&middle.y)
+    }
+
+    /// What it can do. `None` when it cannot do that.
+    fn pattern<T: Interface>(&self, id: UIA_PATTERN_ID) -> Option<T> {
+        unsafe { self.0.GetCurrentPatternAs(id) }.ok()
+    }
+
+    #[track_caller]
+    pub fn press(&self) {
+        let button: IUIAutomationInvokePattern = self
+            .pattern(UIA_InvokePatternId)
+            .expect("something that can be pressed");
+        unsafe { button.Invoke() }.unwrap();
+    }
+
+    /// Opens the menu below this item.
+    #[track_caller]
+    pub fn expand(&self) {
+        let item: IUIAutomationExpandCollapsePattern = self
+            .pattern(UIA_ExpandCollapsePatternId)
+            .expect("an item with a menu");
+        unsafe { item.Expand() }.unwrap();
+    }
+
+    #[track_caller]
+    pub fn focus(&self) {
+        unsafe { self.0.SetFocus() }.unwrap();
+    }
+
+    pub fn value(&self) -> Option<String> {
+        let field: IUIAutomationValuePattern = self.pattern(UIA_ValuePatternId)?;
+        unsafe { field.CurrentValue() }
+            .ok()
+            .map(|value| text(Ok(value)))
+    }
+
+    /// Writes into this field. A field that refuses keeps its old value.
+    pub fn set_value(&self, value: &str) {
+        let field: Option<IUIAutomationValuePattern> = self.pattern(UIA_ValuePatternId);
+        if let Some(field) = field {
+            let _ = unsafe { field.SetValue(&BSTR::from(value)) };
+        }
+    }
+
+    /// How far it is scrolled down, in percent. `None` when everything fits.
+    pub fn scrolled(&self) -> Option<f64> {
+        let scroll: IUIAutomationScrollPattern = self.pattern(UIA_ScrollPatternId)?;
+        unsafe {
+            let is_long = scroll.CurrentVerticallyScrollable().ok()?.as_bool();
+            is_long.then(|| scroll.CurrentVerticalScrollPercent().ok())?
+        }
+    }
+
+    #[track_caller]
+    pub fn scroll_to_the_start(&self) {
+        const AS_IT_IS: f64 = -1.0;
+        let scroll: IUIAutomationScrollPattern =
+            self.pattern(UIA_ScrollPatternId).expect("a scrolled part");
+        unsafe { scroll.SetScrollPercent(AS_IT_IS, 0.0) }.unwrap();
+    }
+}
+
+fn text(text: WinResult<BSTR>) -> String {
+    text.map(|text| String::from_utf16_lossy(&text))
+        .unwrap_or_default()
 }

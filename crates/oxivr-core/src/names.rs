@@ -2,7 +2,7 @@
 //! folder rule that our programs and the DLL share.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The longest time that any wait may take. The original runtime has the same limit.
@@ -39,11 +39,50 @@ pub fn blocked_event(job: &str) -> String {
     format!("{job}-blocked")
 }
 
+/// What a start has reached. The launcher sets the first one, OxiVR in the game the others.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stage {
+    Started,
+    /// The game has asked for LibOVR and got OxiVR.
+    Library,
+    /// The OpenXR session exists.
+    Session,
+    /// The first picture has gone to the headset.
+    Picture,
+}
+
+impl Stage {
+    pub const ALL: [Self; 4] = [Self::Started, Self::Library, Self::Session, Self::Picture];
+}
+
+/// The event that is set once the game in this job has reached this stage.
+pub fn stage_event(job: &str, stage: Stage) -> String {
+    let stage = match stage {
+        Stage::Started => "started",
+        Stage::Library => "library",
+        Stage::Session => "session",
+        Stage::Picture => "picture",
+    };
+    format!("{job}-{stage}")
+}
+
+/// The variable with the library of the OpenXR runtime that the game uses. The launcher sets it
+/// when it knows the library.
+pub const RUNTIME_LIBRARY: &str = "OXIVR_RUNTIME_LIBRARY";
+
 /// Does this program belong to the game in this folder? Two spellings of one path are equal.
 pub fn in_folder(exe: &Path, folder: &Path) -> bool {
-    // Windows cannot resolve paths on a volume without a drive letter; those count as written.
-    let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     resolve(exe).starts_with(resolve(folder))
+}
+
+/// Are these one file? Two spellings of one path are equal.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    resolve(a) == resolve(b)
+}
+
+/// Windows cannot resolve paths on a volume without a drive letter; those count as written.
+fn resolve(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
 /// Is this the event by which the `ovr_Detect` inside a game looks for a headset?
@@ -140,6 +179,10 @@ mod tests {
             game_job(u32::MAX, u64::MAX),
             r"Local\OxiVR-game-ffffffff-ffffffffffffffff"
         );
+        assert_eq!(
+            Stage::ALL.map(|stage| stage_event("job", stage)),
+            ["job-started", "job-library", "job-session", "job-picture"]
+        );
     }
 
     #[test]
@@ -160,6 +203,8 @@ mod tests {
         assert!(!in_folder(&bin.join("../a.exe"), &bin));
         assert!(!in_folder(&root.join("Game 2/a.exe"), &game));
         assert!(!in_folder(&root.join("c.exe"), &game));
+        assert!(same_file(&bin.join("../a.exe"), &game.join("a.exe")));
+        assert!(!same_file(&game.join("a.exe"), &root.join("Game 2/a.exe")));
         #[cfg(unix)]
         {
             let link = root.join("link");
@@ -167,11 +212,14 @@ mod tests {
             assert!(in_folder(&link.join("a.exe"), &game));
             assert!(in_folder(&game.join("a.exe"), &link));
             assert!(!in_folder(&root.join("Game 2/a.exe"), &link));
+            assert!(same_file(&link.join("a.exe"), &game.join("a.exe")));
         }
         // Paths that cannot be resolved count as they are written.
         let gone = root.join("gone");
         assert!(in_folder(&gone.join("a.exe"), &gone));
         assert!(!in_folder(&root.join("gone 2/a.exe"), &gone));
+        assert!(same_file(&gone.join("a.exe"), &gone.join("a.exe")));
+        assert!(!same_file(&gone.join("a.exe"), &gone.join("b.exe")));
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -2,9 +2,17 @@
 
 pub mod files;
 pub mod games;
+#[cfg(windows)]
+pub mod headset;
+pub mod layout;
 pub mod manifest;
 #[cfg(windows)]
 pub mod openvr;
+pub mod pixels;
+#[cfg(windows)]
+pub mod running;
+pub mod runtimes;
+pub mod start;
 pub mod steamvr;
 #[cfg(windows)]
 pub mod system;

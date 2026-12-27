@@ -86,6 +86,8 @@ dependencies = [
  "oxivr-core",
  "oxivr-library",
  "windows",
+ "windows-reactor",
+ "windows-reactor-setup",
 ]
 
 [[package]]
@@ -114,6 +116,9 @@ dependencies = [
 name = "oxivr-library"
 version = "0.1.0"
 dependencies = [
+ "openxr-sys",
+ "oxivr-core",
+ "oxivr-inject",
  "serde_json",
  "windows",
 ]
@@ -354,6 +359,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-reactor"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f2d755c3d2a33804af666bfb59ba478d57d6c0bffbcc20d8aa7d179af143dde"
+dependencies = [
+ "windows-collections",
+ "windows-core",
+ "windows-future",
+ "windows-reference",
+ "windows-threading",
+ "windows-time",
+ "windows-window",
+]
+
+[[package]]
+name = "windows-reactor-setup"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a96af2a2082794aa1eef06a169f9a8f5e1a6a808f05da17441287203a314cc58"
+
+[[package]]
 name = "windows-reference"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -395,6 +421,15 @@ name = "windows-time"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "186ef23b1710095987bf5281bd19e3669934d4353946f24cbdcfd0ed4f2deff6"
+dependencies = [
+ "windows-core",
+]
+
+[[package]]
+name = "windows-window"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63801e9bea16603bf855cac3ec3c9e3574dda12eabb442a99d7c771b5fbf5a8f"
 dependencies = [
  "windows-core",
 ]

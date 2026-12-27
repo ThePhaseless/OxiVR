@@ -12,7 +12,7 @@ use oxivr_core::compose::{self, Eyes, Placed};
 use oxivr_core::frame::{CanBegin, FrameLoop, FrameTime};
 use oxivr_core::graphics::Identity;
 use oxivr_core::layers::{Shape, clean_pose, read_list};
-use oxivr_core::names::STALL_LIMIT;
+use oxivr_core::names::{STALL_LIMIT, Stage};
 use oxivr_core::stats::PerfSample;
 
 use crate::compose::{Source, Target};
@@ -22,6 +22,7 @@ use crate::input;
 use crate::output::Outputs;
 use crate::session::{Link, Session, display_lost, requested_minor};
 use crate::shared::Bring;
+use crate::swap::reached;
 use crate::xr::{now, pose_to_xr};
 
 /// How long a blocked call sleeps before it reads events: OpenXR has no way to wait for one, and
@@ -514,6 +515,7 @@ fn show(
         views: views.as_ptr(),
     };
     end_frame(session, link, time, &[(&raw const projection).cast()])?;
+    reached(Stage::Picture);
     show_mirror(outputs, mirror.as_ref());
     Ok(())
 }

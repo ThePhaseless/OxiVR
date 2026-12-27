@@ -23,13 +23,14 @@ Gra znika z listy, gdy jej nowsza wersja działa z OxiVR.
 
 ## Co robi program
 
-OxiVR nie czyta tej listy i nie sprawdza nazw gier. Każdą grę próbuje uruchomić tak samo. Gdy nie może do niej wejść, pokazuje komunikat, a przyczynę zapisuje w dzienniku.
+OxiVR nie czyta tej listy i nie sprawdza nazw gier. Każdą grę próbuje uruchomić tak samo. Gdy nie może do niej wejść, mówi o tym na karcie gry w oknie, a przyczynę zapisuje w dzienniku. Gra uruchomiona z biblioteki SteamVR nie ma otwartej karty, więc zamiast niej pojawia się komunikat na pulpicie.
 
-- Jeśli OxiVR nie wejdzie do pierwszego programu gry, gra się nie uruchamia.
-- Jeśli wejdzie do małego programu startowego, a do właściwej gry już nie, gra działa dalej bez OxiVR. Jej okno można zamknąć.
-- Gra może też przyjąć OxiVR i zamknąć się sama. Program nie odróżni tego od zwykłego końca gry, więc nie pokaże komunikatu. W dzienniku zostaje kod zakończenia gry.
+- Jeśli OxiVR nie wejdzie do pierwszego programu gry, gra się nie uruchamia. Karta albo komunikat podaje przyczynę.
+- Jeśli wejdzie do małego programu startowego, a do właściwej gry już nie, gra działa dalej bez OxiVR. Karta albo komunikat mówi o tym od razu. Okno gry można zamknąć, a z karty można ją też zabić.
+- Gra może też przyjąć OxiVR i zamknąć się sama, zanim pokaże pierwszy obraz w goglach. Karta pokazuje wtedy błąd, krok, na którym gra się zatrzymała, i koniec dziennika. Wyjątkiem jest gra, która miała okno i skończyła się z kodem 0: OxiVR uznaje, że zamknął ją gracz.
+- Taka sama gra uruchomiona z biblioteki SteamVR nie daje komunikatu. Zostaje tylko kod zakończenia w dzienniku.
 
-Taki sam komunikat pojawia się, gdy podmianę blokuje program antywirusowy. Wtedy winna nie jest gra i nie trafia ona na listę.
+To samo widać, gdy podmianę blokuje program antywirusowy. Wtedy winna nie jest gra i nie trafia ona na listę.
 
 ## Jak zgłosić grę
 

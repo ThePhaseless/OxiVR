@@ -1,9 +1,16 @@
-//! The window with the player's games, and `--sync`, which enters them into SteamVR's library.
+//! The window with the player's games, `--sync`, which enters them into SteamVR's library, and
+//! `--headset`, which asks the OpenXR runtime for a headset.
 
 #![windows_subsystem = "windows"]
 
 #[cfg(windows)]
+mod card;
+#[cfg(windows)]
+mod icons;
+#[cfg(windows)]
 mod pictures;
+#[cfg(windows)]
+mod shelf;
 #[cfg(windows)]
 mod sync;
 #[cfg(windows)]
@@ -28,15 +35,19 @@ fn main() {
             Ok(()) => 0,
             Err(text) => {
                 write_file(LOG_ERROR, &text);
-                window::message(None, &with_log(&text, language()), MB_ICONERROR);
+                window::message(&with_log(&text, language()), MB_ICONERROR);
                 1
             }
         },
-        [argument] if argument == "--sync" => sync::run(),
+        [argument] if argument == "--sync" => {
+            delete_old_logs();
+            sync::run()
+        }
+        [argument] if argument == "--headset" => headset(),
         _ => {
             write_file(LOG_ERROR, &format!("unknown arguments: {arguments:?}"));
             let text = Label::BadArguments.text(language());
-            window::message(None, text, MB_ICONERROR);
+            window::message(text, MB_ICONERROR);
             1
         }
     };
@@ -45,6 +56,67 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {}
+
+/// The exit codes of `--headset`. Any other one means that the question failed.
+#[cfg(windows)]
+const HEADSET_ON: i32 = 0;
+#[cfg(windows)]
+const HEADSET_OUT: i32 = 1;
+
+/// `--headset`: asks once, in a process that a broken runtime may take down.
+#[cfg(windows)]
+fn headset() -> i32 {
+    use oxivr_core::abi::{LOG_ERROR, LOG_INFO};
+    use oxivr_core::log::{use_file, write_file};
+    use oxivr_library::files::HEADSET_LOG;
+    use windows::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+    };
+
+    // Before the first line, so that every question empties the one file.
+    use_file(HEADSET_LOG);
+    // Otherwise a runtime that crashes or misses a library shows a box with every question.
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
+    match oxivr_library::headset::ask() {
+        Ok(true) => {
+            write_file(LOG_INFO, "a headset is connected");
+            HEADSET_ON
+        }
+        Ok(false) => {
+            write_file(LOG_INFO, "no headset is connected");
+            HEADSET_OUT
+        }
+        Err(text) => {
+            write_file(LOG_ERROR, &text);
+            2
+        }
+    }
+}
+
+/// Deletes the logs of single processes but for the newest. One that is in use stays.
+#[cfg(windows)]
+fn delete_old_logs() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE};
+
+    let folder = oxivr_core::log::folder().unwrap_or_default();
+    let logs = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+    let logs = logs.filter_map(|entry| {
+        // The times in the list of a folder are old while a file is open.
+        let time = std::fs::metadata(entry.path()).ok()?.modified().ok()?;
+        Some((entry.file_name().into_string().ok()?, time))
+    });
+    for name in oxivr_library::files::old_logs(logs.collect()) {
+        // Shared with nobody, so it fails for a log that a program still writes. An ordinary
+        // delete would take that one away too.
+        let _ = std::fs::OpenOptions::new()
+            .access_mode(DELETE.0)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+            .open(folder.join(name));
+    }
+}
 
 /// The text with the path of our own log below it. The window never shows that log.
 #[cfg(windows)]

@@ -31,7 +31,8 @@ impl Language {
 /// Why a game was not started.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Problem {
-    NotListed,
+    // The number is the exit code of the launcher. Smaller ones have other meanings.
+    NotListed = 10,
     Away,
     Updating,
     FileMissing,
@@ -49,6 +50,29 @@ pub enum Problem {
 }
 
 impl Problem {
+    const ALL: [Self; 11] = [
+        Self::NotListed,
+        Self::Away,
+        Self::Updating,
+        Self::FileMissing,
+        Self::Not64Bit,
+        Self::NotAProgram,
+        Self::NeedsAdministrator,
+        Self::Blocked,
+        Self::Incomplete,
+        Self::Windows,
+        Self::Running,
+    ];
+
+    /// The exit code of the launcher for this problem.
+    pub fn code(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_code(code: i32) -> Option<Self> {
+        Self::ALL.into_iter().find(|problem| problem.code() == code)
+    }
+
     pub fn text(&self, game: &str, language: Language) -> String {
         let (polish, english) = match self {
             Self::NotListed => (
@@ -173,138 +197,32 @@ impl Problem {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum SteamVr {
-    Missing,
-    Stopped,
-    Running,
-}
-
-/// The active OpenXR runtime.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Runtime {
-    None,
-    SteamVr,
-    Other(String),
-}
-
-#[derive(Clone, Debug, PartialEq)]
+/// Meta's software.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Meta {
+    #[default]
     Missing,
     Stopped,
     Running,
 }
 
-/// The result of the last `--sync`.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Sync {
-    Done,
-    /// SteamVR runs, but does not take a connection yet.
-    Waiting,
-    Failed,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Facts {
-    pub steamvr: SteamVr,
-    pub runtime: Runtime,
-    pub meta: Meta,
-    pub sync: Sync,
-}
-
-/// The three lines at the top of the window: SteamVR, OpenXR, Meta's software.
-pub fn state_lines(facts: &Facts, language: Language) -> [String; 3] {
-    let steamvr = match facts.steamvr {
-        SteamVr::Missing => language.pick(
-            "SteamVR: nie znaleziono. Zainstaluj go w aplikacji Steam.",
-            "SteamVR: not found. Install it in the Steam app.",
-        ),
-        SteamVr::Stopped => language.pick(
-            "SteamVR: zainstalowany, nie działa.",
-            "SteamVR: installed, not running.",
-        ),
-        SteamVr::Running => language.pick("SteamVR: działa.", "SteamVR: running."),
-    };
-    let games = match (&facts.steamvr, &facts.sync) {
-        (_, Sync::Failed) => language.pick(
-            " Nie udało się wpisać gier do jego biblioteki. Przyczyna jest w dzienniku poniżej.",
-            " The games could not be entered into its library. The reason is in the log below.",
-        ),
-        (SteamVr::Missing, _) => "",
-        (SteamVr::Stopped, _) => language.pick(
-            " Lista gier w nim odświeży się przy następnym uruchomieniu.",
-            " The list of games there is refreshed at its next start.",
-        ),
-        (SteamVr::Running, Sync::Waiting) => language.pick(
-            " OxiVR jeszcze się z nim łączy. Gry pojawią się w nim po połączeniu.",
-            " OxiVR is still connecting to it. The games appear there after that.",
-        ),
-        (SteamVr::Running, Sync::Done) => language.pick(
-            " Lista gier w nim jest aktualna.",
-            " The list of games there is up to date.",
-        ),
-    };
-    let runtime = match &facts.runtime {
-        Runtime::SteamVr => language.pick(
-            "Środowisko OpenXR: SteamVR.".to_owned(),
-            "OpenXR runtime: SteamVR.".to_owned(),
-        ),
-        Runtime::None => language.pick(
-            "Środowisko OpenXR: nie wybrano. Ustaw SteamVR w jego ustawieniach, w części OpenXR."
-                .to_owned(),
-            "OpenXR runtime: none is set. Choose SteamVR in its settings, under OpenXR.".to_owned(),
-        ),
-        Runtime::Other(name) => language.pick(
-            format!(
-                "Środowisko OpenXR: {name}. OxiVR potrzebuje SteamVR. Ustaw je w ustawieniach \
-                 SteamVR, w części OpenXR."
-            ),
-            format!(
-                "OpenXR runtime: {name}. OxiVR needs SteamVR. Choose it in the settings of \
-                 SteamVR, under OpenXR."
-            ),
-        ),
-    };
-    let meta = match facts.meta {
-        Meta::Missing => language.pick(
-            "Oprogramowanie Mety: nie znaleziono. Zainstaluj aplikację Mety na PC.",
-            "Meta software: not found. Install the Meta app for PC.",
-        ),
-        Meta::Stopped => language.pick(
-            "Oprogramowanie Mety: zainstalowane, usługa nie działa. Gra może odmówić uruchomienia.",
-            "Meta software: installed, its service is not running. The game may refuse to start.",
-        ),
-        Meta::Running => language.pick("Oprogramowanie Mety: działa.", "Meta software: running."),
-    };
-    [format!("{steamvr}{games}"), runtime, meta.to_owned()]
-}
-
-/// The state of a game in the list.
+/// The state of a game, as its tile tells it.
 pub fn state_name(state: &State, language: Language) -> &'static str {
     match state {
-        State::Ready => language.pick("gotowa", "ready"),
-        State::Away => language.pick("dysk niepodłączony", "disk not connected"),
-        State::Updating => language.pick("w trakcie aktualizacji", "being updated"),
-        State::FileMissing => language.pick("brak pliku programu", "program file missing"),
+        State::Ready => language.pick("Gotowa", "Ready"),
+        State::Away => language.pick("Dysk odłączony", "Disk not connected"),
+        State::Updating => language.pick("W trakcie aktualizacji", "Being updated"),
+        State::FileMissing => language.pick("Brak pliku programu", "Program file missing"),
         State::Not64Bit => language.pick("32-bitowa, nieobsługiwana", "32-bit, not supported"),
     }
 }
 
-/// The fixed texts of the window. `&` stands before the access key.
+/// The fixed texts of the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Label {
-    Games,
-    GameColumn,
-    StateColumn,
-    /// The state of a game whose launcher, started by this window, is still alive. The game itself
-    /// may have ended while a message of the launcher is open, so this does not say "running".
-    Started,
-    Start,
     Add,
     Rename,
     Remove,
-    OpenLogs,
-    EmptyList,
     ChooseGame,
     Programs,
     AlreadyListed,
@@ -313,26 +231,51 @@ pub enum Label {
     LibrariesNotRead,
     LogsNotOpened,
     BadArguments,
+    Play,
+    PlayOn,
+    More,
+    Runtime,
+    Kill,
+    KillGame,
+    /// Brings the window of the game to the front.
+    Show,
+    Retry,
+    RetryOn,
+    Copy,
+    LogFolder,
+    Log,
+    WindowsDefault,
+    RuntimeBroken,
+    NoRuntime,
+    HeadsetOn,
+    HeadsetOut,
+    RunsNow,
+    StartsNow,
+    /// The first step of a start.
+    StepGame,
+    /// The last step of a start.
+    StepHeadset,
+    /// The states of a step.
+    StepDone,
+    StepNow,
+    StepWaits,
+    StepFailed,
+    MetaRunning,
+    MetaStopped,
+    MetaMissing,
+    NoLibOvr,
+    NoWindow,
+    NotKilled,
+    Administrator,
+    SyncFailed,
 }
 
 impl Label {
     pub fn text(self, language: Language) -> &'static str {
         let (polish, english) = match self {
-            Self::Games => ("&Gry", "&Games"),
-            Self::GameColumn => ("Gra", "Game"),
-            Self::StateColumn => ("Stan", "State"),
-            Self::Started => ("uruchomiona z tego okna", "started from this window"),
-            Self::Start => ("&Uruchom", "&Start"),
-            Self::Add => ("&Dodaj grę…", "&Add game…"),
-            Self::Rename => ("&Zmień nazwę", "&Rename"),
-            Self::Remove => ("U&suń", "Re&move"),
-            Self::OpenLogs => ("&Otwórz folder dzienników", "&Open log folder"),
-            Self::EmptyList => (
-                "Nie znaleziono gier. Zainstaluj grę w aplikacji Mety albo dodaj plik .exe \
-                 przyciskiem „Dodaj grę”.",
-                "No games found. Install a game in the Meta app, or add an .exe file with “Add \
-                 game”.",
-            ),
+            Self::Add => ("Dodaj grę", "Add game"),
+            Self::Rename => ("Zmień nazwę", "Rename"),
+            Self::Remove => ("Usuń", "Remove"),
             Self::ChooseGame => ("Wskaż plik gry", "Choose the file of the game"),
             Self::Programs => ("Programy", "Programs"),
             Self::AlreadyListed => (
@@ -365,31 +308,82 @@ impl Label {
                 "Nieznany argument. Uruchom OxiVR bez argumentów.",
                 "Unknown argument. Start OxiVR without arguments.",
             ),
+            Self::Play => ("Graj", "Play"),
+            Self::PlayOn => ("Graj raz na…", "Play once on…"),
+            Self::More => ("Więcej", "More"),
+            Self::Runtime => ("Środowisko", "Runtime"),
+            Self::Kill => ("Zabij", "Kill"),
+            Self::KillGame => ("Zabij grę", "Kill the game"),
+            Self::Show => ("Pokaż", "Show"),
+            Self::Retry => ("Ponów", "Retry"),
+            Self::RetryOn => ("Ponów na innym środowisku", "Retry on another runtime"),
+            Self::Copy => ("Kopiuj", "Copy"),
+            Self::LogFolder => ("Folder dziennika", "Log folder"),
+            Self::Log => ("Dziennik", "Log"),
+            Self::WindowsDefault => ("Domyślne w Windows", "Default in Windows"),
+            Self::RuntimeBroken => (
+                "To środowisko nie działa. Brakuje jego plików.",
+                "This runtime does not work. Its files are missing.",
+            ),
+            Self::NoRuntime => (
+                "W Windows nie wybrano środowiska OpenXR.",
+                "No OpenXR runtime is chosen in Windows.",
+            ),
+            Self::HeadsetOn => ("Gogle podpięte", "Headset connected"),
+            Self::HeadsetOut => ("Gogle niepodpięte", "Headset not connected"),
+            Self::RunsNow => ("Działa", "Running"),
+            Self::StartsNow => ("Startuje", "Starting"),
+            Self::StepGame => ("Gra", "Game"),
+            Self::StepHeadset => ("Gogle", "Headset"),
+            Self::StepDone => ("Gotowe", "Done"),
+            Self::StepNow => ("Trwa", "In progress"),
+            Self::StepWaits => ("Czeka", "Waiting"),
+            Self::StepFailed => ("Nie udało się", "Failed"),
+            Self::MetaRunning => ("Meta działa", "Meta is running"),
+            Self::MetaStopped => (
+                "Meta jest zainstalowana, ale jej usługa nie działa",
+                "Meta is installed, but its service is not running",
+            ),
+            Self::MetaMissing => ("Meta nie jest zainstalowana", "Meta is not installed"),
+            Self::NoLibOvr => (
+                "Gra działa i nie poprosiła o LibOVR.",
+                "The game runs and has not asked for LibOVR.",
+            ),
+            Self::NoWindow => (
+                "Gra nie ma okna na pulpicie.",
+                "The game has no window on the desktop.",
+            ),
+            Self::NotKilled => (
+                "Windows nie pozwolił zakończyć gry.",
+                "Windows did not allow the game to be ended.",
+            ),
+            Self::Administrator => (
+                "OxiVR działa jako administrator, więc gry pominą wybrane środowisko. Uruchom \
+                 OxiVR zwykłym kliknięciem.",
+                "OxiVR runs as administrator, so games ignore the chosen runtime. Start OxiVR \
+                 normally.",
+            ),
+            Self::SyncFailed => (
+                "Nie udało się wpisać gier do biblioteki SteamVR.",
+                "The games could not be entered into SteamVR's library.",
+            ),
         };
         language.pick(polish, english)
     }
 }
 
-/// The label before the log field. `log` is a file name.
-pub fn log_label(log: Option<&str>, language: Language) -> String {
-    match log {
-        // A single `&` would turn the next letter into an access key.
-        Some(log) => {
-            let start = language.pick("Dzienni&k", "&Log");
-            format!("{start}: {}", log.replace('&', "&&"))
-        }
-        None => language
-            .pick("Dzienni&k: jeszcze nie ma żadnego", "&Log: none yet")
-            .to_owned(),
-    }
+/// The name of a tile for screen readers.
+pub fn play_name(game: &str, language: Language) -> String {
+    language.pick(format!("{game}, uruchom"), format!("{game}, start"))
 }
 
-/// The question before an added game leaves the list.
-pub fn remove_question(game: &str, language: Language) -> String {
-    language.pick(
-        format!("Usunąć „{game}” z listy? Pliki gry zostaną na dysku."),
-        format!("Remove “{game}” from the list? The files of the game stay on the disk."),
-    )
+/// At most `length` characters of a name, because a native menu does not shorten its texts.
+pub fn cut(name: &str, length: usize) -> String {
+    if name.chars().count() <= length {
+        return name.to_owned();
+    }
+    let start: String = name.chars().take(length.saturating_sub(1)).collect();
+    format!("{}…", start.trim_end())
 }
 
 /// The last line of a message about a failed start.
@@ -420,27 +414,14 @@ mod tests {
 
     #[test]
     fn problems() {
-        use Problem::*;
         let mut seen = Vec::new();
-        for problem in [
-            NotListed,
-            Away,
-            Updating,
-            FileMissing,
-            Not64Bit,
-            NotAProgram,
-            NeedsAdministrator,
-            Blocked,
-            Incomplete,
-            Windows,
-            Running,
-        ] {
+        for problem in Problem::ALL {
             let texts = differ(|language| problem.text("Żółw & 1", language));
             assert!(
                 texts.iter().all(|text| text.contains("Żółw & 1")),
                 "{problem:?}"
             );
-            if problem == Blocked {
+            if problem == Problem::Blocked {
                 assert!(
                     texts
                         .iter()
@@ -453,33 +434,13 @@ mod tests {
     }
 
     #[test]
-    fn state_of_the_system() {
-        for steamvr in [SteamVr::Missing, SteamVr::Stopped, SteamVr::Running] {
-            for runtime in [
-                Runtime::None,
-                Runtime::SteamVr,
-                Runtime::Other("Some XR".into()),
-            ] {
-                for meta in [Meta::Missing, Meta::Stopped, Meta::Running] {
-                    let lines = [Sync::Done, Sync::Waiting, Sync::Failed].map(|sync| {
-                        let facts = Facts {
-                            steamvr: steamvr.clone(),
-                            runtime: runtime.clone(),
-                            meta: meta.clone(),
-                            sync,
-                        };
-                        let [first, second, _] = [0, 1, 2]
-                            .map(|i| differ(|language| state_lines(&facts, language)[i].clone()));
-                        if let Runtime::Other(name) = &runtime {
-                            assert!(second.iter().all(|line| line.contains(name)));
-                        }
-                        first
-                    });
-                    // Waiting means something only while SteamVR runs, a failure always.
-                    assert_eq!(lines[0] != lines[1], steamvr == SteamVr::Running);
-                    assert_ne!(lines[0], lines[2]);
-                }
-            }
+    fn codes_of_problems() {
+        for (code, problem) in (10..).zip(Problem::ALL) {
+            assert_eq!(problem.code(), code);
+            assert_eq!(Problem::from_code(code), Some(problem));
+        }
+        for code in [i32::MIN, -1, 0, 1, 9, 21, 101] {
+            assert_eq!(Problem::from_code(code), None);
         }
     }
 
@@ -496,16 +457,9 @@ mod tests {
             differ(|language| state_name(&state, language).to_owned());
         }
         for label in [
-            Games,
-            GameColumn,
-            StateColumn,
-            Started,
-            Start,
             Add,
             Rename,
             Remove,
-            OpenLogs,
-            EmptyList,
             ChooseGame,
             Programs,
             AlreadyListed,
@@ -514,38 +468,56 @@ mod tests {
             LibrariesNotRead,
             LogsNotOpened,
             BadArguments,
+            Play,
+            PlayOn,
+            More,
+            Runtime,
+            Kill,
+            KillGame,
+            Show,
+            Retry,
+            RetryOn,
+            Copy,
+            LogFolder,
+            Log,
+            WindowsDefault,
+            RuntimeBroken,
+            NoRuntime,
+            HeadsetOn,
+            HeadsetOut,
+            RunsNow,
+            StartsNow,
+            StepGame,
+            StepHeadset,
+            StepDone,
+            StepNow,
+            StepWaits,
+            StepFailed,
+            MetaRunning,
+            MetaStopped,
+            MetaMissing,
+            NoLibOvr,
+            NoWindow,
+            NotKilled,
+            Administrator,
+            SyncFailed,
         ] {
             differ(|language| label.text(language).to_owned());
         }
-        differ(|language| remove_question("A", language));
         differ(|language| log_hint("a.log", language));
-        differ(|language| log_label(None, language));
-        let label = log_label(Some("a&b-1.log"), Language::English);
-        assert_eq!(label, "&Log: a&&b-1.log");
+        differ(|language| play_name("A", language));
     }
 
     #[test]
-    fn access_keys_are_unique() {
-        for language in [Language::Polish, Language::English] {
-            let mut texts = [
-                Label::Games,
-                Label::Start,
-                Label::Add,
-                Label::Rename,
-                Label::Remove,
-                Label::OpenLogs,
-            ]
-            .map(|label| label.text(language).to_owned())
-            .to_vec();
-            texts.push(log_label(None, language));
-            let mut keys: Vec<_> = texts
-                .iter()
-                .map(|text| text.split_once('&').unwrap().1.chars().next().unwrap())
-                .map(|key| key.to_ascii_lowercase())
-                .collect();
-            keys.sort();
-            keys.dedup();
-            assert_eq!(keys.len(), texts.len(), "{texts:?}");
+    fn long_names_are_cut() {
+        for (name, short) in [
+            ("", ""),
+            ("Żółw", "Żółw"),
+            ("Żółwie", "Żół…"),
+            ("Żó wie", "Żó…"),
+        ] {
+            assert_eq!(cut(name, 4), short);
         }
+        assert_eq!(cut(&"ż".repeat(41), 40).chars().count(), 40);
     }
 }
