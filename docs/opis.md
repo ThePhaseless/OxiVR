@@ -82,7 +82,7 @@ Przykłady rozwiązań dla wszystkich gier zamiast dawnych wyjątków:
 | Stormland źle liczy głębię przy różnych polach widzenia oczu | Zawsze pola lustrzane | znana |
 | Echo VR i Lone Echo pytają o obraz zbyt wcześnie | Pełne dane są gotowe, zanim gra dostanie sesję | znana |
 | Defense Grid 2 nie podaje rozmiaru obrazu | Brak rozmiaru oznacza całą teksturę | objaw znany, zachowanie oryginału do potwierdzenia |
-| Dance Central VR wyłącza się przy pytaniu o statystyki | Liczba statystyk pochodzi z naszej kolejki (0–5), nigdy z numeru klatki podanego przez grę | prawdopodobna: numer klatki cofa się po ekranie ładowania, a Revive liczy z niego ogromną liczbę i nadpisuje pamięć ([szczegóły](gra-dance-central.md)) |
+| Dance Central VR wyłącza się przy pytaniu o statystyki | Liczba statystyk pochodzi z naszej kolejki (0–5), nigdy z numeru klatki podanego przez grę | prawdopodobna: numer klatki cofa się po ekranie ładowania, a Revive liczy z niego ogromną liczbę i nadpisuje pamięć |
 | AirMech: Command gubi synchronizację wątków | Rytm klatek i dokładność zegara zgodne z oryginałem | nieustalona, bo nie mamy tej gry; możliwy inny rytm klatek albo zegar Windows bez dokładności 1 ms |
 
 ## Gra testowa
@@ -93,7 +93,7 @@ To osobny program w tym samym repo. Używa wszystkich publicznych funkcji LibOVR
 - Tryb automatyczny przechodzi testy bez gracza i zapisuje raport z trzema wynikami: działa, nie działa, wymaga oceny człowieka.
 - Tryb pomiaru działa na oprogramowaniu Mety. Zapisuje zwracane wartości, kolejność zdarzeń i czasy, a raport OxiVR jest z nimi porównywany.
 - Da się wybrać bibliotekę graficzną i wersję API, którą gra udaje.
-- Każdy błąd z [listy 178 błędów Revived](bledy-revived.md), który widać przez wywołania LibOVR, ma swój test. Błędy instalatora i okna mają testy przy tych częściach.
+- Każdy błąd z listy 178 błędów Revived (nie jest częścią repo), który widać przez wywołania LibOVR, ma swój test. Błędy instalatora i okna mają testy przy tych częściach.
 
 Gra testowa nie zastąpi prób na prawdziwych grach.
 

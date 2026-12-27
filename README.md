@@ -119,4 +119,3 @@ Odeślij `core.json`, `visible.json`, folder `%LOCALAPPDATA%\OxiVR\logs` i opis 
 - [docs/plan-etap-1.md](docs/plan-etap-1.md): etapy do wersji 1.0 i plan pierwszego (po angielsku)
 - [docs/zachowanie-libovr.md](docs/zachowanie-libovr.md): jak działa biblioteka Mety (po angielsku)
 - [docs/roznice-oxivr.md](docs/roznice-oxivr.md): czym OxiVR się od niej różni
-- [docs/bledy-revived.md](docs/bledy-revived.md): 178 błędów Revived, których OxiVR ma nie powtórzyć

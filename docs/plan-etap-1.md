@@ -1,6 +1,6 @@
 # OxiVR: roadmap to 1.0 and detailed plan for milestone 1
 
-Binding source: `docs/opis.md`. Behaviour reference: `docs/zachowanie-libovr.md` (called "the behaviour doc" below). "Bug N" means row N of `docs/bledy-revived.md`. "XRMimic" is the OpenXR simulator that CI uses as runtime: https://github.com/rdeioris/XRMimic (Rust, MIT OR Apache-2.0). Everything said about it here was read or run at commit `ffcbb569c7990d449bf7c3b7a937a12c0b02f596` (release 0.1.0, 15 December 2026).
+Binding source: `docs/opis.md`. Behaviour reference: `docs/zachowanie-libovr.md` (called "the behaviour doc" below). "Bug N" means row N of our list of Revived defects, which is not part of this repo. "XRMimic" is the OpenXR simulator that CI uses as runtime: https://github.com/rdeioris/XRMimic (Rust, MIT OR Apache-2.0). Everything said about it here was read or run at commit `ffcbb569c7990d449bf7c3b7a937a12c0b02f596` (release 0.1.0, 15 December 2026).
 
 ## 0. Roadmap to version 1.0
 
@@ -213,7 +213,7 @@ External crates: `windows` 0.101, `openxr-sys` 0.15, `minhook` 0.9, `serde_json`
 
 ## 2. Files
 
-All files are new, except `docs/zachowanie-libovr.md`, which gets one correction and one new section (step 10). `docs/opis.md`, `docs/gra-dance-central.md`, `docs/bledy-revived.md` and `docs/eksporty-libovr.txt` stay unchanged. `docs/plan-etap-1.md` holds an earlier version of this plan; the orchestrator replaces its text when this version is approved, no unit edits it.
+All files are new, except `docs/zachowanie-libovr.md`, which gets one correction and one new section (step 10). `docs/opis.md` and `docs/eksporty-libovr.txt` stay unchanged. `docs/plan-etap-1.md` holds an earlier version of this plan; the orchestrator replaces its text when this version is approved, no unit edits it.
 
 | File | Content |
 |---|---|
