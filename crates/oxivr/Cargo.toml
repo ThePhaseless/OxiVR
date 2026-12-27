@@ -16,6 +16,7 @@ crate-type = ["cdylib"]
 oxivr-core.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+ash.workspace = true
 minhook.workspace = true
 openxr-sys.workspace = true
 oxivr-inject.workspace = true

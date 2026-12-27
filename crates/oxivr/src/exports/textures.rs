@@ -5,17 +5,19 @@ use std::ffi::c_void;
 use std::ptr;
 
 use oxivr_core::abi::*;
+use oxivr_core::graphics::check_type;
 use windows::core::{GUID, IUnknown, Interface};
 
-use crate::d3d11::{self, Chain};
+use crate::d3d11::{self, Buffers, Chain};
 use crate::guard::{OvrError, Result, guard, guard_result};
 use crate::session::find;
+use crate::shared::GameDevice;
 
-fn invalid_parameter(text: &'static str) -> OvrError {
+pub(super) fn invalid_parameter(text: &'static str) -> OvrError {
     OvrError::new(ERROR_INVALID_PARAMETER, text)
 }
 
-fn null_output() -> OvrError {
+pub(super) fn null_output() -> OvrError {
     invalid_parameter("a texture chain function got NULL for its output")
 }
 
@@ -37,6 +39,27 @@ fn with_chain<T>(
     )
 }
 
+/// The check that comes before the one of the session.
+pub(super) fn known_type(desc: &TextureSwapChainDesc) -> Result<()> {
+    check_type(desc.texture_type)
+        .map_err(|code| OvrError::new(code, "textures of a window or a camera are not for games"))
+}
+
+/// All buffers of a chain and the checked index of one of them.
+pub(super) fn buffer(session: Session, chain: SwapChain, index: i32) -> Result<(Buffers, usize)> {
+    with_chain(session, chain, |chain| {
+        let index = chain.ring.buffer_index(index).map_err(|code| {
+            OvrError::new(code, "this texture chain has no buffer with this index")
+        })?;
+        Ok((chain.buffers.clone(), index))
+    })
+}
+
+/// The game asked for the texture of another graphics API than its own.
+pub(super) fn other_api() -> OvrError {
+    invalid_parameter("this texture belongs to another graphics API than the function")
+}
+
 const _: FnCreateTextureSwapChainDX = ovr_CreateTextureSwapChainDX;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ovr_CreateTextureSwapChainDX(
@@ -56,7 +79,9 @@ pub unsafe extern "C" fn ovr_CreateTextureSwapChainDX(
         let desc = unsafe { desc.as_ref() }.ok_or_else(|| {
             invalid_parameter("ovr_CreateTextureSwapChainDX: the description is NULL")
         })?;
-        *chain = d3d11::create_chain(&*find(session)?, device, desc)?;
+        known_type(desc)?;
+        let session = find(session)?;
+        *chain = d3d11::create_chain(&session, &GameDevice::from_com(device)?, desc)?;
         Ok(SUCCESS)
     })
 }
@@ -68,21 +93,14 @@ pub unsafe extern "C" fn ovr_GetTextureSwapChainBufferDX(
     chain: SwapChain,
     index: i32,
     iid: Guid,
-    buffer: *mut *mut c_void,
+    out: *mut *mut c_void,
 ) -> OvrResult {
     guard_result(|| {
         // SAFETY: see the contract in `exports`.
-        let buffer = unsafe { buffer.as_mut() }.ok_or_else(null_output)?;
-        *buffer = ptr::null_mut();
-        let texture = with_chain(session, chain, |chain| {
-            let index = chain.ring.buffer_index(index).map_err(|code| {
-                OvrError::new(
-                    code,
-                    "ovr_GetTextureSwapChainBufferDX: no buffer has this index",
-                )
-            })?;
-            Ok(chain.buffers[index].clone())
-        })?;
+        let out = unsafe { out.as_mut() }.ok_or_else(null_output)?;
+        *out = ptr::null_mut();
+        let (buffers, index) = buffer(session, chain, index)?;
+        let texture = buffers.com(index).ok_or_else(other_api)?;
         let iid = GUID::from_values(iid.data1, iid.data2, iid.data3, iid.data4);
         let mut result = ptr::null_mut();
         // SAFETY: both pointers are our own. The new reference belongs to the game.
@@ -94,7 +112,7 @@ pub unsafe extern "C" fn ovr_GetTextureSwapChainBufferDX(
                     format!("ovr_GetTextureSwapChainBufferDX: QueryInterface: {error}"),
                 )
             })?;
-        *buffer = result;
+        *out = result;
         Ok(SUCCESS)
     })
 }

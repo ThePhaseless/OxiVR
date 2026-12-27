@@ -20,9 +20,10 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::core::{BOOL, Interface};
 
 use crate::compose::{Compositor, depth_view};
-use crate::d3d11::create;
+use crate::d3d11::{Mirror, create};
 use crate::guard::{OvrError, Result};
 use crate::session::{Link, Session};
+use crate::shared::{Bring, Share};
 use crate::xr::{Xr, check, enumerate};
 
 /// The picture is linear light, so a format must be sRGB or float.
@@ -57,7 +58,7 @@ pub struct Image {
     pub depth: Option<ID3D11DepthStencilView>,
 }
 
-/// Everything that draws and shows the picture on the game's device.
+/// Everything that draws and shows the picture on the device of the OpenXR session.
 pub struct Outputs {
     pub compositor: Compositor,
     context: ID3D11DeviceContext,
@@ -66,6 +67,8 @@ pub struct Outputs {
     /// Swapchains that became too small. OpenXR allows their end only after the GPU has finished
     /// with them, which the query tells.
     retired: Vec<(Output, ID3D11Query)>,
+    /// Only while the game has textures of another graphics API than Direct3D 11.
+    pub share: Option<Share>,
 }
 
 impl Outputs {
@@ -101,7 +104,29 @@ impl Outputs {
             format,
             eyes: [None, None],
             retired: Vec::new(),
+            share: None,
         })
+    }
+
+    // The turns of a game that does not use Direct3D 11, see `shared`. For others these do nothing.
+
+    /// Fetches the pictures of the game before we draw.
+    pub fn receive(&mut self, pictures: &[Bring]) -> Result<()> {
+        self.share
+            .as_mut()
+            .map_or(Ok(()), |share| share.receive(pictures))
+    }
+
+    /// Our drawing is done.
+    pub fn composed(&mut self) -> Result<()> {
+        self.share.as_mut().map_or(Ok(()), Share::composed)
+    }
+
+    /// Hands our picture to the mirror texture of the game.
+    pub fn show_mirror(&mut self, mirror: &Mirror) -> Result<()> {
+        self.share
+            .as_mut()
+            .map_or(Ok(()), |share| share.show_mirror(mirror))
     }
 
     /// Destroys the retired swapchains that the GPU has finished with. It never waits.

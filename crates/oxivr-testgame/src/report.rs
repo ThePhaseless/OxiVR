@@ -1,8 +1,9 @@
 //! The report: one JSON object that a person or a driver outside the process reads.
 //!
-//! Keys: `library {path, version}`, `arguments`, `minor`, `adapter {name, luid {low, high}}`,
-//! `ended_by` (`done`, `should_quit` or `time_limit`), `tests [{name, result, expected, actual}]`
-//! and `samples`. All times in `samples` are seconds of `ovr_GetTimeInSeconds`:
+//! Keys: `library {path, version}`, `arguments`, `minor`, `graphics` (a name that the option
+//! `--graphics` takes), `adapter {name, luid {low, high}}`, `ended_by` (`done`, `should_quit` or
+//! `time_limit`), `tests [{name, result, expected, actual}]` and `samples`. All times in `samples`
+//! are seconds of `ovr_GetTimeInSeconds`:
 //!
 //! - `head {eye_level [x, y, z], floor_level [x, y, z]}`
 //! - `eyes [{fov {up, down, left, right}, viewport {x, y, w, h}, pixels_per_tan [x, y]}; 2]`

@@ -39,14 +39,17 @@ pub const ERROR_INVALID_OPERATION: OvrResult = -1015;
 pub const ERROR_INSUFFICIENT_ARRAY_SIZE: OvrResult = -1016;
 pub const ERROR_NO_EXTERNAL_CAMERA_INFO: OvrResult = -1017;
 pub const ERROR_EXTERNAL_CAMERA_NAME_WRONG_SIZE: OvrResult = -1024;
+pub const ERROR_ACCESS_DENIED: OvrResult = -1025;
 pub const ERROR_AUDIO_DEVICE_NOT_FOUND: OvrResult = -2001;
 pub const ERROR_INITIALIZE: OvrResult = -3000;
 pub const ERROR_LIB_LOAD: OvrResult = -3001;
 pub const ERROR_LIB_VERSION: OvrResult = -3002;
 pub const ERROR_SERVICE_CONNECTION: OvrResult = -3003;
+pub const ERROR_DISPLAY_INIT: OvrResult = -3006;
 pub const ERROR_REINITIALIZATION: OvrResult = -3008;
 pub const ERROR_MISMATCHED_ADAPTERS: OvrResult = -3009;
 pub const ERROR_LIB_SYMBOLS: OvrResult = -3023;
+pub const ERROR_INITIALIZE_VULKAN: OvrResult = -3025;
 pub const ERROR_DISPLAY_LOST: OvrResult = -6000;
 pub const ERROR_TEXTURE_SWAP_CHAIN_FULL: OvrResult = -6001;
 pub const ERROR_TEXTURE_SWAP_CHAIN_INVALID: OvrResult = -6002;
@@ -1117,6 +1120,55 @@ pub type FnGetEyePoses = unsafe extern "C" fn(
 pub type FnReleaseAudioChannelData = unsafe extern "C" fn(*mut c_void);
 pub type FnReleaseHapticsClip = unsafe extern "C" fn(*mut c_void);
 
+// OpenGL
+
+pub type FnCreateTextureSwapChainGL = unsafe extern "C" fn(
+    Session,
+    desc: *const TextureSwapChainDesc,
+    chain: *mut SwapChain,
+) -> OvrResult;
+pub type FnGetTextureSwapChainBufferGL =
+    unsafe extern "C" fn(Session, SwapChain, index: i32, texture: *mut u32) -> OvrResult;
+pub type FnCreateMirrorTextureGL =
+    unsafe extern "C" fn(Session, desc: *const MirrorTextureDesc, mirror: *mut Mirror) -> OvrResult;
+pub type FnCreateMirrorTextureWithOptionsGL =
+    unsafe extern "C" fn(Session, desc: *const MirrorTextureDesc, mirror: *mut Mirror) -> OvrResult;
+pub type FnGetMirrorTextureBufferGL =
+    unsafe extern "C" fn(Session, Mirror, texture: *mut u32) -> OvrResult;
+
+// Vulkan: `VkInstance`, `VkPhysicalDevice`, `VkDevice` and `VkQueue` are pointers, a `VkImage` is
+// a number with 64 bits.
+
+pub type FnGetInstanceExtensionsVk =
+    unsafe extern "C" fn(GraphicsLuid, names: *mut c_char, size: *mut u32) -> OvrResult;
+pub type FnGetDeviceExtensionsVk =
+    unsafe extern "C" fn(GraphicsLuid, names: *mut c_char, size: *mut u32) -> OvrResult;
+pub type FnGetSessionPhysicalDeviceVk = unsafe extern "C" fn(
+    Session,
+    GraphicsLuid,
+    instance: *mut c_void,
+    physical_device: *mut *mut c_void,
+) -> OvrResult;
+/// Also the type of the misspelt `ovr_SetSynchonizationQueueVk`.
+pub type FnSetSynchronizationQueueVk =
+    unsafe extern "C" fn(Session, queue: *mut c_void) -> OvrResult;
+pub type FnCreateTextureSwapChainVk = unsafe extern "C" fn(
+    Session,
+    device: *mut c_void,
+    desc: *const TextureSwapChainDesc,
+    chain: *mut SwapChain,
+) -> OvrResult;
+pub type FnGetTextureSwapChainBufferVk =
+    unsafe extern "C" fn(Session, SwapChain, index: i32, image: *mut u64) -> OvrResult;
+pub type FnCreateMirrorTextureWithOptionsVk = unsafe extern "C" fn(
+    Session,
+    device: *mut c_void,
+    desc: *const MirrorTextureDesc,
+    mirror: *mut Mirror,
+) -> OvrResult;
+pub type FnGetMirrorTextureBufferVk =
+    unsafe extern "C" fn(Session, Mirror, image: *mut u64) -> OvrResult;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1253,7 +1305,7 @@ mod tests {
             .filter_map(|line| line.strip_prefix("pub type Fn"))
             .filter_map(|rest| rest.split(' ').next())
             .collect();
-        assert_eq!(types.len(), 100);
+        assert_eq!(types.len(), 113);
         for name in types {
             assert!(
                 exports.contains(&format!("Fn{name}")),

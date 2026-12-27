@@ -4,6 +4,7 @@ pub mod boundary;
 pub mod compose;
 pub mod controls;
 pub mod frame;
+pub mod graphics;
 pub mod haptics;
 pub mod helpers;
 pub mod layers;

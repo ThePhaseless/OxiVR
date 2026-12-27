@@ -1,6 +1,5 @@
 //! The automatic suites. Each check names the LibOVR rule it proves.
 
-use std::collections::BTreeSet;
 use std::ffi::{CString, c_void};
 use std::io::Write;
 use std::path::Path;
@@ -18,6 +17,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DSV_DIMENSION_TEXTURE2D, D3D11_SHADER_RESOURCE_VIEW_DESC,
     D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_TEX2D_SRV, ID3D11Buffer, ID3D11Texture2D,
 };
+use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R32_FLOAT,
 };
@@ -27,11 +27,12 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::Threading::{OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, Sleep};
 use windows::core::{HSTRING, Interface, PCSTR, w};
 
-use crate::d3d11::{GREEN, Gpu, at, texture_desc};
+use crate::d3d11::{self, at, texture_desc};
+use crate::graphics::{GREEN, Shape, Texture, ovr_luid, own};
 use crate::libovr::{
     Api, Chain, Eyes, FILE_NAME, Game, Layer, Library, color, detect, guid, plain,
 };
-use crate::options::{Options, Suite};
+use crate::options::{Graphics, Options, Suite};
 use crate::report::{self, Report};
 use crate::{answers, controls, picture, room, space, stencil};
 
@@ -61,7 +62,7 @@ pub fn run(suite: Suite, options: &Options, library: &Library, report: &mut Repo
     match suite {
         Suite::Load => group("load", &mut |r| load(library, r)),
         Suite::Core => {
-            let checks: [(&str, Check); 17] = [
+            let checks: [(&str, Check); 18] = [
                 ("init", init),
                 ("errors", errors),
                 ("headset", headset),
@@ -72,6 +73,7 @@ pub fn run(suite: Suite, options: &Options, library: &Library, report: &mut Repo
                 ("destroy", destroy_with_live_textures),
                 ("textures", textures),
                 ("second device", second_device),
+                ("another API", another_api),
                 ("buffer access", buffer_access),
                 ("layers", layers),
                 ("stencil", stencil::check),
@@ -85,6 +87,7 @@ pub fn run(suite: Suite, options: &Options, library: &Library, report: &mut Repo
                 .chain(answers::GROUPS)
                 .chain(controls::GROUPS)
                 .chain(space::GROUPS)
+                .chain(api.graphics.checks().iter().copied())
             {
                 group(name, &mut |r| check(api, minor, r));
             }
@@ -323,7 +326,7 @@ fn errors(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
 }
 
 fn headset(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
-    // `Game::start` also proves that a Direct3D 11 device can be made on the named adapter.
+    // `Game::start` also proves that a device of the graphics API can be made on the named adapter.
     let game = Game::start(api, minor)?;
     let hmd = &game.hmd;
     let name = String::from_utf8_lossy(&hmd.product_name);
@@ -360,7 +363,8 @@ fn headset(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         "the same description",
         same,
     );
-    let luid = (game.gpu.luid.LowPart, game.gpu.luid.HighPart);
+    let luid = game.gpu.luid();
+    let luid = (luid.LowPart, luid.HighPart);
     r.check("adapter LUID", luid != (0, 0), "not zero", luid);
     let detected = unsafe { (api.detect)(0) };
     r.equal("detect: service", 1, detected.service_running);
@@ -380,11 +384,11 @@ fn headset(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
 
 /// Data that a driver outside the process compares with the runtime. Leaves the default origin.
 fn samples(game: &Game, r: &mut Report) -> Outcome {
-    let luid = game.gpu.luid;
+    let luid = game.gpu.luid();
     r.set(
         "adapter",
         json!({
-            "name": game.gpu.adapter_name,
+            "name": game.gpu.adapter_name(),
             "luid": { "low": luid.LowPart, "high": luid.HighPart },
         }),
     );
@@ -860,6 +864,7 @@ fn show_chain(game: &Game, chain: &Chain) -> Result<OvrResult, String> {
 fn textures(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let game = Game::start(api, minor)?;
     first_two_chains(&game, r)?;
+    replace_last_chain(&game, r)?;
 
     let formats = [
         (FORMAT_R8G8B8A8_UNORM_SRGB, "R8G8B8A8_UNORM_SRGB"),
@@ -868,20 +873,26 @@ fn textures(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         (FORMAT_R16G16B16A16_FLOAT, "R16G16B16A16_FLOAT"),
     ];
     for (format, name) in formats {
+        let desc = plain(format, TEXTURE_BIND_RENDER_TARGET, SMALL);
+        if game.refused(r, name, &desc) {
+            continue;
+        }
         let shown = game
-            .chain(&plain(format, TEXTURE_BIND_RENDER_TARGET, SMALL))
+            .chain(&desc)
             .and_then(|chain| show_chain(&game, &chain));
         r.equal(name, Ok(SUCCESS), shown);
     }
 
     let base = color(SMALL);
     let mips = game.chain(&TextureSwapChainDesc { mips: 0, ..base })?;
-    // 256, 128, ... 1
-    r.equal(
-        "mips 0 give all levels",
-        9,
-        texture_desc(&mips.texture(-1)?).MipLevels,
-    );
+    // `None` in an API that cannot report it.
+    let shape = |chain: &Chain| -> Result<Option<Shape>, String> {
+        Ok(game.gpu.shape(&chain.texture(-1)?, &chain.desc))
+    };
+    if let Some(shape) = shape(&mips)? {
+        // 256, 128, ... 1
+        r.equal("mips 0 give all levels", 9, shape.mips);
+    }
     r.equal("frame with mips", Ok(SUCCESS), show_chain(&game, &mips));
 
     let array = TextureSwapChainDesc {
@@ -889,7 +900,9 @@ fn textures(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         ..base
     };
     let array = game.chain(&array)?;
-    r.equal("array of 2", 2, texture_desc(&array.texture(-1)?).ArraySize);
+    if let Some(shape) = shape(&array)? {
+        r.equal("array of 2", 2, shape.slices);
+    }
     r.equal(
         "frame with an array",
         Ok(SUCCESS),
@@ -898,11 +911,9 @@ fn textures(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
 
     let samples = TextureSwapChainDesc { samples: 4, ..base };
     let samples = game.chain(&samples)?;
-    r.equal(
-        "4 samples",
-        4,
-        texture_desc(&samples.texture(-1)?).SampleDesc.Count,
-    );
+    if let Some(shape) = shape(&samples)? {
+        r.equal("4 samples", 4, shape.samples);
+    }
     r.equal(
         "frame with 4 samples",
         Ok(SUCCESS),
@@ -913,22 +924,36 @@ fn textures(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         misc_flags: TEXTURE_MISC_DX_TYPELESS,
         ..base
     };
-    let typeless = texture_desc(&game.chain(&typeless)?.texture(-1)?).Format;
-    r.equal("DX_Typeless", DXGI_FORMAT_R8G8B8A8_TYPELESS, typeless);
+    if !game.refused(r, "DX_Typeless", &typeless) {
+        let chain = game.chain(&typeless)?;
+        if let Texture::D3D11(texture) = chain.texture(-1)? {
+            let format = texture_desc(&texture).Format;
+            r.equal("DX_Typeless", DXGI_FORMAT_R8G8B8A8_TYPELESS, format);
+        }
+        r.equal(
+            "frame with DX_Typeless",
+            Ok(SUCCESS),
+            show_chain(&game, &chain),
+        );
+    }
 
+    let d3d11 = own::<d3d11::Gpu>(game.gpu.as_ref());
     let depth = game.chain(&plain(FORMAT_D32_FLOAT, TEXTURE_BIND_DEPTH_STENCIL, SMALL))?;
-    r.equal(
-        "depth and shader view",
-        Ok(()),
-        depth_views(&game.gpu, &depth.texture(-1)?),
-    );
+    if let Some(gpu) = d3d11 {
+        let texture = depth.texture(-1)?;
+        let views = d3d11::texture(&texture).and_then(|texture| depth_views(gpu, texture));
+        r.equal("depth and shader view", Ok(()), views);
+    }
     refused_textures(&game, r);
     static_image(&game, r)?;
 
     let ring = game.chain(&base)?;
-    // A view with a NULL description must work on a texture that nothing has touched yet.
-    let view = game.gpu.target_view(&ring.texture(-1)?).map(|_| ());
-    r.equal("view with a NULL description", Ok(()), view);
+    if let Some(gpu) = d3d11 {
+        // It must also work on a texture that nothing has touched yet.
+        let texture = ring.texture(-1)?;
+        let view = d3d11::texture(&texture).and_then(|texture| gpu.target_view(texture));
+        r.equal("view with a NULL description", Ok(()), view.map(|_| ()));
+    }
     let mut order = Vec::new();
     let begin = Instant::now();
     for _ in 0..4 {
@@ -960,43 +985,45 @@ fn refused_textures(game: &Game, r: &mut Report) {
         misc_flags: TEXTURE_MISC_PROTECTED_CONTENT,
         ..base
     };
+    // OpenGL rewrites the bind flags of depth formats, so these two rows are good there.
+    let unless_gl = |code| (game.api.graphics != Graphics::OpenGl).then_some(code);
     // Sizes and counts with -3000 pass the library; CreateTexture2D refuses them.
     for (name, expected, desc) in [
-        ("width 0", ERROR_INVALID_PARAMETER, width(0)),
-        ("height 0", ERROR_INVALID_PARAMETER, height(0)),
-        ("width -1", ERROR_INITIALIZE, width(-1)),
-        ("height -1", ERROR_INITIALIZE, height(-1)),
-        ("0 samples", ERROR_INITIALIZE, samples(0)),
-        ("-1 samples", ERROR_INITIALIZE, samples(-1)),
-        ("9 samples", ERROR_INVALID_PARAMETER, samples(9)),
-        ("-1 mips", ERROR_INITIALIZE, mips(-1)),
-        ("10 mips of 256 x 256", ERROR_INITIALIZE, mips(10)),
-        ("array of 0", ERROR_INVALID_PARAMETER, array(0)),
-        ("array of -1", ERROR_INVALID_PARAMETER, array(-1)),
-        ("array of 2049", ERROR_INVALID_PARAMETER, array(2049)),
+        ("width 0", Some(ERROR_INVALID_PARAMETER), width(0)),
+        ("height 0", Some(ERROR_INVALID_PARAMETER), height(0)),
+        ("width -1", Some(ERROR_INITIALIZE), width(-1)),
+        ("height -1", Some(ERROR_INITIALIZE), height(-1)),
+        ("0 samples", Some(ERROR_INITIALIZE), samples(0)),
+        ("-1 samples", Some(ERROR_INITIALIZE), samples(-1)),
+        ("9 samples", Some(ERROR_INVALID_PARAMETER), samples(9)),
+        ("-1 mips", Some(ERROR_INITIALIZE), mips(-1)),
+        ("10 mips of 256 x 256", Some(ERROR_INITIALIZE), mips(10)),
+        ("array of 0", Some(ERROR_INVALID_PARAMETER), array(0)),
+        ("array of -1", Some(ERROR_INVALID_PARAMETER), array(-1)),
+        ("array of 2049", Some(ERROR_INVALID_PARAMETER), array(2049)),
         (
             "protected content",
-            ERROR_CONTENT_PROTECTION_NOT_AVAILABLE,
+            Some(ERROR_CONTENT_PROTECTION_NOT_AVAILABLE),
             protected,
         ),
         (
             "colour format as render target and depth",
-            ERROR_INITIALIZE,
+            Some(ERROR_INITIALIZE),
             bind(base, both),
         ),
         (
             "depth format as render target and depth",
-            ERROR_INVALID_PARAMETER,
+            unless_gl(ERROR_INVALID_PARAMETER),
             bind(depth, both),
         ),
         (
             "depth format without the depth flag",
-            ERROR_INITIALIZE,
+            unless_gl(ERROR_INITIALIZE),
             bind(depth, 0),
         ),
     ] {
-        let refused = game.try_chain(&game.gpu, &desc).err();
-        r.equal(name, Some(expected), refused);
+        let refused = game.try_chain(game.gpu.as_ref(), &desc).err();
+        r.equal(name, expected, refused);
     }
 }
 
@@ -1039,14 +1066,16 @@ fn static_image(game: &Game, r: &mut Report) -> Outcome {
 /// All textures live on one device. When none is left, the next one may bring another device.
 fn second_device(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let mut game = Game::start(api, minor)?;
-    let mut other = game.gpu.second()?;
+    let Some(mut other) = game.gpu.second()? else {
+        return Ok(());
+    };
     let desc = color(SMALL);
 
     let chain = game.chain(&desc)?;
     r.equal(
         "refused while a texture lives",
         Some(ERROR_INVALID_PARAMETER),
-        game.try_chain(&other, &desc).err(),
+        game.try_chain(other.as_ref(), &desc).err(),
     );
     r.equal(
         "the first device still works",
@@ -1061,6 +1090,7 @@ fn second_device(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     );
 
     std::mem::swap(&mut game.gpu, &mut other);
+    game.gpu.attach(api, game.session())?;
     let chain = game.chain(&desc)?;
     r.equal(
         "a frame from the second device",
@@ -1071,8 +1101,55 @@ fn second_device(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     r.equal(
         "then the first device is refused",
         Some(ERROR_INVALID_PARAMETER),
-        game.try_chain(&other, &desc).err(),
+        game.try_chain(other.as_ref(), &desc).err(),
     );
+    Ok(())
+}
+
+/// All textures belong to one graphics API too. When none is left, the next one may bring another.
+fn another_api(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
+    let mut game = Game::start(api, minor)?;
+    let (session, desc) = (game.session(), color(SMALL));
+    let other = match api.graphics {
+        Graphics::D3D11 => Graphics::D3D12,
+        _ => Graphics::D3D11,
+    };
+    let mut other = other.open(api, session, ovr_luid(game.gpu.luid()))?;
+
+    let chain = game.chain(&desc)?;
+    r.equal(
+        "refused while a texture lives",
+        Some(ERROR_INVALID_PARAMETER),
+        game.try_chain(other.as_ref(), &desc).err(),
+    );
+    let handle = chain.handle();
+    let from_dx = || unsafe {
+        let iid = guid(&ID3D11Texture2D::IID);
+        (api.get_chain_buffer)(session, handle, 0, iid, &mut null_mut())
+    };
+    let from_gl = || unsafe { (api.get_chain_buffer_gl)(session, handle, 0, &mut 0) };
+    let from_vk = || unsafe { (api.get_chain_buffer_vk)(session, handle, 0, &mut 0) };
+    let calls: [(&str, &dyn Fn() -> OvrResult); 3] =
+        [("DX", &from_dx), ("GL", &from_gl), ("Vk", &from_vk)];
+    for (suffix, call) in calls {
+        if suffix != api.graphics.suffix() {
+            let name = format!("its texture from ovr_GetTextureSwapChainBuffer{suffix}");
+            r.equal(&name, ERROR_INVALID_PARAMETER, call());
+        }
+    }
+    r.equal(
+        "the first API still works",
+        Ok(SUCCESS),
+        show_chain(&game, &chain),
+    );
+    drop(chain);
+
+    for name in ["a frame from the other API", "then one from the first API"] {
+        std::mem::swap(&mut game.gpu, &mut other);
+        game.gpu.attach(api, session)?;
+        let chain = game.chain(&desc)?;
+        r.equal(name, Ok(SUCCESS), show_chain(&game, &chain));
+    }
     Ok(())
 }
 
@@ -1084,7 +1161,14 @@ fn first_two_chains(game: &Game, r: &mut Report) -> Outcome {
         game.chain(&color(SMALL))
     };
     let (one, two) = std::thread::scope(|scope| {
-        let other = scope.spawn(make);
+        let other = scope.spawn(|| {
+            let entered = game.gpu.enter_thread();
+            // Also after an error, because the first thread waits here.
+            let chain = make();
+            entered?;
+            game.gpu.leave_thread()?;
+            chain
+        });
         (make(), other.join())
     });
     let two = two.map_err(|_| "a thread panicked")?;
@@ -1100,8 +1184,42 @@ fn first_two_chains(game: &Game, r: &mut Report) -> Outcome {
     Ok(())
 }
 
+/// Without a texture the library lets go of the game's device; here another thread already makes
+/// the next texture on it.
+fn replace_last_chain(game: &Game, r: &mut Report) -> Outcome {
+    for _ in 0..10 {
+        let old = game.chain(&color(SMALL))?;
+        // It also submits everything, so the other thread does not use the queue of the game.
+        game.api.ok("ovr_EndFrame", show_chain(game, &old)?)?;
+        let barrier = Barrier::new(2);
+        let (new, ended) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                let entered = game.gpu.enter_thread();
+                // Also after an error, because the first thread waits here.
+                barrier.wait();
+                drop(old);
+                entered?;
+                game.gpu.leave_thread()
+            });
+            barrier.wait();
+            (game.chain(&color(SMALL)), other.join())
+        });
+        ended.map_err(|_| "a thread panicked")??;
+        if let Err(error) = new {
+            r.equal("new texture while the last one goes", Ok(()), Err(error));
+            return Ok(());
+        }
+    }
+    r.equal(
+        "new texture while the last one goes",
+        Ok(()),
+        Ok::<_, String>(()),
+    );
+    Ok(())
+}
+
 /// A depth texture without `DX_Typeless`: both views name their format.
-fn depth_views(gpu: &Gpu, texture: &ID3D11Texture2D) -> Outcome {
+fn depth_views(gpu: &d3d11::Gpu, texture: &ID3D11Texture2D) -> Outcome {
     let depth = D3D11_DEPTH_STENCIL_VIEW_DESC {
         Format: DXGI_FORMAT_D32_FLOAT,
         ViewDimension: D3D11_DSV_DIMENSION_TEXTURE2D,
@@ -1129,20 +1247,13 @@ fn depth_views(gpu: &Gpu, texture: &ID3D11Texture2D) -> Outcome {
 }
 
 fn buffer_access(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
-    const INVALID: (OvrResult, *mut c_void) = (ERROR_INVALID_PARAMETER, null_mut());
+    // The result, and whether the output is something else than NULL or 0.
+    const INVALID: (OvrResult, bool) = (ERROR_INVALID_PARAMETER, false);
     let game = Game::start(api, minor)?;
     let (session, nobody) = (game.session(), null_mut());
     let chain = game.chain(&color(SMALL))?;
     let good = chain.handle();
-    let texture = guid(&ID3D11Texture2D::IID);
 
-    // For calls that must fail: the output holds something else before.
-    let buffer = |session, chain, index, iid| {
-        let mut output: *mut c_void = std::ptr::dangling_mut::<u64>().cast();
-        let result = unsafe { (api.get_chain_buffer)(session, chain, index, iid, &mut output) };
-        (result, output)
-    };
-    // `ID3D11Texture2D` compares the pointers of the objects.
     for commits in 0..=3 {
         let same = chain.texture(-1)? == chain.texture(chain.current_index()?)?;
         let name = format!("index -1 is the current texture after {commits} commits");
@@ -1152,31 +1263,44 @@ fn buffer_access(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let mut length = 0;
     let result = unsafe { (api.get_chain_length)(session, good, &mut length) };
     r.equal("length", (SUCCESS, 3), (result, length));
-    let mut different = BTreeSet::new();
     let textures = [chain.texture(0)?, chain.texture(1)?, chain.texture(2)?];
-    different.extend(textures.iter().map(|texture| texture.as_raw()));
-    r.equal("different textures", 3, different.len());
+    let is_new = |&i: &usize| !textures[..i].contains(&textures[i]);
+    r.equal("different textures", 3, (0..3).filter(is_new).count());
 
-    r.equal(
-        "index = length",
-        INVALID,
-        buffer(session, good, length, texture),
-    );
-    r.equal("index -2", INVALID, buffer(session, good, -2, texture));
-    let wrong = guid(&ID3D11Buffer::IID);
-    r.equal("wrong IID", INVALID, buffer(session, good, 0, wrong));
-    r.equal(
-        "buffer: NULL chain",
-        INVALID,
-        buffer(nobody, null_mut(), 0, texture),
-    );
-    let no_session = (ERROR_INVALID_SESSION, null_mut());
-    r.equal(
-        "buffer: NULL session",
-        no_session,
-        buffer(nobody, good, 0, texture),
-    );
-    let no_output = unsafe { (api.get_chain_buffer)(nobody, null_mut(), 0, texture, null_mut()) };
+    // For calls that must fail: the output holds something else before.
+    let from_dx = |session, chain, index, iid| {
+        let mut output: *mut c_void = std::ptr::dangling_mut::<u64>().cast();
+        let result = unsafe { (api.get_chain_buffer)(session, chain, index, iid, &mut output) };
+        (result, !output.is_null())
+    };
+    let iid = match &textures[0] {
+        Texture::D3D11(_) => Some(guid(&ID3D11Texture2D::IID)),
+        Texture::D3D12(_) => Some(guid(&ID3D12Resource::IID)),
+        Texture::OpenGl(_) | Texture::Vulkan(_) => None,
+    };
+    let buffer = |session, chain, index| match iid {
+        Some(iid) => from_dx(session, chain, index, iid),
+        None => {
+            let (result, texture) = game.gpu.chain_buffer(api, session, chain, index);
+            (result, texture.is_some())
+        }
+    };
+    r.equal("index = length", INVALID, buffer(session, good, length));
+    r.equal("index -2", INVALID, buffer(session, good, -2));
+    if iid.is_some() {
+        let wrong = guid(&ID3D11Buffer::IID);
+        r.equal("wrong IID", INVALID, from_dx(session, good, 0, wrong));
+    }
+    r.equal("buffer: NULL chain", INVALID, buffer(nobody, null_mut(), 0));
+    let no_session = (ERROR_INVALID_SESSION, false);
+    r.equal("buffer: NULL session", no_session, buffer(nobody, good, 0));
+    let no_output = unsafe {
+        match (&textures[0], iid) {
+            (Texture::OpenGl(_), _) => (api.get_chain_buffer_gl)(nobody, null_mut(), 0, null_mut()),
+            (_, Some(iid)) => (api.get_chain_buffer)(nobody, null_mut(), 0, iid, null_mut()),
+            _ => (api.get_chain_buffer_vk)(nobody, null_mut(), 0, null_mut()),
+        }
+    };
     r.equal("buffer: NULL output", ERROR_INVALID_PARAMETER, no_output);
 
     let mut desc = TextureSwapChainDesc::default();
@@ -1226,11 +1350,7 @@ fn buffer_access(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let gone = game.chain(&color(SMALL))?;
     let old = gone.handle();
     drop(gone);
-    r.equal(
-        "buffer: destroyed chain",
-        INVALID,
-        buffer(session, old, 0, texture),
-    );
+    r.equal("buffer: destroyed chain", INVALID, buffer(session, old, 0));
     for (name, ask) in questions {
         let name = format!("{name}: destroyed chain");
         r.equal(&name, ERROR_INVALID_PARAMETER, ask(session, old, true));
@@ -1553,13 +1673,9 @@ fn frames(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         api.ok("ovr_SubmitFrame2", game.submit2(index, &layer))
     });
     r.equal("90 frames with ovr_SubmitFrame2", Ok(()), submitted);
-    // Games built with SDKs before 1.17 call this one.
     let layer = eyes.layer([Posef::IDENTITY; 2]);
-    let list = [layer.header()];
-    let old = (91..=95).try_for_each(|index| {
-        let result = unsafe { (api.submit_frame)(game.session(), index, null(), list.as_ptr(), 1) };
-        api.ok("ovr_SubmitFrame", result)
-    });
+    let old =
+        (91..=95).try_for_each(|index| api.ok("ovr_SubmitFrame", game.submit1(index, &layer)));
     r.equal("5 frames with ovr_SubmitFrame", Ok(()), old);
     drop(eyes);
 

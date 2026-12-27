@@ -46,7 +46,7 @@ impl OvrError {
             code,
             text: text.into(),
         };
-        log_once(&error);
+        log_once(LOG_ERROR, format!("{} (result {})", error.text, code));
         // `try_with`, because a game may call us from a thread that is already ending.
         let _ = LAST.try_with(|last| last.replace(Some(error.clone())));
         error
@@ -68,14 +68,22 @@ impl OvrError {
     }
 }
 
-/// A game can make the same mistake in every frame, so each error is logged only one time.
-fn log_once(error: &OvrError) {
-    static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    let line = format!("{} (result {})", error.text, error.code);
+/// What `log_once` has written.
+static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Something can repeat in every frame, so each line is logged only one time.
+pub fn log_once(level: i32, line: String) {
     let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
     if logged.len() < 1000 && logged.insert(line.clone()) {
-        log::write(LOG_ERROR, &line);
+        log::write(level, &line);
     }
+}
+
+/// The number of different lines with this text so far.
+#[cfg(test)]
+pub fn logged(text: &str) -> usize {
+    let logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    logged.iter().filter(|line| line.contains(text)).count()
 }
 
 /// Runs the body of an export. Gives `default` when the body fails, and always after a panic in

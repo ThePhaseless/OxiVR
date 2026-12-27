@@ -7,22 +7,61 @@ use std::ptr;
 use oxivr_core::abi::*;
 use windows::core::{GUID, IUnknown, Interface};
 
-use crate::d3d11;
+use super::textures::{invalid_parameter, other_api};
+use crate::d3d11::{self, Buffers};
 use crate::guard::{OvrError, Result, guard, guard_result};
 use crate::session::find;
+use crate::shared::GameDevice;
 
-fn invalid_parameter(text: &'static str) -> OvrError {
-    OvrError::new(ERROR_INVALID_PARAMETER, text)
+pub(super) fn null_output() -> OvrError {
+    invalid_parameter("a mirror texture function got NULL for its output")
 }
 
-fn null_output() -> OvrError {
-    invalid_parameter("a mirror texture function got NULL for its output")
+/// Reads the description of the calls without options. Older SDK versions end the struct before
+/// `options`, so only the fields before it are read.
+///
+/// # Safety
+///
+/// See the contract in `exports`. `desc` is not NULL.
+pub(super) unsafe fn without_options(desc: *const MirrorTextureDesc) -> MirrorTextureDesc {
+    // SAFETY: the caller vouches for it.
+    unsafe {
+        MirrorTextureDesc {
+            format: (*desc).format,
+            width: (*desc).width,
+            height: (*desc).height,
+            misc_flags: (*desc).misc_flags,
+            options: MIRROR_POST_DISTORTION,
+        }
+    }
+}
+
+/// The part of all creation calls that comes after the checks of the output and the device.
+///
+/// # Safety
+///
+/// See the contract in `exports`. `read` gets the pointer to the description, never NULL.
+pub(super) unsafe fn create(
+    session: Session,
+    desc: *const MirrorTextureDesc,
+    mirror: &mut Mirror,
+    read: impl FnOnce(*const MirrorTextureDesc) -> MirrorTextureDesc,
+    device: impl FnOnce() -> Result<GameDevice>,
+) -> Result<OvrResult> {
+    if desc.is_null() {
+        return Err(invalid_parameter(
+            "the description of a mirror texture is NULL",
+        ));
+    }
+    let session = find(session)?;
+    *mirror = d3d11::create_mirror(&session, &device()?, &read(desc))?;
+    Ok(SUCCESS)
 }
 
 /// # Safety
 ///
-/// See the contract in `exports`. `read` gets the pointer to the description, never NULL.
-unsafe fn create(
+/// See `create`.
+unsafe fn create_dx(
     session: Session,
     device: *mut c_void,
     desc: *const MirrorTextureDesc,
@@ -35,13 +74,27 @@ unsafe fn create(
     // SAFETY: LibOVR defines that the pointer is a COM object.
     let device = unsafe { IUnknown::from_raw_borrowed(&device) }
         .ok_or_else(|| invalid_parameter("the device of a mirror texture is NULL"))?;
-    if desc.is_null() {
-        return Err(invalid_parameter(
-            "the description of a mirror texture is NULL",
+    // SAFETY: the caller vouches for it.
+    unsafe { create(session, desc, mirror, read, || GameDevice::from_com(device)) }
+}
+
+/// What the game gets for this mirror.
+pub(super) fn buffer(session: Session, mirror: Mirror) -> Result<Buffers> {
+    if mirror.is_null() {
+        return Err(invalid_parameter("the mirror texture is NULL"));
+    }
+    let session = find(session)?;
+    if !session.in_use() {
+        return Err(OvrError::new(
+            ERROR_NOT_INITIALIZED,
+            "the buffer of a mirror texture was asked for while the game has no texture",
         ));
     }
-    *mirror = d3d11::create_mirror(&*find(session)?, device, &read(desc))?;
-    Ok(SUCCESS)
+    let slot = session.mirror.lock().unwrap();
+    slot.as_ref()
+        .filter(|known| known.handle == mirror.addr())
+        .map(|known| known.buffer.clone())
+        .ok_or_else(|| invalid_parameter("this mirror texture does not exist"))
 }
 
 const _: FnCreateMirrorTextureDX = ovr_CreateMirrorTextureDX;
@@ -52,16 +105,9 @@ pub unsafe extern "C" fn ovr_CreateMirrorTextureDX(
     desc: *const MirrorTextureDesc,
     mirror: *mut Mirror,
 ) -> OvrResult {
-    // SAFETY: see the contract in `exports`. Older SDK versions end the struct before `options`,
-    // so only the fields before it are read.
+    // SAFETY: see the contract in `exports`.
     guard_result(|| unsafe {
-        create(session, device, desc, mirror, |desc| MirrorTextureDesc {
-            format: (*desc).format,
-            width: (*desc).width,
-            height: (*desc).height,
-            misc_flags: (*desc).misc_flags,
-            options: MIRROR_POST_DISTORTION,
-        })
+        create_dx(session, device, desc, mirror, |desc| without_options(desc))
     })
 }
 
@@ -74,7 +120,7 @@ pub unsafe extern "C" fn ovr_CreateMirrorTextureWithOptionsDX(
     mirror: *mut Mirror,
 ) -> OvrResult {
     // SAFETY: see the contract in `exports`.
-    guard_result(|| unsafe { create(session, device, desc, mirror, |desc| *desc) })
+    guard_result(|| unsafe { create_dx(session, device, desc, mirror, |desc| *desc) })
 }
 
 const _: FnGetMirrorTextureBufferDX = ovr_GetMirrorTextureBufferDX;
@@ -83,30 +129,13 @@ pub unsafe extern "C" fn ovr_GetMirrorTextureBufferDX(
     session: Session,
     mirror: Mirror,
     iid: Guid,
-    buffer: *mut *mut c_void,
+    out: *mut *mut c_void,
 ) -> OvrResult {
     guard_result(|| {
         // SAFETY: see the contract in `exports`.
-        let buffer = unsafe { buffer.as_mut() }.ok_or_else(null_output)?;
-        *buffer = ptr::null_mut();
-        if mirror.is_null() {
-            return Err(invalid_parameter("the mirror texture is NULL"));
-        }
-        let session = find(session)?;
-        if !session.in_use() {
-            return Err(OvrError::new(
-                ERROR_NOT_INITIALIZED,
-                "ovr_GetMirrorTextureBufferDX: the game has no texture",
-            ));
-        }
-        let texture = session
-            .mirror
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|known| known.handle == mirror.addr())
-            .map(|known| known.texture.clone())
-            .ok_or_else(|| invalid_parameter("this mirror texture does not exist"))?;
+        let out = unsafe { out.as_mut() }.ok_or_else(null_output)?;
+        *out = ptr::null_mut();
+        let texture = buffer(session, mirror)?.com(0).ok_or_else(other_api)?;
         let iid = GUID::from_values(iid.data1, iid.data2, iid.data3, iid.data4);
         let mut result = ptr::null_mut();
         // SAFETY: both pointers are our own. The new reference belongs to the game.
@@ -118,7 +147,7 @@ pub unsafe extern "C" fn ovr_GetMirrorTextureBufferDX(
                     format!("ovr_GetMirrorTextureBufferDX: QueryInterface: {error}"),
                 )
             })?;
-        *buffer = result;
+        *out = result;
         Ok(SUCCESS)
     })
 }

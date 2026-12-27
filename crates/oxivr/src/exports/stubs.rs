@@ -8,24 +8,10 @@ use oxivr_core::abi::*;
 use crate::guard::{OvrError, Result, guard_result, short_text};
 use crate::session::find;
 
-// Mirror and swapchains of the other graphics APIs, Vulkan setup
+// Gives this error in the original too.
 unsupported! {
-    ovr_CreateMirrorTextureGL
-    ovr_CreateMirrorTextureWithOptionsGL
-    ovr_CreateMirrorTextureWithOptionsVk
-    ovr_GetMirrorTextureBufferGL
-    ovr_GetMirrorTextureBufferVk
-    ovr_CreateTextureSwapChainGL
-    ovr_CreateTextureSwapChainVk
-    ovr_GetTextureSwapChainBufferGL
-    ovr_GetTextureSwapChainBufferVk
     ovr_EnumerateInstanceExtensionProperties
     ovr_GetInstanceProcAddr
-    ovr_GetInstanceExtensionsVk
-    ovr_GetDeviceExtensionsVk
-    ovr_GetSessionPhysicalDeviceVk
-    ovr_SetSynchonizationQueueVk
-    ovr_SetSynchronizationQueueVk
 }
 
 // Hands from cameras, internal functions

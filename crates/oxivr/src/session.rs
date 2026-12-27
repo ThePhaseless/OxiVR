@@ -7,20 +7,21 @@
 //! 1. `RUNTIME`: held for the whole of initialise, shutdown, create, destroy, detect and the
 //!    headset query without a session.
 //! 2. `Session::wait_lock`: `xrWaitFrame`, or the sleep of a frame without a session.
-//! 3. `Session::submit_lock`: `xrBeginFrame`, drawing the picture, `xrEndFrame`.
+//! 3. `Session::submit_lock`: `xrBeginFrame`, drawing the picture, `xrEndFrame`; making and
+//!    destroying textures of another graphics API than Direct3D 11.
 //! 4. `Session::link`: reading for a few short OpenXR calls or for the picture with
 //!    `xrEndFrame`, never across `xrWaitFrame`; writing to replace or destroy the OpenXR session
 //!    or the spaces of the tracking origins.
-//! 5. `Session::outputs`: the whole of drawing the picture. Taken only by a thread that has
-//!    `submit_lock`.
+//! 5. `Session::outputs`: the whole of drawing the picture, and all work in the graphics API of
+//!    the game. Taken only by a thread that has `submit_lock`.
 //! 6. `Session::chains` or `Session::mirror`: field access, never one while the other is held.
 //! 7. `Session::poll_lock`: `xrPollEvent`, and each session call with its tracker update.
 //! 8. `Session::controllers`: field access and the short calls that read input or start a
 //!    vibration.
 //! 9. `Session::frames`: field access. Only this lock may be held while waiting on
 //!    `frame_changed`.
-//! 10. `Session::tracker`, `stats`, `memory`, `wait_returned`, `origins`, `announced` and `LIVE`:
-//!     field access. `memory` is locked only after `xrLocateSpace` has returned.
+//! 10. `Session::tracker`, `stats`, `memory`, `wait_returned`, `origins`, `announced`, `vulkan`
+//!     and `LIVE`: field access. `memory` is locked only after `xrLocateSpace` has returned.
 //!
 //! `xrBeginSession`, `xrEndSession`, replacing and destroying a session need `wait_lock` and
 //! `submit_lock` together, so a session never ends between a check and a frame call.
@@ -45,6 +46,7 @@ use oxivr_core::abi::{
 use oxivr_core::boundary::Boundary;
 use oxivr_core::compose::transform;
 use oxivr_core::frame::FrameLoop;
+use oxivr_core::graphics::Identity;
 use oxivr_core::lifecycle::{SessionState, SessionTracker};
 use oxivr_core::names::STALL_LIMIT;
 use oxivr_core::optics;
@@ -68,7 +70,9 @@ use crate::guard::{OvrError, Result};
 use crate::input::{Controllers, Input};
 use crate::log;
 use crate::output::Outputs;
+use crate::shared::{GameDevice, Share};
 use crate::swap::runtime_call;
+use crate::vulkan;
 use crate::xr::{Luid, Xr, check, enumerate, now, pose_from_xr, pose_to_xr, vector_from_xr};
 
 /// LibOVR's default eye height in metres, for a runtime that does not know the floor.
@@ -256,18 +260,14 @@ impl HmdInfo {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LinkKind {
-    /// On our own device, until the game makes its first texture.
-    Probe,
-    /// On the game's device.
-    Game,
-}
-
 /// One `XrSession` and what belongs to it. `xrDestroySession` destroys all of it, so only the
 /// spaces of the origins are ever destroyed on their own, when others replace them.
 pub struct Link {
-    pub kind: LinkKind,
+    /// On our own device: the probe, and games that do not use Direct3D 11.
+    pub own: bool,
+    /// To which all textures of the game belong. `None` until its first texture, and again when a
+    /// game that does not use Direct3D 11 has none left.
+    pub game: Option<Identity>,
     pub session: sys::Session,
     /// OpenXR needs the device for as long as the session exists.
     pub device: ID3D11Device,
@@ -354,12 +354,13 @@ pub struct Session {
     pub wait_lock: Mutex<f64>,
     pub submit_lock: Mutex<()>,
     pub link: RwLock<Option<Link>>,
-    /// Draws and shows the picture. Only a link of kind `Game` has it.
+    /// Draws and shows the picture. The probe has none until the game makes a texture.
     pub outputs: Mutex<Option<Outputs>>,
-    /// The game's texture chains by handle. Only a link of kind `Game` has any.
+    /// The game's texture chains by handle. Only a link with a `game` has any.
     pub chains: Mutex<BTreeMap<usize, Chain>>,
-    /// The only mirror texture. Only a link of kind `Game` has one.
+    /// The only mirror texture. Only a link with a `game` has one.
     pub mirror: Mutex<Option<Mirror>>,
+    pub vulkan: Mutex<vulkan::Setup>,
     poll_lock: Mutex<()>,
     pub controllers: Mutex<Controllers>,
     pub frames: Mutex<FrameLoop>,
@@ -398,6 +399,7 @@ impl Session {
             outputs: Mutex::default(),
             chains: Mutex::default(),
             mirror: Mutex::default(),
+            vulkan: Mutex::default(),
             poll_lock: Mutex::default(),
             controllers: Mutex::default(),
             frames: Mutex::default(),
@@ -542,7 +544,8 @@ impl Session {
     /// Destroys the OpenXR session, if there is one, with its spaces and swapchains.
     /// The caller holds `submit_lock`.
     pub fn close_link(&self, link: &mut Option<Link>) {
-        // It has references to the images of the swapchains.
+        // It has references to the images of the swapchains, and to the queue or context of a game
+        // that does not use Direct3D 11.
         *self.outputs.lock().unwrap() = None;
         self.frames.lock().unwrap().detach();
         let _poll = self.poll_lock.lock().unwrap();
@@ -556,16 +559,18 @@ impl Session {
         }
     }
 
-    /// Starts an OpenXR session on `device`. `link` must be empty; it stays empty on an error.
+    /// Starts an OpenXR session on `device`, which is our own without a `game`. `link` must be
+    /// empty; it stays empty on an error.
     pub fn open_link(
         &self,
         link: &mut Option<Link>,
         device: &ID3D11Device,
-        kind: LinkKind,
+        game: Option<Identity>,
     ) -> Result<()> {
         let blend_mode = self.xr.blend_mode(self.system)?;
         let new = link.insert(Link {
-            kind,
+            own: game.is_none(),
+            game,
             session: self.create_session(device)?,
             device: device.clone(),
             blend_mode,
@@ -789,11 +794,12 @@ impl Session {
 
     /// Starts a session on our own device and asks it about the headset. LibOVR must know the view
     /// before the game brings a device, and OpenXR tells it only in a running session. The session
-    /// stays, so poses work before the first texture. The caller holds `wait_lock` and
+    /// stays, so poses work before the first texture, and a game that does not use Direct3D 11 also
+    /// shows its pictures in it. The caller holds `wait_lock` and
     /// `submit_lock`.
     pub fn probe(&self, link: &mut Option<Link>) -> Result<HmdInfo> {
         let device = device_on(self.luid)?;
-        self.open_link(link, &device, LinkKind::Probe)?;
+        self.open_link(link, &device, None)?;
         let info = match link {
             Some(link) => self.run_probe(link),
             None => Err(display_lost()),
@@ -865,18 +871,18 @@ impl Session {
         Ok(info)
     }
 
-    /// The game has textures, so frame calls work and the device cannot change.
+    /// The game has textures, so frame calls work and its device cannot change.
     pub fn in_use(&self) -> bool {
         // A statement of its own, so its lock ends before the next one.
         let has_chain = !self.chains.lock().unwrap().is_empty();
         has_chain || self.mirror.lock().unwrap().is_some()
     }
 
-    /// Moves the OpenXR session to the game's device, from the probe or from another device that
-    /// is not in use any more. Does nothing when it is there already.
-    pub fn use_game_device(&self, device: &ID3D11Device) -> Result<()> {
-        let is_there =
-            |link: &Link| link.kind == LinkKind::Game && d3d11::same_device(device, &link.device);
+    /// Prepares the session for textures on this device. A Direct3D 11 game gets the OpenXR session
+    /// on its own device; for the others it is on ours. Does nothing when all is ready already.
+    pub fn use_device(&self, device: &GameDevice) -> Result<()> {
+        let wanted = Some(device.identity());
+        let is_there = |link: &Link| link.game == wanted;
         // Both under one lock, or a first texture on this device could look like one on another.
         let (there, in_use) = self.with_link(|link| (is_there(link), self.in_use()))?;
         if there {
@@ -898,25 +904,85 @@ impl Session {
         if self.in_use() {
             return Err(d3d11::other_device());
         }
-        d3d11::protect(device);
-        self.close_link(&mut link);
-        let opened = self
-            .open_link(&mut link, device, LinkKind::Game)
-            .and_then(|()| self.make_outputs(link.as_ref()));
-        if let Err(error) = opened {
-            self.close_link(&mut link);
-            // The game may try again, and its poses must go on.
-            if self.probe(&mut link).is_err() {
-                self.lose();
-            }
-            // Once more, because the probe may have left another last error.
-            return Err(OvrError::new(error.code, error.text));
+        match device {
+            GameDevice::D3D11(device) => self.move_to(&mut link, device, wanted)?,
+            _ => self.stay_home(&mut link, device)?,
         }
         // Like in the original, `Sleep(1)` of the game is short from now on.
         if !self.timer_raised.swap(true, Ordering::SeqCst) {
             unsafe { timeBeginPeriod(1) };
         }
         Ok(())
+    }
+
+    /// Moves the OpenXR session to the game's Direct3D 11 device, from the probe or from another
+    /// device that is not in use any more.
+    fn move_to(
+        &self,
+        link: &mut Option<Link>,
+        device: &ID3D11Device,
+        game: Option<Identity>,
+    ) -> Result<()> {
+        d3d11::protect(device);
+        self.close_link(link);
+        let opened = self
+            .open_link(link, device, game)
+            .and_then(|()| self.make_outputs(link.as_ref()));
+        if let Err(error) = opened {
+            self.close_link(link);
+            // The game may try again, and its poses must go on.
+            if self.probe(link).is_err() {
+                self.lose();
+            }
+            // Once more, because the probe may have left another last error.
+            return Err(OvrError::new(error.code, error.text));
+        }
+        Ok(())
+    }
+
+    /// Makes the OpenXR session on our own device ready for a game that does not use Direct3D 11.
+    /// After an error it goes on without textures, and the game may try again.
+    fn stay_home(&self, link: &mut Option<Link>, device: &GameDevice) -> Result<()> {
+        if link.as_ref().is_some_and(|link| !link.own) {
+            self.close_link(link);
+            if let Err(error) = self.probe(link) {
+                self.lose();
+                // Once more, because the end of the probe may have left another last error.
+                return Err(OvrError::new(error.code, error.text));
+            }
+        }
+        if self.outputs.lock().unwrap().is_none() {
+            if let Some(link) = &*link {
+                d3d11::protect(&link.device);
+            }
+            self.make_outputs(link.as_ref())?;
+        }
+        let link = link.as_mut().ok_or_else(display_lost)?;
+        let mut outputs = self.outputs.lock().unwrap();
+        let outputs = outputs.as_mut().ok_or_else(display_lost)?;
+        // The old ones first, so an error leaves none of them.
+        link.game = None;
+        outputs.share = None;
+        outputs.share = Share::new(self, &link.device, device)?;
+        link.game = Some(device.identity());
+        Ok(())
+    }
+
+    /// Lets go of the queue or context of a game that does not use Direct3D 11 when it has no
+    /// texture left: it may destroy them before `ovr_Destroy`. The caller holds `submit_lock` and
+    /// no lock below it.
+    pub fn release_unused(&self) {
+        let mut link = self.link.write().unwrap();
+        let Some(link) = &mut *link else {
+            return;
+        };
+        if self.in_use() || !link.own {
+            return;
+        }
+        link.game = None;
+        if let Some(outputs) = &mut *self.outputs.lock().unwrap() {
+            outputs.share = None;
+        }
     }
 
     fn make_outputs(&self, link: Option<&Link>) -> Result<()> {

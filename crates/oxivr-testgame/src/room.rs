@@ -6,14 +6,13 @@ use std::time::{Duration, Instant};
 
 use oxivr_core::abi::*;
 use serde_json::{Value, json};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_D32_FLOAT;
 
 use crate::checks::{Outcome, refresh_period_ms, sleep_ms};
-use crate::d3d11::WHITE;
+use crate::geometry::{self, FLOOR, Object};
+use crate::graphics::WHITE;
 use crate::libovr::{Api, Chain, Eyes, Game, Layer, MirrorTexture, color, plain};
 use crate::math;
 use crate::report::{self, Report};
-use crate::scene::{FLOOR, Object, Painter};
 
 /// Linear red, green, blue and alpha.
 type Color = [f32; 4];
@@ -110,8 +109,7 @@ fn arrow_parts() -> Vec<Part> {
 
 fn painted<'a>(game: &'a Game, size: Sizei, parts: &[Part]) -> Result<Chain<'a>, String> {
     let chain = game.chain(&color(size))?;
-    let view = game.gpu.target_view(&chain.texture(-1)?)?;
-    for &([left, top, right, bottom], color) in parts {
+    let fill = |&([left, top, right, bottom], color): &Part| {
         let pixel = |part: f32, size: i32| (part * size as f32).round() as i32;
         let part = [
             pixel(left, size.w),
@@ -119,8 +117,10 @@ fn painted<'a>(game: &'a Game, size: Sizei, parts: &[Part]) -> Result<Chain<'a>,
             pixel(right, size.w),
             pixel(bottom, size.h),
         ];
-        game.gpu.fill(&view, color, Some(part));
-    }
+        (Some(part), color)
+    };
+    let parts: Vec<_> = parts.iter().map(fill).collect();
+    game.gpu.fill(&chain.texture(-1)?, &chain.desc, &parts)?;
     game.api.ok("ovr_CommitTextureSwapChain", chain.commit())?;
     Ok(chain)
 }
@@ -135,8 +135,9 @@ fn world(game: &Game) -> Result<Chain<'_>, String> {
     let texture = chain.texture(-1)?;
     for (face, color) in WORLD.into_iter().enumerate() {
         let texels = color.map(math::srgb).repeat((SIZE * SIZE) as usize);
+        let (face, pitch) = (face as u32, 4 * SIZE as u32);
         game.gpu
-            .upload(&texture, face as u32, &texels, 4 * SIZE as u32);
+            .upload(&texture, &chain.desc, face, &texels, pitch)?;
     }
     game.api.ok("ovr_CommitTextureSwapChain", chain.commit())?;
     Ok(chain)
@@ -144,7 +145,6 @@ fn world(game: &Game) -> Result<Chain<'_>, String> {
 
 struct Room<'a> {
     game: &'a Game,
-    painter: Painter,
     eyes: Eyes<'a>,
     depth: [Chain<'a>; 2],
     world: Chain<'a>,
@@ -170,7 +170,6 @@ impl<'a> Room<'a> {
             .collect();
         Ok(Self {
             game,
-            painter: Painter::new(&game.gpu)?,
             depth: [depth(0)?, depth(1)?],
             eyes,
             world: world(game)?,
@@ -188,10 +187,10 @@ impl<'a> Room<'a> {
         let mut projection = TimewarpProjectionDesc::default();
         for (eye, pose) in poses.into_iter().enumerate() {
             let (chain, depth) = (&self.eyes.chains[eye], &self.depth[eye]);
-            let view = game.gpu.target_view(&chain.texture(-1)?)?;
-            game.gpu.fill(&view, [0.0; 4], None);
-            let texture = depth.texture(-1)?;
-            let depth_view = game.gpu.fill_depth(&texture, DXGI_FORMAT_D32_FLOAT, 1.0)?;
+            let (texture, desc) = (&chain.texture(-1)?, &chain.desc);
+            game.gpu.fill(texture, desc, &[(None, [0.0; 4])])?;
+            let (depth_texture, depth_desc) = (&depth.texture(-1)?, &depth.desc);
+            game.gpu.fill_depth(depth_texture, depth_desc, 1.0)?;
             let matrix = math::projection(game.hmd.default_eye_fov[eye], 0.05, 100.0);
             // The third and fourth row do not depend on the eye.
             projection = TimewarpProjectionDesc {
@@ -199,14 +198,9 @@ impl<'a> Room<'a> {
                 projection23: matrix[2][3],
                 projection32: matrix[3][2],
             };
-            self.painter.draw(
-                &view,
-                Some(&depth_view),
-                chain.size,
-                matrix,
-                pose,
-                &[FLOOR, PILLAR],
-            );
+            let vertices = geometry::vertices(matrix, pose, &[FLOOR, PILLAR]);
+            let depth_target = Some((depth_texture, depth_desc));
+            game.gpu.draw((texture, desc), depth_target, &vertices)?;
             for chain in [chain, depth] {
                 game.api.ok("ovr_CommitTextureSwapChain", chain.commit())?;
             }
@@ -343,7 +337,7 @@ fn mirror(game: &Game) -> Result<MirrorTexture<'_>, String> {
         height: HEIGHT,
         ..Default::default()
     };
-    game.mirror(game.api.create_mirror, &desc)
+    game.mirror(&desc, true)
 }
 
 /// Suite `room`
@@ -436,7 +430,7 @@ fn play(
         if frames == 300
             && let (Some(path), Some(mirror)) = (picture, mirror.take())
         {
-            let picture = game.gpu.read_back(&mirror.texture()?)?;
+            let picture = mirror.picture()?;
             let written = std::fs::write(path, report::bmp(picture.size, &picture.bytes));
             r.check("mirror.bmp is written", written.is_ok(), "Ok(())", &written);
         }

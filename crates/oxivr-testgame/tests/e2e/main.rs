@@ -1,8 +1,9 @@
 //! End-to-end tests: the launcher, our DLL and the test game in real processes.
 //!
-//! `swap::` needs no OpenXR runtime. `xr::` runs on the simulator XRMimic, see `ci/XRMIMIC.md`.
-//! Both need a folder that `ci/setup-windows.ps1` has prepared, so they are `#[ignore]`. The other
-//! tests check the helpers and run everywhere.
+//! `swap::` needs no OpenXR runtime. `xr::` runs on the simulator XRMimic, see `ci/XRMIMIC.md`, and
+//! so does `graphics::`, with games that do not use Direct3D 11; its OpenGL and Vulkan tests need
+//! the drivers of `-Mesa` too. All need a folder that `ci/setup-windows.ps1` has prepared, so they
+//! are `#[ignore]`. The other tests check the helpers and run everywhere.
 
 // The parts without Windows calls are built on other systems for their unit tests.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -495,6 +496,39 @@ mod judge {
         Ok(())
     }
 
+    /// Checks which way the pictures took, by the lines of `shared.rs` in the DLL. Right pixels do
+    /// not show it.
+    pub fn travelled(log: &str, api: &str, shared: bool) -> Result<(), String> {
+        let good = format!("{api} shares textures with Direct3D 11");
+        let all = format!("{api} cannot share textures (");
+        let find = |text: &str| log.lines().find(|line| line.contains(text));
+        if shared {
+            if let Some(line) = find("goes through memory") {
+                return Err(format!("not every picture was shared: {line}"));
+            }
+            find(&good).ok_or(format!("no line \"{good}\""))?;
+        } else {
+            if let Some(line) = find(&good) {
+                return Err(format!("a picture was shared: {line}"));
+            }
+            log.lines()
+                .find(|line| {
+                    line.contains(&all) && line.contains("every picture goes through memory")
+                })
+                .ok_or(format!("no line \"{all}\""))?;
+        }
+        Ok(())
+    }
+
+    /// The tests of the report for descriptions that the graphics API does not take, without the
+    /// ending of `Game::refused`.
+    pub fn refused(report: &Value) -> Vec<&str> {
+        let tests = report["tests"].as_array().into_iter().flatten();
+        tests
+            .filter_map(|test| test["name"].as_str()?.strip_suffix(" is refused"))
+            .collect()
+    }
+
     /// The times in which `IsVisible` was 0 and then came back.
     pub fn hidden_times(report: &Value) -> Vec<[f64; 2]> {
         let changes = report["samples"]["visible_changes"].as_array();
@@ -697,6 +731,49 @@ mod judge {
             assert!(points(&file, &json!(good[..5])).is_err());
             assert!(points(&file, &Value::Null).is_err());
             assert!(points(&file[..1000], &json!(good)).is_err());
+        }
+
+        #[test]
+        fn ways_of_the_pictures() {
+            const SHARED: &str = "12:00:00.000 UTC ThreadId(1) info: Vulkan shares textures with \
+                                  Direct3D 11\n";
+            const ONE: &str = "12:00:01.000 UTC ThreadId(1) info: Vulkan cannot share a texture \
+                               (vkCreateImage: -9, 64 x 64, DXGI format 28), so its picture goes \
+                               through memory\n";
+            const ALL: &str = "12:00:02.000 UTC ThreadId(1) info: Vulkan cannot share textures \
+                               (no vkImportSemaphoreWin32HandleKHR), so every picture goes \
+                               through memory\n";
+            const OTHER: &str = "12:00:03.000 UTC ThreadId(1) info: ovr_Destroy\n";
+            for (lines, shared, in_memory) in [
+                (vec![OTHER, SHARED, OTHER], true, false),
+                (vec![OTHER, ALL, OTHER], false, true),
+                (vec![SHARED, ONE], false, false),
+                (vec![SHARED, ALL], false, false),
+                // One texture is not every texture.
+                (vec![ONE], false, false),
+                (vec![OTHER], false, false),
+                (vec![], false, false),
+            ] {
+                let log = lines.concat();
+                assert_eq!(travelled(&log, "Vulkan", true).is_ok(), shared, "{log}");
+                assert_eq!(travelled(&log, "Vulkan", false).is_ok(), in_memory, "{log}");
+                assert!(travelled(&log, "OpenGL", true).is_err(), "{log}");
+            }
+            let text = travelled(&[SHARED, ONE].concat(), "Vulkan", true).unwrap_err();
+            assert!(text.contains("DXGI format 28"), "{text}");
+        }
+
+        #[test]
+        fn refused_descriptions() {
+            let report = json!({ "tests": [
+                { "name": "textures: B8G8R8X8_UNORM is refused", "result": "pass" },
+                { "name": "textures: BC7_UNORM", "result": "pass" },
+                { "name": "depth: D24S8 is refused", "result": "pass" },
+                { "name": "depth: is refused by nobody", "result": "pass" },
+            ]});
+            let names = ["textures: B8G8R8X8_UNORM", "depth: D24S8"];
+            assert_eq!(refused(&report), names);
+            assert!(refused(&json!({})).is_empty());
         }
 
         #[test]
@@ -968,11 +1045,28 @@ mod run {
     use std::fs::{self, File};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime};
 
     use serde_json::Value;
 
     use crate::trace::{self, Call};
+
+    /// The graphics API of the game and what its driver needs.
+    #[derive(Clone, Copy)]
+    pub struct Graphics {
+        /// A name that `--graphics` takes
+        pub option: &'static str,
+        pub environment: &'static [(&'static str, &'static str)],
+        /// The name of the API in the log of the DLL, and whether its pictures are shared with
+        /// Direct3D 11 or all go through memory. `None` for an API without another way.
+        pub way: Option<(&'static str, bool)>,
+    }
+
+    pub const D3D11: Graphics = Graphics {
+        option: "d3d11",
+        environment: &[],
+        way: None,
+    };
 
     const RUN_LIMIT: Duration = Duration::from_secs(180);
     const LOOK_PERIOD: Duration = Duration::from_millis(20);
@@ -1037,20 +1131,30 @@ mod run {
         }
     }
 
-    pub fn arguments(suite: &str, minor: u32, folder: &Path) -> Vec<String> {
-        let report = folder.join("report.json").to_str().unwrap().to_owned();
-        let minor = minor.to_string();
-        ["--auto", "--suite", suite, "--minor", &minor, "--report"]
-            .map(str::to_owned)
-            .into_iter()
-            .chain([report])
-            .collect()
+    pub fn arguments(suite: &str, minor: u32, graphics: Graphics, folder: &Path) -> Vec<String> {
+        let report = folder.join("report.json");
+        [
+            "--auto",
+            "--suite",
+            suite,
+            "--minor",
+            &minor.to_string(),
+            "--graphics",
+            graphics.option,
+            "--report",
+            report.to_str().unwrap(),
+        ]
+        .map(str::to_owned)
+        .to_vec()
     }
 
     /// A running program. Dropping it ends the program, so a failed test leaves no game behind.
     pub struct Program {
         child: Child,
         started: Instant,
+        /// On the clock of the files
+        started_at: SystemTime,
+        pub graphics: Graphics,
         pub folder: PathBuf,
         pub decoy: Decoy,
     }
@@ -1062,6 +1166,7 @@ mod run {
             through_launcher: bool,
             folder: PathBuf,
             arguments: &[String],
+            graphics: Graphics,
             device: Option<&str>,
         ) -> Self {
             let game = programs.join("oxivr-testgame.exe");
@@ -1073,6 +1178,7 @@ mod run {
                 Command::new(game)
             };
             command.args(arguments);
+            command.envs(graphics.environment.iter().copied());
             for (name, _) in std::env::vars_os() {
                 let text = name.to_string_lossy().to_ascii_uppercase();
                 if text.starts_with("XRMIMIC_") {
@@ -1101,12 +1207,15 @@ mod run {
             let output = File::create(folder.join("output.txt")).unwrap();
             command.stdin(Stdio::null());
             command.stdout(output.try_clone().unwrap()).stderr(output);
+            let started_at = SystemTime::now();
             let child = command
                 .spawn()
                 .unwrap_or_else(|e| panic!("cannot start {command:?}: {e}"));
             Self {
                 child,
                 started: Instant::now(),
+                started_at,
+                graphics,
                 folder,
                 decoy,
             }
@@ -1161,6 +1270,25 @@ mod run {
             }
         }
 
+        /// What the DLL has logged in this run. The file name holds the process id of the game,
+        /// which only the launcher knows, so the time of the file tells.
+        pub fn log(&self) -> String {
+            let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+            let folder = folder.join(r"OxiVR\logs");
+            fs::read_dir(&folder)
+                .unwrap_or_else(|e| panic!("{}: {e}", folder.display()))
+                .map(|entry| entry.unwrap())
+                .filter(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let changed = entry.path().metadata().and_then(|data| data.modified());
+                    name.starts_with("oxivr-testgame-")
+                        && name.ends_with(".log")
+                        && changed.unwrap() >= self.started_at
+                })
+                .map(|entry| read(&folder, &entry.file_name().to_string_lossy()))
+                .collect()
+        }
+
         /// Fails the test with the output of the program.
         fn fail(&self, text: &str) -> ! {
             let output = fs::read(self.folder.join("output.txt")).unwrap_or_default();
@@ -1210,14 +1338,15 @@ mod swap {
 
     use serde_json::json;
 
-    use crate::run::{Program, arguments, assert_passed, copied_programs, folder, target};
+    use crate::run::{D3D11, Program, arguments, assert_passed, copied_programs, folder, target};
 
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
     fn without_launcher_fails() {
         let folder = folder("without_launcher_fails");
-        let arguments = arguments("load", 64, &folder);
-        let (code, report) = Program::start(target(), false, folder, &arguments, None).finish();
+        let arguments = arguments("load", 64, D3D11, &folder);
+        let (code, report) =
+            Program::start(target(), false, folder, &arguments, D3D11, None).finish();
         // The decoy has no LibOVR function.
         let failed = report["tests"].as_array().unwrap().iter().any(|test| {
             let actual = test["actual"].as_str().unwrap_or_default();
@@ -1231,9 +1360,9 @@ mod swap {
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
     fn swap_works() {
         let folder = folder("swap_works");
-        let mut arguments = arguments("load", 64, &folder);
+        let mut arguments = arguments("load", 64, D3D11, &folder);
         arguments.push("--check-signature".into());
-        let mut program = Program::start(target(), true, folder, &arguments, None);
+        let mut program = Program::start(target(), true, folder, &arguments, D3D11, None);
         let (code, report) = program.finish();
         // First, because the rest means little when the decoy has no signature.
         let signature = report["tests"].as_array().unwrap().iter().find(|test| {
@@ -1253,10 +1382,11 @@ mod swap {
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
     fn follows_children() {
         let folder = folder("follows_children");
-        let mut arguments = arguments("load", 64, &folder);
+        let mut arguments = arguments("load", 64, D3D11, &folder);
         arguments.extend(["--starts", "2"].map(str::to_owned));
         // The report comes from the last program, so it is there only when the launcher waited.
-        let (code, report) = Program::start(target(), true, folder, &arguments, None).finish();
+        let (code, report) =
+            Program::start(target(), true, folder, &arguments, D3D11, None).finish();
 
         // First, so a failed test does not leave the program behind. It has no OxiVR in it, so the
         // launcher must not have waited for its end.
@@ -1281,12 +1411,13 @@ mod swap {
     fn unicode_path_and_quotes() {
         const NAME: &str = "unicode_path_and_quotes";
         let (programs, folder) = (copied_programs(NAME), folder(NAME));
-        let mut arguments = arguments("load", 64, &folder);
+        let mut arguments = arguments("load", 64, D3D11, &folder);
         // Only a launcher that passes the command line on unchanged keeps all of these.
         for text in ["two words", "say \"hi\"", "C:\\dir with space\\"] {
             arguments.extend(["--echo", text].map(str::to_owned));
         }
-        let (code, report) = Program::start(&programs, true, folder, &arguments, None).finish();
+        let (code, report) =
+            Program::start(&programs, true, folder, &arguments, D3D11, None).finish();
         assert_passed(&report);
         assert_eq!(code, 0);
         assert_eq!(report["arguments"], json!(arguments));
@@ -1322,7 +1453,8 @@ mod xr {
         self, Hand, IDENTITY, compose, list, near, pose, same_pose, seen_from, tangents,
     };
     use crate::run::{
-        Program, arguments, assert_passed, calls, copied_programs, folder, read, target,
+        D3D11, Graphics, Program, arguments, assert_passed, calls, copied_programs, folder, read,
+        target,
     };
     use crate::trace::{self, Call};
 
@@ -1346,7 +1478,7 @@ extensions=
 ";
 
     /// The one of `DEVICE`
-    const PLAY_AREA: Option<[f64; 2]> = Some([3.0, 2.5]);
+    pub const PLAY_AREA: Option<[f64; 2]> = Some([3.0, 2.5]);
 
     const SIGNAL_LIMIT: Duration = Duration::from_secs(60);
 
@@ -1355,7 +1487,8 @@ extensions=
 
     /// The rules for every run on the simulator. Returns the trace.
     #[track_caller]
-    fn assert_clean(folder: &Path, code: i32, allowed: &[&str]) -> Vec<Call> {
+    fn assert_clean(program: &Program, code: i32, allowed: &[&str]) -> Vec<Call> {
+        let folder = &program.folder;
         let calls = calls(folder);
         let broken = trace::audit(&calls, allowed);
         assert!(broken.is_empty(), "{broken:#?}");
@@ -1366,6 +1499,9 @@ extensions=
         );
         let errors: Vec<_> = log.lines().filter(|l| l.contains("[VALID_ERROR")).collect();
         assert!(errors.is_empty(), "{errors:#?}");
+        if let Some((api, shared)) = program.graphics.way {
+            judge::travelled(&program.log(), api, shared).unwrap();
+        }
         assert_eq!(code, 0);
         calls
     }
@@ -1377,15 +1513,17 @@ extensions=
         programs: &Path,
         suite: &str,
         minor: u32,
+        graphics: Graphics,
         device: &str,
         allowed: &[&str],
     ) -> (Value, Vec<Call>) {
         let folder = folder(name);
-        let arguments = arguments(suite, minor, &folder);
-        let mut program = Program::start(programs, true, folder, &arguments, Some(device));
+        let arguments = arguments(suite, minor, graphics, &folder);
+        let device = Some(device);
+        let mut program = Program::start(programs, true, folder, &arguments, graphics, device);
         let (code, report) = program.finish();
         assert_passed(&report);
-        let calls = assert_clean(&program.folder, code, allowed);
+        let calls = assert_clean(&program, code, allowed);
         (report, calls)
     }
 
@@ -1406,10 +1544,11 @@ extensions=
     }
 
     /// `play_area` is width and depth in metres; it replaces the one of `DEVICE`.
-    fn core(
+    pub fn core(
         name: &str,
         programs: &Path,
         minor: u32,
+        graphics: Graphics,
         refresh_rate: f64,
         play_area: Option<[f64; 2]>,
     ) {
@@ -1417,7 +1556,7 @@ extensions=
         let device = DEVICE
             .replace("=90", &format!("={refresh_rate}"))
             .replace("=3x2.5", &format!("={room}"));
-        let (report, calls) = run(name, programs, "core", minor, &device, &[]);
+        let (report, calls) = run(name, programs, "core", minor, graphics, &device, &[]);
         let samples = &report["samples"];
         // Up, down, left, right
         let fovs = [[1.10, 1.15, 1.20, 0.95], [1.10, 1.15, 0.95, 1.20]];
@@ -1447,31 +1586,31 @@ extensions=
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn core_minor_3() {
-        core("core_minor_3", target(), 3, 72.0, None);
+        core("core_minor_3", target(), 3, D3D11, 72.0, None);
     }
 
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn core_minor_16() {
-        core("core_minor_16", target(), 16, 90.0, PLAY_AREA);
+        core("core_minor_16", target(), 16, D3D11, 90.0, PLAY_AREA);
     }
 
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn core_minor_20() {
-        core("core_minor_20", target(), 20, 90.0, PLAY_AREA);
+        core("core_minor_20", target(), 20, D3D11, 90.0, PLAY_AREA);
     }
 
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn core_minor_24() {
-        core("core_minor_24", target(), 24, 90.0, PLAY_AREA);
+        core("core_minor_24", target(), 24, D3D11, 90.0, PLAY_AREA);
     }
 
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn core_minor_37() {
-        core("core_minor_37", target(), 37, 90.0, PLAY_AREA);
+        core("core_minor_37", target(), 37, D3D11, 90.0, PLAY_AREA);
     }
 
     /// Also loads the OpenXR loader through a path that no Windows code page can hold.
@@ -1479,7 +1618,7 @@ extensions=
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn core_minor_64() {
         const NAME: &str = "core_minor_64";
-        core(NAME, &copied_programs(NAME), 64, 90.0, PLAY_AREA);
+        core(NAME, &copied_programs(NAME), 64, D3D11, 90.0, PLAY_AREA);
     }
 
     /// All layers of a game reach the runtime as one projection layer with a view for each eye.
@@ -1496,9 +1635,9 @@ extensions=
 
     /// Runs the suite `picture` on a headset with a visibility mask. Returns the report.
     #[track_caller]
-    fn run_picture(name: &str, minor: u32) -> Value {
+    pub fn run_picture(name: &str, minor: u32, graphics: Graphics) -> Value {
         let device = DEVICE.replace("extensions=", "extensions=XR_KHR_visibility_mask");
-        let (report, calls) = run(name, target(), "picture", minor, &device, &[]);
+        let (report, calls) = run(name, target(), "picture", minor, graphics, &device, &[]);
         assert_one_layer(&calls);
         report
     }
@@ -1506,7 +1645,7 @@ extensions=
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn picture() {
-        let report = run_picture("picture", 64);
+        let report = run_picture("picture", 64, D3D11);
         // The simulator hides the lower corner at the nose, so the mask of the runtime is in use
         // and the eyes are not swapped.
         let stencil = &report["samples"]["stencil"];
@@ -1520,13 +1659,21 @@ extensions=
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn picture_minor_24() {
-        run_picture("picture_minor_24", 24);
+        run_picture("picture_minor_24", 24, D3D11);
     }
 
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn stale_index() {
-        run("stale_index", target(), "stale-index", 37, DEVICE, &[]);
+        run(
+            "stale_index",
+            target(),
+            "stale-index",
+            37,
+            D3D11,
+            DEVICE,
+            &[],
+        );
     }
 
     #[test]
@@ -1534,7 +1681,15 @@ extensions=
     fn no_headset() {
         let device = format!("{DEVICE}headset=0\n");
         let allowed = ["ERROR_FORM_FACTOR_UNAVAILABLE"];
-        run("no_headset", target(), "no-headset", 64, &device, &allowed);
+        run(
+            "no_headset",
+            target(),
+            "no-headset",
+            64,
+            D3D11,
+            &device,
+            &allowed,
+        );
     }
 
     /// Where the suite `follow` writes its frame lines.
@@ -1552,12 +1707,13 @@ extensions=
         /// No command that changes anything may be sent earlier: XRMimic answers for the newest
         /// session, and during `ovr_Create` that is the probe session. A hold or a script would
         /// stop `ovr_Create`. The probe sends no projection layer, so its `frames_shown` stays 0.
-        fn start(name: &str, suite: &str, minor: u32, device: &str) -> Self {
+        fn start(name: &str, suite: &str, minor: u32, graphics: Graphics, device: &str) -> Self {
             let folder = folder(name);
-            let mut arguments = arguments(suite, minor, &folder);
+            let mut arguments = arguments(suite, minor, graphics, &folder);
             // Far above the work of a driver, and below the limit of a run.
             arguments.extend(["--seconds", "150"].map(str::to_owned));
-            let mut program = Program::start(target(), true, folder, &arguments, Some(device));
+            let device = Some(device);
+            let mut program = Program::start(target(), true, folder, &arguments, graphics, device);
             let file = program.folder.join("control.txt");
             let limit = Duration::from_secs(30);
             let address = program.wait("an address in control.txt", limit, || {
@@ -1674,7 +1830,7 @@ extensions=
                 report["ended_by"], "should_quit",
                 "the driver was too slow or ShouldQuit never came"
             );
-            let calls = assert_clean(&self.program.folder, code, &[]);
+            let calls = assert_clean(&self.program, code, &[]);
             (report, trace::game_session(&calls))
         }
     }
@@ -1696,7 +1852,7 @@ extensions=
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn visible_gated_default() {
-        let mut driver = Driver::start("visible_gated_default", "visible-gated", 64, DEVICE);
+        let mut driver = Driver::start("visible_gated_default", "visible-gated", 64, D3D11, DEVICE);
         driver.wait_for_frames(100);
         let (report, _) = driver.close();
         let changes = report["samples"]["visible_changes"].as_array().unwrap();
@@ -1708,7 +1864,7 @@ extensions=
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn visible_gated_hidden() {
-        let mut driver = Driver::start("visible_gated_hidden", "visible-gated", 64, DEVICE);
+        let mut driver = Driver::start("visible_gated_hidden", "visible-gated", 64, D3D11, DEVICE);
         driver.control.limit("SYNCHRONIZED").unwrap();
         driver.wait_for_session("SYNCHRONIZED", |session| session["state"] == "SYNCHRONIZED");
         std::thread::sleep(HOLD);
@@ -1724,7 +1880,13 @@ extensions=
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn visible_gated_interrupted() {
-        let mut driver = Driver::start("visible_gated_interrupted", "visible-gated", 64, DEVICE);
+        let mut driver = Driver::start(
+            "visible_gated_interrupted",
+            "visible-gated",
+            64,
+            D3D11,
+            DEVICE,
+        );
         driver.stop_three_times();
         driver.wait_for_frames(100);
         let (report, game) = driver.close();
@@ -1736,7 +1898,13 @@ extensions=
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn always_sending_interrupted() {
-        let mut driver = Driver::start("always_sending_interrupted", "always-sending", 64, DEVICE);
+        let mut driver = Driver::start(
+            "always_sending_interrupted",
+            "always-sending",
+            64,
+            D3D11,
+            DEVICE,
+        );
         driver.stop_three_times();
         let (report, game) = driver.close();
         assert_starts(&game, 4);
@@ -1824,7 +1992,7 @@ extensions=
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn poses_and_picture() {
-        let driver = Driver::start("poses_and_picture", "follow", 64, DEVICE);
+        let driver = Driver::start("poses_and_picture", "follow", 64, D3D11, DEVICE);
 
         // Still poses
         let line = driver.script(&format!(
@@ -1992,7 +2160,7 @@ extensions=
                 },
             ),
         ];
-        let mut driver = Driver::start("controls", "follow", 64, DEVICE);
+        let mut driver = Driver::start("controls", "follow", 64, D3D11, DEVICE);
         let assert_inputs = |line: &Value, hands: [Option<Hand>; 2]| {
             if let Err(text) = judge::inputs(&line["input"], hands) {
                 panic!("{hands:?}: {text}");
@@ -2078,7 +2246,7 @@ extensions=
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn vibration() {
-        let mut driver = Driver::start("vibration", "vibrate", 64, DEVICE);
+        let mut driver = Driver::start("vibration", "vibrate", 64, D3D11, DEVICE);
         driver.wait_for_session("the end of the clip", |session| {
             let right = &session["haptics"][1];
             let last = right["history"].as_array().and_then(|list| list.last());
@@ -2102,7 +2270,7 @@ extensions=
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn recenter() {
-        let driver = Driver::start("recenter", "follow", 64, DEVICE);
+        let driver = Driver::start("recenter", "follow", 64, D3D11, DEVICE);
         // `origin` is the origin of the game in STAGE, where the numbers of the user are.
         let assert_seen = |line: &Value, origin: judge::Pose| {
             let user = driver.user();
@@ -2157,7 +2325,12 @@ extensions=
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn room() {
-        let driver = Driver::start("room", "room", 64, DEVICE);
+        run_room("room", D3D11);
+    }
+
+    #[track_caller]
+    pub fn run_room(name: &str, graphics: Graphics) {
+        let driver = Driver::start(name, "room", 64, graphics, DEVICE);
         let bmp = driver.control.eyes().unwrap();
         fs::write(driver.program.folder.join("eyes.bmp"), &bmp).unwrap();
         // Nothing moves, so the sample of the last frame also belongs to this picture.
@@ -2181,7 +2354,7 @@ right_eye_yaw=-5
 "
         );
         let name = format!(r"uneven_eyes\minor_{minor}");
-        let driver = Driver::start(&name, "follow", minor, &device);
+        let driver = Driver::start(&name, "follow", minor, D3D11, &device);
         driver.script("frames(3);");
         // Minor 64 only: older SDKs cannot tell the game that an eye is turned.
         if minor == 64 {
@@ -2229,5 +2402,127 @@ right_eye_yaw=-5
         });
         // Upright, mirrored, and contains the turned view of each eye.
         assert_fovs(&uneven(16), optics::default_eye_fov(raw, rotations, 16));
+    }
+}
+
+/// The suites in the other graphics APIs. CI runs the tests of each API on a machine of its own.
+#[cfg(windows)]
+mod graphics {
+    use crate::judge;
+    use crate::run::{Graphics, target};
+    use crate::xr::{PLAY_AREA, core, run_picture, run_room};
+
+    const D3D12: Graphics = Graphics {
+        option: "d3d12",
+        environment: &[],
+        way: None,
+    };
+
+    const OPENGL: Graphics = Graphics {
+        option: "opengl",
+        environment: &[
+            ("GALLIUM_DRIVER", "d3d12"),
+            // Mesa 26.3.3 takes D3D12_FENCE_VALUE_EXT for a constant of this extension, because
+            // both have the same value, and refuses it when the extension is missing.
+            ("MESA_EXTENSION_OVERRIDE", "+GL_NV_timeline_semaphore"),
+        ],
+        way: Some(("OpenGL", true)),
+    };
+
+    /// A driver that cannot share and does not know the LUID of its adapter.
+    const OPENGL_WITHOUT_SHARING: Graphics = Graphics {
+        environment: &[("GALLIUM_DRIVER", "llvmpipe")],
+        way: Some(("OpenGL", false)),
+        ..OPENGL
+    };
+
+    const VULKAN: Graphics = Graphics {
+        option: "vulkan",
+        environment: &[],
+        way: Some(("Vulkan", true)),
+    };
+
+    const VULKAN_WITHOUT_EXTENSIONS: Graphics = Graphics {
+        option: "vulkan-no-extensions",
+        way: Some(("Vulkan", false)),
+        ..VULKAN
+    };
+
+    /// The driver says what it does not take, so a format that is tested here could go missing
+    /// unseen. This one has every format but the two that no card has.
+    #[track_caller]
+    fn vulkan_formats(name: &str, graphics: Graphics) {
+        let report = run_picture(name, 64, graphics);
+        let expected = ["textures: B8G8R8X8_UNORM", "textures: B8G8R8X8_UNORM_SRGB"];
+        assert_eq!(judge::refused(&report), expected);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn d3d12_core() {
+        core("d3d12_core", target(), 64, D3D12, 90.0, PLAY_AREA);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn d3d12_picture() {
+        run_picture("d3d12_picture", 64, D3D12);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn d3d12_room() {
+        run_room("d3d12_room", D3D12);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
+    fn opengl_core() {
+        core("opengl_core", target(), 64, OPENGL, 90.0, PLAY_AREA);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
+    fn opengl_picture() {
+        run_picture("opengl_picture", 64, OPENGL);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
+    fn opengl_room() {
+        run_room("opengl_room", OPENGL);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
+    fn opengl_picture_through_memory() {
+        run_picture("opengl_picture_through_memory", 64, OPENGL_WITHOUT_SHARING);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
+    fn vulkan_core() {
+        core("vulkan_core", target(), 64, VULKAN, 90.0, PLAY_AREA);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
+    fn vulkan_picture() {
+        vulkan_formats("vulkan_picture", VULKAN);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
+    fn vulkan_room() {
+        run_room("vulkan_room", VULKAN);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
+    fn vulkan_picture_without_extensions() {
+        vulkan_formats(
+            "vulkan_picture_without_extensions",
+            VULKAN_WITHOUT_EXTENSIONS,
+        );
     }
 }

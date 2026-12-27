@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 oxivr-core = { path = "crates/oxivr-core" }
 oxivr-inject = { path = "crates/oxivr-inject" }
+ash = { version = "0.38", default-features = false, features = ["std"] }
 minhook = "0.9.0"
 openxr-sys = "0.15.0"
 serde_json = "1"
@@ -21,8 +22,11 @@ windows = { version = "0.101.0", features = [
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D12",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_OpenGL",
     "Win32_Media",
     "Win32_Media_Audio",
     "Win32_Security",
@@ -44,6 +48,7 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Variant",
     "Win32_UI_Input_XboxController",
     "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [workspace.lints.rust]

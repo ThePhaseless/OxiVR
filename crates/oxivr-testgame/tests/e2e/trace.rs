@@ -160,10 +160,11 @@ pub fn named<'a>(calls: &'a [Call], name: &'a str) -> impl Iterator<Item = &'a C
         .filter(move |call| call.name == name && call.succeeded())
 }
 
-/// The calls with the session of the second `xrCreateSession`; the first one is the probe. Only
-/// for a run with one LibOVR session. Empty before that session exists.
+/// The calls with the last session. A Direct3D 11 game gets a second one on its own device; the
+/// games of the other APIs stay in the first one, the probe. Only for a run with one LibOVR
+/// session, and for a Direct3D 11 game only after its first texture.
 pub fn game_session(calls: &[Call]) -> Vec<Call> {
-    let game = sessions(calls).get(1).copied();
+    let game = sessions(calls).last().copied();
     calls
         .iter()
         .filter(|call| game.is_some() && call.session() == game)
@@ -749,15 +750,18 @@ mod tests {
     }
 
     #[test]
-    fn game_session_is_the_second_one() {
+    fn game_session_is_the_last_one() {
         let all = calls(&good());
         let game = game_session(&all);
         assert!(game.iter().all(|call| call.session() == Some(5)));
         assert_eq!(shown(&game).len(), 3);
         assert_eq!(named(&game, "xrEndSession").count(), 2);
         assert_eq!(begins_without_picture(&game), Vec::<String>::new());
-        let probe_only = &all[..12];
-        assert_eq!(game_session(probe_only), []);
+        assert_eq!(game_session(&all[..5]), []);
+        // A game without Direct3D 11 stays in the first session.
+        let end = at(&good(), "xrDestroySession", 0);
+        let only = game_session(&all[..=end]);
+        assert!(!only.is_empty() && only.iter().all(|call| call.session() == Some(3)));
 
         let mut steps = good();
         let last = at(&steps, "xrEndFrame", 3);

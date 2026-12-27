@@ -1,21 +1,20 @@
 # Różnice między OxiVR a oprogramowaniem Mety
 
-Stan: etap 3. Punktem odniesienia jest biblioteka Mety w wersji 210, opisana w [zachowanie-libovr.md](zachowanie-libovr.md). Etapy M1–M8 opisuje [plan-etap-1.md](plan-etap-1.md), a etapy 2 i 3 dokładniej [plan-etap-2.md](plan-etap-2.md) i [plan-etap-3.md](plan-etap-3.md).
+Stan: etap 4. Punktem odniesienia jest biblioteka Mety w wersji 210, opisana w [zachowanie-libovr.md](zachowanie-libovr.md). Etapy M1–M8 opisuje [plan-etap-1.md](plan-etap-1.md), a etapy 2–4 dokładniej [plan-etap-2.md](plan-etap-2.md), [plan-etap-3.md](plan-etap-3.md) i [plan-etap-4.md](plan-etap-4.md).
 
 Kolumna „Do kiedy” mówi, co dalej z różnicą:
 
-- **M4, M5**: ten etap ją usuwa albo rozstrzyga.
+- **M5**: ten etap ją usuwa albo rozstrzyga.
 - **etap nieustalony**: plan nie mówi, kiedy się nią zajmiemy.
 - **stała**: zostaje, bo tak wybraliśmy albo OpenXR nie daje innej możliwości.
 - **oryginał nieznany**: nie wiemy, co robi biblioteka Mety, więc przyjęliśmy bezpieczne zachowanie. Zmienimy je, gdy poznamy oryginał.
 
 ## Czego jeszcze nie ma
 
-23 funkcje zwracają -1009 z tekstem „is not supported” i zostawiają wpis w dzienniku. Mówią o nich trzy pierwsze wiersze tabeli.
+9 funkcji zwraca -1009 z tekstem „is not supported” i zostawia wpis w dzienniku. O siedmiu mówią dwa pierwsze wiersze tabeli. Pozostałe dwie, `ovr_EnumerateInstanceExtensionProperties` i `ovr_GetInstanceProcAddr`, dają -1009 także w oryginale, więc nie są różnicą.
 
 | Różnica | Do kiedy |
 |---|---|
-| Tekstury i podgląd na monitorze w OpenGL i Vulkan (16 funkcji). Kolejka Direct3D 12 w `ovr_CreateTextureSwapChainDX` i w funkcjach podglądu też daje -1009. | M4 |
 | `ovr_SetExternalCameraProperties` z poprawnymi argumentami. Oryginał wysyła ustawienia kamery do swojej usługi. | etap nieustalony |
 | Dłonie bez kontrolerów (`ovr_GetCurrentHandInputState`, `ovr_GetHandPose`, `ovr_GetHandSkeleton`, `ovr_GetHandMesh`) i funkcje wewnętrzne `ovr_Lookup` i `ovr_QueryDistortion`. Funkcje dłoni dają -1009 także w oryginale, gdy gogle nie są połączone przez Link. | etap nieustalony |
 | `ovr_SetClientColorDesc` sprawdza argumenty i zwraca 0, ale niczego nie zmienia w obrazie | stała |
@@ -109,6 +108,23 @@ Kolumna „Do kiedy” mówi, co dalej z różnicą:
 | `ovr_CommitTextureSwapChain` zwraca -6001 tylko dla tekstury statycznej, którą pokazała już jakaś klatka. Kolejka innych tekstur się nie zapełnia: dwa zatwierdzenia w jednej klatce pokazują drugie z nich. | stała |
 
 To nie jest różnica: tekstura głębi z flagą `DepthStencil` nie ma ustalonego formatu (jest „typeless”) i u nas, i u Mety. Gra musi podać format, gdy tworzy widok głębi. Pusty opis widoku nie działa w żadnej z bibliotek.
+
+## Direct3D 12, OpenGL i Vulkan
+
+| Różnica | Do kiedy |
+|---|---|
+| Obraz gry w Direct3D 12, OpenGL i Vulkan jest raz na klatkę kopiowany na karcie do naszych tekstur. W oryginale gra rysuje od razu w teksturach biblioteki. | stała |
+| Gdy sterownik OpenGL lub Vulkan nie potrafi udostępnić jednej tekstury albo wszystkich, ich obraz idzie przez pamięć komputera. To działa wolniej, a powód jest w dzienniku. Oryginał odrzuca taką grę. | stała |
+| Pierwsze użycie OpenGL lub Vulkana sprawdza raz, czy działa wspólna synchronizacja z Direct3D 11. Przy zepsutym sterowniku trwa to do 5 s. | stała |
+| Błąd przy kopiowaniu obrazu do podglądu gry w Direct3D 12, OpenGL lub Vulkan nie psuje klatki. Gogle mają już swój obraz, podgląd zostaje przy ostatnim, a błąd jest w dzienniku. | oryginał nieznany |
+| Gra w Vulkanie na innej karcie niż ta, do której podłączone są gogle, działa przez pamięć komputera albo wcale, zależnie od sterownika. Oryginał daje -1009 lub -1015. | stała |
+| Bez bieżącego kontekstu OpenGL utworzenie tekstury i klatka z nowym obrazem dają -3000, a usuwanie pomija sprzątanie w OpenGL. Oryginał zamyka grę. | stała |
+| Stan OpenGL po naszych wywołaniach jest zawsze taki jak przed nimi. Oryginał na kartach AMD zostawia go zmienionego. | stała |
+| Tekstura OpenGL lub Vulkan ma dokładnie taki format i tyle próbek, ile chciała gra. Gdy sterownik Vulkan ich nie ma, gra dostaje -1009. Oryginał na kartach AMD podaje dla części tekstur 1 próbkę i format D32 oraz gubi szablon („stencil”) lub kanał alfa. | stała |
+| Tekstury sześcienne w Vulkanie pozwalają utworzyć widok sześcienny. Oryginał nie ustawia potrzebnej do tego flagi. | stała |
+| Funkcja, która pobiera teksturę dla innego API niż to, w którym powstała, daje -1005. Oryginał zamyka grę albo daje teksturę, z której gra nie może skorzystać. | stała |
+| `ovr_SetSynchronizationQueueVk` można wywołać przed `ovr_GetSessionPhysicalDeviceVk`. Oryginał zamyka wtedy grę. | stała |
+| Z głębi z wieloma próbkami na piksel pokazujemy jedną próbkę | oryginał nieznany |
 
 ## Warstwy
 

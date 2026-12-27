@@ -1,4 +1,4 @@
-//! Draws the layers of a frame into one picture per eye, on the device of the game.
+//! Draws the layers of a frame into one picture per eye, on the device of the OpenXR session.
 //!
 //! `oxivr_core::compose` decides what each draw shows; `compose.hlsl` does it.
 #![cfg(windows)]
@@ -8,7 +8,8 @@ use std::time::Instant;
 
 use oxivr_core::abi::*;
 use oxivr_core::compose::{
-    Constants, DISTANCE_DEPTH, DISTANCE_DEPTH_MS, Draw, KIND_CUBE, View as EyeView,
+    Constants, DISTANCE_DEPTH, DISTANCE_DEPTH_24, DISTANCE_DEPTH_MS, Draw, KIND_CUBE,
+    View as EyeView,
 };
 use oxivr_core::textures::TexturePlan;
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_IEEE_STRICTNESS, D3DCompile};
@@ -36,6 +37,8 @@ pub struct Source {
     pub depth: Option<ID3D11ShaderResourceView>,
     /// A `TEXTURE2DMSARRAY` view, in place of `depth`.
     pub depth_ms: Option<ID3D11ShaderResourceView>,
+    /// A `TEXTURE2DARRAY` view of integers, in place of `depth`. The low 24 bits are the depth.
+    pub depth_24: Option<ID3D11ShaderResourceView>,
 }
 
 /// Where a picture goes.
@@ -49,7 +52,8 @@ pub struct Target<'a> {
 
 /// Fills the private texture of a chain, see `TexturePlan::copy`.
 pub struct Copy {
-    pub from: ID3D11Texture2D,
+    /// One texture with a slice for each face, or one texture for each face.
+    pub from: Vec<ID3D11Texture2D>,
     pub to: ID3D11Texture2D,
     /// All mips of `to`.
     pub view: ID3D11ShaderResourceView,
@@ -303,19 +307,28 @@ impl Painter<'_> {
         } = copy;
         let (mut source, mut target) = Default::default();
         unsafe {
-            from.GetDesc(&mut source);
+            from[0].GetDesc(&mut source);
             to.GetDesc(&mut target);
         }
         let slices = if plan.cube { 6 } else { 1 };
+        // The others are made below.
+        let levels = if plan.auto_mips { 1 } else { target.MipLevels };
         for slice in 0..slices {
-            // Mip 0 of the slice.
-            let (from_index, to_index) = (slice * source.MipLevels, slice * target.MipLevels);
-            unsafe {
-                if source.SampleDesc.Count > 1 {
-                    let format = DXGI_FORMAT(plan.view_format as i32);
-                    context.ResolveSubresource(to, to_index, from, from_index, format);
-                } else {
-                    context.CopySubresourceRegion(to, to_index, 0, 0, 0, from, from_index, None);
+            let (from, from_slice) = match &from[..] {
+                [from] => (from, slice),
+                faces => (&faces[slice as usize], 0),
+            };
+            for level in 0..levels {
+                let from_index = from_slice * source.MipLevels + level;
+                let to_index = slice * target.MipLevels + level;
+                unsafe {
+                    if source.SampleDesc.Count > 1 {
+                        let format = DXGI_FORMAT(plan.view_format as i32);
+                        context.ResolveSubresource(to, to_index, from, from_index, format);
+                    } else {
+                        context
+                            .CopySubresourceRegion(to, to_index, 0, 0, 0, from, from_index, None);
+                    }
                 }
             }
         }
@@ -372,6 +385,9 @@ impl Painter<'_> {
             if constants.distance_from == DISTANCE_DEPTH && source.depth_ms.is_some() {
                 constants.distance_from = DISTANCE_DEPTH_MS;
             }
+            if constants.distance_from == DISTANCE_DEPTH && source.depth_24.is_some() {
+                constants.distance_from = DISTANCE_DEPTH_24;
+            }
             let picture = if constants.kind == KIND_CUBE {
                 &source.cube
             } else {
@@ -386,7 +402,13 @@ impl Painter<'_> {
             } else {
                 &self.0.trilinear
             };
-            let views = [&source.flat, &source.cube, &source.depth, &source.depth_ms];
+            let views = [
+                &source.flat,
+                &source.cube,
+                &source.depth,
+                &source.depth_ms,
+                &source.depth_24,
+            ];
             unsafe {
                 context.PSSetShaderResources(0, Some(&views.map(Option::clone)));
                 context.PSSetSamplers(0, Some(&[Some(sampler.clone())]));
@@ -452,7 +474,6 @@ pub fn depth_view(device: &ID3D11Device, size: Sizei) -> Result<ID3D11DepthStenc
 mod tests {
     use oxivr_core::compose::*;
     use oxivr_core::textures::{self, plan};
-    use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
 
@@ -495,20 +516,7 @@ mod tests {
         }
 
         fn with_flags(flags: D3D11_CREATE_DEVICE_FLAG) -> Self {
-            let device = create("D3D11CreateDevice", |out| unsafe {
-                D3D11CreateDevice(
-                    None,
-                    D3D_DRIVER_TYPE_WARP,
-                    HMODULE::default(),
-                    flags,
-                    Some(&[D3D_FEATURE_LEVEL_11_0]),
-                    D3D11_SDK_VERSION,
-                    out,
-                    None,
-                    None,
-                )
-            })
-            .unwrap();
+            let device = crate::d3d11::warp(flags);
             crate::d3d11::protect(&device);
             Self {
                 context: unsafe { device.GetImmediateContext() }.unwrap(),
@@ -980,19 +988,27 @@ mod tests {
     #[test]
     fn layers_hide_each_other_by_distance() {
         let gpu = Gpu::new();
-        for samples in [1, 4] {
-            let (_, view) = gpu.depth(samples, 0.05);
-            let with_depth = |color| {
-                let (depth, depth_ms) = if samples == 1 {
-                    (view.clone(), None)
-                } else {
-                    (None, view.clone())
-                };
-                Source {
-                    depth,
-                    depth_ms,
-                    ..gpu.solid(color)
-                }
+        // 24 bits of 0.05 below the stencil bits, which must not count.
+        let raw = ((0.05 * 16777215.0) as u32 | 0xAB00_0000).to_le_bytes();
+        let depth_24 = gpu.flat(DXGI_FORMAT_R32_UINT, [SIZE; 2], |_, _| raw).flat;
+        let depths = [
+            Source {
+                depth: gpu.depth(1, 0.05).1,
+                ..Default::default()
+            },
+            Source {
+                depth_ms: gpu.depth(4, 0.05).1,
+                ..Default::default()
+            },
+            Source {
+                depth_24,
+                ..Default::default()
+            },
+        ];
+        for depth in depths {
+            let with_depth = |color| Source {
+                flat: gpu.solid(color).flat,
+                ..depth.clone()
             };
             // The scene is red and 2 m away, the panel is green.
             let sources = [with_depth(RED), gpu.solid(GREEN)];
@@ -1133,16 +1149,16 @@ mod tests {
             bind_flags: TEXTURE_BIND_RENDER_TARGET,
             ..Default::default()
         };
-        let copied = |from: &ID3D11Texture2D, desc: &TextureSwapChainDesc, dimension| {
+        let copied = |from: &[ID3D11Texture2D], desc: &TextureSwapChainDesc, dimension| {
             let plan = plan(Some(desc)).unwrap();
             let to = gpu.texture(&D3D11_TEXTURE2D_DESC {
-                MipLevels: 0,
+                MipLevels: if plan.auto_mips { 0 } else { plan.mips },
                 ArraySize: plan.array_size,
                 MiscFlags: plan.misc_flags | textures::D3D11_RESOURCE_MISC_GENERATE_MIPS,
                 ..color_desc(format, [16, 16])
             });
             let copy = Copy {
-                from: from.clone(),
+                from: from.to_vec(),
                 view: gpu.view(&to, format, dimension).unwrap(),
                 to,
                 plan,
@@ -1163,7 +1179,7 @@ mod tests {
             gpu.context
                 .ClearRenderTargetView(&gpu.target(&from), &green)
         };
-        let to = copied(&from, &desc, D3D_SRV_DIMENSION_TEXTURE2DARRAY);
+        let to = copied(&[from], &desc, D3D_SRV_DIMENSION_TEXTURE2DARRAY);
         for mip in [0, 2] {
             assert_eq!(gpu.read(&to, mip, [16 >> mip; 2]).at([1, 1]), GREEN);
         }
@@ -1187,11 +1203,41 @@ mod tests {
         for face in 0..6 {
             gpu.upload(&from, face * 2, [16, 16], |_, _| color(face));
         }
-        let to = copied(&from, &desc, D3D_SRV_DIMENSION_TEXTURECUBEARRAY);
+        let to = copied(&[from], &desc, D3D_SRV_DIMENSION_TEXTURECUBEARRAY);
         for face in 0..6 {
             for mip in [0, 2] {
                 let picture = gpu.read(&to, face * 5 + mip, [16 >> mip; 2]);
                 assert_eq!(picture.at([1, 1]), color(face), "face {face} mip {mip}");
+            }
+        }
+
+        // The faces of a game in another graphics API come as one texture each, with its own mips.
+        let desc = TextureSwapChainDesc {
+            misc_flags: 0,
+            ..desc
+        };
+        let color = |face: u32, mip: u32| [40 * face as u8, 100 * mip as u8, 255, 255];
+        let faces: Vec<_> = (0..6)
+            .map(|face| {
+                let texture = gpu.texture(&D3D11_TEXTURE2D_DESC {
+                    MipLevels: 2,
+                    ..color_desc(format, [16, 16])
+                });
+                for mip in 0..2 {
+                    gpu.upload(&texture, mip, [16 >> mip; 2], |_, _| color(face, mip));
+                }
+                texture
+            })
+            .collect();
+        let to = copied(&faces, &desc, D3D_SRV_DIMENSION_TEXTURECUBEARRAY);
+        for face in 0..6 {
+            for mip in 0..2 {
+                let picture = gpu.read(&to, face * 2 + mip, [16 >> mip; 2]);
+                assert_eq!(
+                    picture.at([1, 1]),
+                    color(face, mip),
+                    "face {face} mip {mip}"
+                );
             }
         }
     }

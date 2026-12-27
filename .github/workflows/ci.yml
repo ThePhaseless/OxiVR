@@ -68,6 +68,33 @@ jobs:
           path: xrmimic-dist
           key: ${{ steps.xrmimic.outputs.cache-primary-key }}
       - run: ./ci/setup-windows.ps1 -Target target/debug -XRMimic xrmimic-dist
+
+      # Cargo alone knows where the test program is, so it is asked and the copy gets a fixed name.
+      - name: Collect the programs for the other graphics APIs
+        run: |
+          $lines = cargo test -p oxivr-testgame --test e2e --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $programs = @($lines | ConvertFrom-Json | Where-Object {
+              $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'e2e' -and $_.executable
+            } | ForEach-Object { $_.executable })
+          if ($programs.Count -ne 1) { throw "expected one program of the test e2e, got: $programs" }
+          Copy-Item $programs[0] target/debug/e2e.exe
+          foreach ($file in 'target/debug/oxivr.dll', 'target/debug/oxivr-launch.exe',
+              'target/debug/oxivr-testgame.exe', 'target/debug/e2e.exe', 'xrmimic-dist/xrmimic_runtime.dll') {
+            if (-not (Test-Path $file)) { throw "$file is missing" }
+          }
+      - name: Programs for the other graphics APIs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-programs
+          if-no-files-found: error
+          path: |
+            target/debug/oxivr.dll
+            target/debug/oxivr-launch.exe
+            target/debug/oxivr-testgame.exe
+            target/debug/e2e.exe
+            xrmimic-dist
+
       - name: OpenXR tests
         run: 'cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 xr::'
 
@@ -82,5 +109,47 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e
+          if-no-files-found: ignore
+          path: target/debug/e2e/runs
+
+  # Each API has a machine of its own, so no Direct3D 11 test meets the opengl32.dll of Mesa.
+  graphics:
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: d3d12, setup: '' }
+          - { api: opengl, setup: '-Mesa opengl' }
+          - { api: vulkan, setup: '-Mesa vulkan' }
+    name: graphics ${{ matrix.api }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Into the workspace: the test program knows the path of the test game from its build.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-programs
+          path: .
+      - run: ./ci/setup-windows.ps1 -Target target/debug -XRMimic xrmimic-dist ${{ matrix.setup }}
+      - name: OpenXR tests
+        run: |
+          # A run without any test would end with success.
+          $tests = ./target/debug/e2e.exe --list --ignored graphics::${{ matrix.api }}_
+          if (-not ($tests -match ': test$')) { throw 'e2e.exe has no test for ${{ matrix.api }}' }
+          ./target/debug/e2e.exe --ignored --test-threads=1 graphics::${{ matrix.api }}_
+
+      # Beside the reports, because one artifact cannot hold files of two drives.
+      - name: Collect the logs of OxiVR
+        if: always()
+        run: |
+          $logs = "$env:LOCALAPPDATA/OxiVR/logs"
+          if (Test-Path $logs) { Copy-Item -Recurse $logs (New-Item -ItemType Directory -Force target/debug/e2e/runs) }
+      - name: Reports, traces, logs and pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-${{ matrix.api }}
           if-no-files-found: ignore
           path: target/debug/e2e/runs

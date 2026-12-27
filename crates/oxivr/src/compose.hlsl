@@ -25,6 +25,7 @@ Texture2DArray<float4> picture : register(t0);
 TextureCubeArray<float4> cube : register(t1);
 Texture2DArray<float> depth : register(t2);
 Texture2DMSArray<float> depth_ms : register(t3);
+Texture2DArray<uint> depth_24 : register(t4); // the upper 8 bits are not depth
 SamplerState sampling : register(s0);
 
 struct Pixel {
@@ -105,7 +106,7 @@ float4 ps_main(Pixel p, out float out_depth : SV_Depth) : SV_Target {
     float edge = min(min(place.x, 1 - place.x), min(place.y, 1 - place.y));
     color = saturate(color) * saturate(500 * edge);
 
-    if (distance_from == 1 || distance_from == 2) {
+    if (distance_from == 1 || distance_from == 2 || distance_from == 5) {
         float2 at = depth_rect.xy + place * depth_rect.zw;
         if (bottom_left) at.y = 1 - at.y;
         uint w, h, n, s;
@@ -113,9 +114,12 @@ float4 ps_main(Pixel p, out float out_depth : SV_Depth) : SV_Target {
         if (distance_from == 1) {
             depth.GetDimensions(w, h, n);
             z = depth.Load(int4(at * float2(w, h), 0, 0));
-        } else {
+        } else if (distance_from == 2) {
             depth_ms.GetDimensions(w, h, n, s);
             z = depth_ms.Load(int3(at * float2(w, h), 0), 0);
+        } else {
+            depth_24.GetDimensions(w, h, n);
+            z = (depth_24.Load(int4(at * float2(w, h), 0, 0)) & 0xFFFFFF) / 16777215.0;
         }
         t = projection.y / (projection.x - projection.z * z) * projection.w / -d.z;
     }

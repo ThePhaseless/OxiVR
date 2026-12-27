@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicI64, AtomicPtr, Ordering};
 use oxivr_core::abi::*;
 use serde_json::json;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, WAIT_OBJECT_0};
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
     WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_UI_NONE, WinVerifyTrust,
@@ -22,10 +21,11 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenEventW, OpenProcessToken, SYNCHRONIZATION_SYNCHRONIZE,
     WaitForSingleObject,
 };
-use windows::core::{GUID, HSTRING, Interface, PCSTR, PCWSTR, w};
+use windows::core::{GUID, HSTRING, PCSTR, PCWSTR, w};
 
-use crate::d3d11::{GREEN, Gpu, RED, WHITE};
+use crate::graphics::{GREEN, Gpu, Picture, RED, Texture, WHITE};
 use crate::math;
+use crate::options::Graphics;
 use crate::report::Report;
 
 /// The one library file name a 64-bit game asks for.
@@ -39,11 +39,16 @@ pub type FnHybridFunction = unsafe extern "C" fn(Session) -> OvrResult;
 macro_rules! api {
     ($($field:ident: $function:ident = $name:literal,)*) => {
         /// The functions this game calls.
-        pub struct Api { $(pub $field: $function,)* }
+        pub struct Api {
+            /// What the option `--graphics` chose for the whole run.
+            pub graphics: Graphics,
+            $(pub $field: $function,)*
+        }
 
         impl Api {
-            unsafe fn load(module: HMODULE) -> Result<Self, String> {
+            unsafe fn load(module: HMODULE, graphics: Graphics) -> Result<Self, String> {
                 Ok(Self {
+                    graphics,
                     $($field: {
                         let name = PCSTR(concat!($name, "\0").as_ptr());
                         let address = unsafe { GetProcAddress(module, name) }.ok_or($name)?;
@@ -123,6 +128,20 @@ api! {
     create_mirror: FnCreateMirrorTextureWithOptionsDX = "ovr_CreateMirrorTextureWithOptionsDX",
     get_mirror_buffer: FnGetMirrorTextureBufferDX = "ovr_GetMirrorTextureBufferDX",
     destroy_mirror: FnDestroyMirrorTexture = "ovr_DestroyMirrorTexture",
+    create_chain_gl: FnCreateTextureSwapChainGL = "ovr_CreateTextureSwapChainGL",
+    get_chain_buffer_gl: FnGetTextureSwapChainBufferGL = "ovr_GetTextureSwapChainBufferGL",
+    create_mirror_old_gl: FnCreateMirrorTextureGL = "ovr_CreateMirrorTextureGL",
+    create_mirror_gl: FnCreateMirrorTextureWithOptionsGL = "ovr_CreateMirrorTextureWithOptionsGL",
+    get_mirror_buffer_gl: FnGetMirrorTextureBufferGL = "ovr_GetMirrorTextureBufferGL",
+    get_instance_extensions_vk: FnGetInstanceExtensionsVk = "ovr_GetInstanceExtensionsVk",
+    get_device_extensions_vk: FnGetDeviceExtensionsVk = "ovr_GetDeviceExtensionsVk",
+    get_physical_device_vk: FnGetSessionPhysicalDeviceVk = "ovr_GetSessionPhysicalDeviceVk",
+    set_queue_vk: FnSetSynchronizationQueueVk = "ovr_SetSynchronizationQueueVk",
+    set_queue_misspelt_vk: FnSetSynchronizationQueueVk = "ovr_SetSynchonizationQueueVk",
+    create_chain_vk: FnCreateTextureSwapChainVk = "ovr_CreateTextureSwapChainVk",
+    get_chain_buffer_vk: FnGetTextureSwapChainBufferVk = "ovr_GetTextureSwapChainBufferVk",
+    create_mirror_vk: FnCreateMirrorTextureWithOptionsVk = "ovr_CreateMirrorTextureWithOptionsVk",
+    get_mirror_buffer_vk: FnGetMirrorTextureBufferVk = "ovr_GetMirrorTextureBufferVk",
     get_fov_stencil: FnGetFovStencil = "ovr_GetFovStencil",
     get_viewport_stencil: FnGetViewportStencil = "ovr_GetViewportStencil",
     is_extension_supported: FnIsExtensionSupported = "ovr_IsExtensionSupported",
@@ -236,9 +255,9 @@ pub struct Library {
 }
 
 /// Finds and loads the library like the loader inside a game. `None`: the report says why.
-pub fn open(check_signature: bool, report: &mut Report) -> Option<Library> {
+pub fn open(check_signature: bool, graphics: Graphics, report: &mut Report) -> Option<Library> {
     report.group = "library";
-    match load(check_signature, report) {
+    match load(check_signature, graphics, report) {
         Ok(library) => {
             report.equal("loads with all functions", SUCCESS, SUCCESS);
             Some(library)
@@ -255,7 +274,11 @@ pub fn open(check_signature: bool, report: &mut Report) -> Option<Library> {
     }
 }
 
-fn load(check_signature: bool, report: &mut Report) -> Result<Library, (OvrResult, String)> {
+fn load(
+    check_signature: bool,
+    graphics: Graphics,
+    report: &mut Report,
+) -> Result<Library, (OvrResult, String)> {
     let asked = folder()
         .map_err(|text| (ERROR_LIB_LOAD, text))?
         .join(FILE_NAME);
@@ -278,7 +301,7 @@ fn load(check_signature: bool, report: &mut Report) -> Result<Library, (OvrResul
         let text = format!("{path} lacks {} functions, first {first}", missing.len());
         return Err((ERROR_LIB_SYMBOLS, text));
     }
-    let api = unsafe { Api::load(module) }.map_err(|name| (ERROR_LIB_SYMBOLS, name))?;
+    let api = unsafe { Api::load(module, graphics) }.map_err(|name| (ERROR_LIB_SYMBOLS, name))?;
     // The library stays loaded until the process ends.
     let api: &'static Api = Box::leak(Box::new(api));
     let version = unsafe { CStr::from_ptr((api.get_version_string)()) }.to_string_lossy();
@@ -366,11 +389,14 @@ pub fn guid(iid: &GUID) -> Guid {
     }
 }
 
+/// What a frame returns when the game could not submit its own work. No code of LibOVR.
+const SUBMIT_FAILED: OvrResult = i32::MIN;
+
 /// An initialised library with one session and the game's own device on the headset's adapter.
 /// Dropping it destroys the session and shuts the library down.
 pub struct Game {
     pub api: &'static Api,
-    pub gpu: Gpu,
+    pub gpu: Box<dyn Gpu>,
     pub hmd: HmdDesc,
     pub minor: u32,
     /// Atomic, because a check destroys the session while another thread uses it.
@@ -385,9 +411,11 @@ impl Game {
             "ovr_Initialize",
             api.initialize_with(INIT_REQUEST_VERSION, minor),
         )?;
-        let made = api
-            .create_session()
-            .and_then(|(session, luid)| Ok((session, Gpu::new(luid)?)));
+        let made = api.create_session().and_then(|(session, luid)| {
+            let gpu = api.graphics.open(api, session, luid)?;
+            gpu.attach(api, session)?;
+            Ok((session, gpu))
+        });
         match made {
             Ok((session, gpu)) => Ok(Self {
                 api,
@@ -408,9 +436,30 @@ impl Game {
         self.session.load(Ordering::SeqCst)
     }
 
+    /// Gives the drawing to the GPU before a call that takes textures away. LibOVR protects only
+    /// work that the queue has.
+    fn submit_before_the_end(&self) {
+        if let Err(text) = self.gpu.submit() {
+            eprintln!("oxivr-testgame: {text}");
+        }
+    }
+
+    /// Gives the drawing to the GPU and then ends a frame, as LibOVR demands. The commits came
+    /// before, so every frame also proves that a commit needs no submitted work.
+    fn after_submit(&self, end_frame: impl FnOnce() -> OvrResult) -> OvrResult {
+        match self.gpu.submit() {
+            Ok(()) => end_frame(),
+            Err(text) => {
+                eprintln!("oxivr-testgame: {text}");
+                SUBMIT_FAILED
+            }
+        }
+    }
+
     pub fn destroy(&self) {
         let session = self.session.swap(null_mut(), Ordering::SeqCst);
         if !session.is_null() {
+            self.submit_before_the_end();
             unsafe { (self.api.destroy)(session) };
         }
     }
@@ -418,6 +467,7 @@ impl Game {
     /// `ovr_Shutdown` while the session lives.
     pub fn shutdown(&self) {
         self.session.store(null_mut(), Ordering::SeqCst);
+        self.submit_before_the_end();
         unsafe { (self.api.shutdown)() };
     }
 
@@ -426,7 +476,7 @@ impl Game {
         let (session, _) = self.api.create_session()?;
         self.session.store(session, Ordering::SeqCst);
         self.index.store(0, Ordering::SeqCst);
-        Ok(())
+        self.gpu.attach(self.api, session)
     }
 
     pub fn status(&self) -> (OvrResult, SessionStatus) {
@@ -515,7 +565,9 @@ impl Game {
     ) -> OvrResult {
         let scale = scale.map_or(null(), std::ptr::from_ref);
         let count = layers.len() as u32;
-        unsafe { (self.api.end_frame)(self.session(), index, scale, layers.as_ptr(), count) }
+        self.after_submit(|| unsafe {
+            (self.api.end_frame)(self.session(), index, scale, layers.as_ptr(), count)
+        })
     }
 
     pub fn submit2(&self, index: i64, layer: &Layer) -> OvrResult {
@@ -524,7 +576,17 @@ impl Game {
             scale: 1.0,
         };
         let list = [layer.header()];
-        unsafe { (self.api.submit_frame2)(self.session(), index, &scale, list.as_ptr(), 1) }
+        self.after_submit(|| unsafe {
+            (self.api.submit_frame2)(self.session(), index, &scale, list.as_ptr(), 1)
+        })
+    }
+
+    /// `ovr_SubmitFrame`, which games built with SDKs before 1.17 call.
+    pub fn submit1(&self, index: i64, layer: &Layer) -> OvrResult {
+        let list = [layer.header()];
+        self.after_submit(|| unsafe {
+            (self.api.submit_frame)(self.session(), index, null(), list.as_ptr(), 1)
+        })
     }
 
     /// Waits for and begins the next frame, and returns its index.
@@ -544,13 +606,11 @@ impl Game {
     /// The raw call, for descriptions and devices that must fail.
     pub fn try_chain(
         &self,
-        gpu: &Gpu,
+        gpu: &dyn Gpu,
         desc: &TextureSwapChainDesc,
     ) -> Result<Chain<'_>, OvrResult> {
         let mut handle = null_mut();
-        let result = unsafe {
-            (self.api.create_chain)(self.session(), gpu.device.as_raw(), desc, &mut handle)
-        };
+        let result = gpu.create_chain(self.api, self.session(), desc, &mut handle);
         if result < 0 {
             return Err(result);
         }
@@ -561,28 +621,52 @@ impl Game {
                 w: desc.width,
                 h: desc.height,
             },
+            desc: *desc,
         })
     }
 
     pub fn chain(&self, desc: &TextureSwapChainDesc) -> Result<Chain<'_>, String> {
-        self.try_chain(&self.gpu, desc).map_err(|result| {
+        self.try_chain(self.gpu.as_ref(), desc).map_err(|result| {
             let (_, text) = self.api.last_error();
-            format!("ovr_CreateTextureSwapChainDX returned {result} for {desc:?}: {text}")
+            format!("creating a texture chain returned {result} for {desc:?}: {text}")
         })
     }
 
-    /// A mirror texture from `create_mirror` or `create_mirror_dx` of [`Api`].
+    /// True when the graphics API does not take this description. The library must then give the
+    /// same code, so this also adds the test "<name> is refused".
+    pub fn refused(&self, r: &mut Report, name: &str, desc: &TextureSwapChainDesc) -> bool {
+        let Some(code) = self.gpu.refuses(desc) else {
+            return false;
+        };
+        let result = self.try_chain(self.gpu.as_ref(), desc).err();
+        r.equal(&format!("{name} is refused"), Some(code), result);
+        true
+    }
+
+    /// A mirror texture from the call with options or from the older one.
     pub fn mirror(
         &self,
-        create: FnCreateMirrorTextureWithOptionsDX,
         desc: &MirrorTextureDesc,
+        with_options: bool,
     ) -> Result<MirrorTexture<'_>, String> {
-        let mut handle = null_mut();
-        let device = self.gpu.device.as_raw();
-        self.api.ok("creating the mirror texture", unsafe {
-            create(self.session(), device, desc, &mut handle)
-        })?;
-        Ok(MirrorTexture { game: self, handle })
+        let (api, session, mut handle) = (self.api, self.session(), null_mut());
+        let result = self
+            .gpu
+            .create_mirror(api, session, desc, &mut handle, with_options)
+            .ok_or("this graphics API has no older call for a mirror texture")?;
+        api.ok("creating the mirror texture", result)?;
+        let size = Sizei {
+            w: desc.width,
+            h: desc.height,
+        };
+        Ok(MirrorTexture {
+            game: self,
+            handle,
+            desc: TextureSwapChainDesc {
+                misc_flags: desc.misc_flags,
+                ..plain(desc.format, TEXTURE_BIND_RENDER_TARGET, size)
+            },
+        })
     }
 }
 
@@ -619,6 +703,7 @@ pub struct Chain<'a> {
     /// The address, so that threads can share it. It is never followed.
     handle: usize,
     pub size: Sizei,
+    pub desc: TextureSwapChainDesc,
 }
 
 impl Chain<'_> {
@@ -626,23 +711,11 @@ impl Chain<'_> {
         self.handle as SwapChain
     }
 
-    pub fn texture(&self, index: i32) -> Result<ID3D11Texture2D, String> {
-        let api = self.game.api;
-        let mut buffer = null_mut();
-        api.ok("ovr_GetTextureSwapChainBufferDX", unsafe {
-            (api.get_chain_buffer)(
-                self.game.session(),
-                self.handle(),
-                index,
-                guid(&ID3D11Texture2D::IID),
-                &mut buffer,
-            )
-        })?;
-        if buffer.is_null() {
-            return Err("ovr_GetTextureSwapChainBufferDX succeeded without a texture".into());
-        }
-        // The call gave us one reference.
-        Ok(unsafe { ID3D11Texture2D::from_raw(buffer) })
+    pub fn texture(&self, index: i32) -> Result<Texture, String> {
+        let Game { api, gpu, .. } = self.game;
+        let (result, texture) = gpu.chain_buffer(api, self.game.session(), self.handle(), index);
+        api.ok("getting a texture of a chain", result)?;
+        texture.ok_or("getting a texture of a chain succeeded without one".into())
     }
 
     pub fn current_index(&self) -> Result<i32, String> {
@@ -660,13 +733,11 @@ impl Chain<'_> {
 
     /// Fills the current texture, draws the square when there is one, and commits.
     pub fn paint(&self, color: [f32; 4], square: Option<[i32; 4]>) -> Result<(), String> {
-        let gpu = &self.game.gpu;
+        let mut parts = vec![(None, color)];
+        parts.extend(square.map(|square| (Some(square), WHITE)));
         // Index -1 means the current texture; some games use it.
-        let view = gpu.target_view(&self.texture(-1)?)?;
-        gpu.fill(&view, color, None);
-        if square.is_some() {
-            gpu.fill(&view, WHITE, square);
-        }
+        let texture = self.texture(-1)?;
+        self.game.gpu.fill(&texture, &self.desc, &parts)?;
         self.game
             .api
             .ok("ovr_CommitTextureSwapChain", self.commit())
@@ -694,6 +765,7 @@ impl Chain<'_> {
 
 impl Drop for Chain<'_> {
     fn drop(&mut self) {
+        self.game.submit_before_the_end();
         unsafe { (self.game.api.destroy_chain)(self.game.session(), self.handle()) };
     }
 }
@@ -702,6 +774,8 @@ impl Drop for Chain<'_> {
 pub struct MirrorTexture<'a> {
     game: &'a Game,
     handle: Mirror,
+    /// The mirror as a texture with one level.
+    desc: TextureSwapChainDesc,
 }
 
 impl MirrorTexture<'_> {
@@ -709,23 +783,21 @@ impl MirrorTexture<'_> {
         self.handle
     }
 
-    pub fn texture(&self) -> Result<ID3D11Texture2D, String> {
-        let api = self.game.api;
-        let mut buffer = null_mut();
-        api.ok("ovr_GetMirrorTextureBufferDX", unsafe {
-            let iid = guid(&ID3D11Texture2D::IID);
-            (api.get_mirror_buffer)(self.game.session(), self.handle, iid, &mut buffer)
-        })?;
-        if buffer.is_null() {
-            return Err("ovr_GetMirrorTextureBufferDX succeeded without a texture".into());
-        }
-        // The call gave us one reference.
-        Ok(unsafe { ID3D11Texture2D::from_raw(buffer) })
+    pub fn texture(&self) -> Result<Texture, String> {
+        let Game { api, gpu, .. } = self.game;
+        let (result, texture) = gpu.mirror_buffer(api, self.game.session(), self.handle);
+        api.ok("getting the mirror texture", result)?;
+        texture.ok_or("getting the mirror texture succeeded without one".into())
+    }
+
+    pub fn picture(&self) -> Result<Picture, String> {
+        self.game.gpu.read_back(&self.texture()?, &self.desc)
     }
 }
 
 impl Drop for MirrorTexture<'_> {
     fn drop(&mut self) {
+        self.game.submit_before_the_end();
         unsafe { (self.game.api.destroy_mirror)(self.game.session(), self.handle) };
     }
 }

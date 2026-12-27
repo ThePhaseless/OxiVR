@@ -2,7 +2,8 @@
 
 Static analysis only, for interoperability. No Meta binary was executed. Descriptions are in our own words.
 
-Labels: **[O]** observed in code (binary + function address), **[I]** inferred from observed code, **[U]** unknown.
+Labels: **[O]** observed in code (binary + function address), **[S]** read in the public SDK headers or
+samples, **[I]** inferred from observed code, **[U]** unknown.
 Addresses are image-base addresses (0x180000000 for DLLs, 0x140000000 for the EXE).
 
 ## 0. Files
@@ -414,8 +415,10 @@ ovr_GenHapticsFromAudioData, ovr_ReleaseAudioChannelData, ovr_ReleaseHapticsClip
 Read in the code of IMPL, not measured on a running system.
 
 **Texture descriptions, D3D11** [O] 1801b2970, 1801ac910
+- The other graphics APIs use the same checks; section 12 has what they add.
+- Texture types 3 (window) and 4 (camera) -> **-1025**, before the session is looked at. [O] 18005d380, 18005e4e0, 180060b00
 - Checks, in order; each gives -1005 unless noted:
-  1. bad texture type
+  1. any other unknown texture type
   2. width or height equal to 0
   3. AllowGenerateMips without RenderTarget
   4. BC format with a bind flag; BC format with more than 1 sample
@@ -595,11 +598,15 @@ texel y = Viewport.y + SizeUp   - y' * (y<0 ? (1+WarpDown)*SizeDown : (1+WarpUp)
 - Every layer shows slice 0 of an array for both eyes, and cube 0 of a cube array.
 - AutoGenerateMips and MSAA colour: the compositor reads a private copy. It is made at EndFrame, not at commit, and only when
   the chain was committed since the last time.
+- Depth: the compositor reads D16 and D32 without extra samples directly, except on AMD cards. Every other depth chain is
+  copied into an R32_FLOAT texture first: with more than 1 sample, on AMD, and **D24S8 and D32S8 on every card**.
 - A layer shows the newest image that is committed at EndFrame. A static image keeps index 0. A second commit after a frame used
   it -> -6001. [I]
 
 **Second graphics device** [O] 1801a9720, 1801aa430
 - One use count covers all chains and the mirror. Another device or API while the count is above 0 -> -1005.
+- What is compared: D3D11 the IUnknown of the device; D3D12 the IUnknown of the **command queue**, not of its device; Vulkan the
+  VkDevice handle; OpenGL nothing, so any context counts as the same.
 - At 0 the next creation may use any device. Until then calls that need the compositor give -1004.
 
 **Mirror texture** [O] 18019a890, 1801ae9d0, SRV 140311430, 1402fb640
@@ -825,3 +832,157 @@ Read in the code of IMPL, SRV and RIFT, not measured on a running system.
 | ovr_GetCurrentHandInputState, GetHandPose, GetHandSkeleton, GetHandMesh [O] 18005b480 | **-1009** on every headset without Link, output untouched |
 | ovr_InitDesktopWindow, ShowDesktopWindow, HideDesktopWindow, ShowKeyboard, ShowAvatarHands, EnableHybridRaycast, GetHybridInputFocus [O] 18007e350 | **-1006** without the undocumented init flag 0x80 |
 | ovr_Lookup [O] 18014dd70 | a failure value for an unknown name or NULL; the list is normally empty |
+
+## 12. Direct3D 12, OpenGL and Vulkan
+
+Read in the code of IMPL and SRV and in the public SDK, not measured on a running system.
+
+**Common to all** [O] 1801a6d80, 1801b2970, 1801ac910, 1801a9720
+- Behind every API the runtime works with a D3D11 device. Description checks, chain length (3, or 1 for StaticImage), index rules,
+  -6001 and -6002 therefore do not depend on the API.
+- Which object may not change while a chain or mirror lives: section 10. After the last one is gone everything is released, and
+  the next creation may use any API.
+- A device on another adapter than the headset -> **-3009**. [O] SRV 14031cc90
+- Commit only moves the index. Copies, MSAA resolves and mips wait until EndFrame or SubmitFrame and run on the game's queue or
+  context, on the thread of that call. The game has to submit its drawing before EndFrame, not before the commit. [O, S]
+- No export here looks at the requested minor version.
+
+NULL arguments give -1005 in this order; a bad session comes after them with -1002:
+
+| Export | Order |
+|---|---|
+| ovr_CreateTextureSwapChainDX | output, description, device |
+| ovr_CreateTextureSwapChainGL, ovr_CreateMirrorTextureGL, ovr_CreateMirrorTextureWithOptionsGL | output, description |
+| ovr_CreateTextureSwapChainVk, ovr_CreateMirrorTextureWithOptionsVk | **device**, output, description |
+| all buffer functions | output, chain or mirror |
+
+The output becomes NULL or 0 as soon as it is known to be there.
+
+**Buffer function of another API** [O] 18019b0a0, 18019ca40, 1801a06f0
+- The DX function on a GL or Vulkan chain succeeds for D3D11 interfaces and returns the hidden texture, which the game cannot use.
+- The GL or Vulkan function on a chain of another API reads an empty list and crashes. [I]
+- The GL or Vulkan function on a mirror of another API -> -1005.
+
+### Direct3D 12
+
+**Queue** [O] 1801b2ce0, 1801a9720
+- The pointer is asked for ID3D11Device, then for ID3D12CommandQueue. An object with neither, such as an ID3D12Device -> -1005.
+- A COMPUTE or COPY queue -> **-3006**, because the runtime builds D3D11On12 on it. [I]
+
+**Textures and states** [O] 1801ac910, 180199f30, 1801ad5a1
+- The game gets shared D3D11 textures, opened in D3D12. A failed opening -> -3000.
+- Contract: chains are handed over in PIXEL_SHADER_RESOURCE and must be back in it; the mirror is in RENDER_TARGET. [O, S]
+- In fact these textures have simultaneous access. They start in COMMON and return to it after each ExecuteCommandLists, so a
+  game that leaves another state also works. [I]
+- Depth is always typeless. R11G11B10 passes without a check of its own, although the header calls it unsupported.
+- ovr_GetTextureSwapChainBufferDX and the one for the mirror are a plain QueryInterface. A refused interface -> -1005 for a chain,
+  -3000 for the mirror. ID3D11Texture2D of a D3D12 chain is refused.
+
+**Order on the GPU** [O] 1802a0970, 1801a0950, 1801b2fd0
+- EndFrame signals a fence on the game's queue. Failure -> -1006.
+- Destroy blocks the CPU until the queue has finished everything that was executed on it. Recorded but unexecuted work is not
+  covered.
+
+### OpenGL
+
+**Context** [O] 18019b360, 1801b8a10, 1801bb480
+- The runtime never makes or switches a context. Creation, EndFrame and destruction use the one that is current on the calling
+  thread. Length, index, description and buffer need none.
+- No context at the first creation: the runtime crashes. [I]
+
+**Description** [O] 18019b360, 180062080
+- Only for type 2D, and before the device rule, these give -1005: a bind flag other than RenderTarget or DepthStencil; DX_Typeless;
+  formats 7, 8 and 9 (BGRA sRGB, BGRX, BGRX sRGB). BGRA UNORM (6) passes.
+- For a depth format the description is rewritten: MiscFlags keeps only DX_Typeless, BindFlags becomes DepthStencil.
+  ovr_GetTextureSwapChainDesc returns the new values.
+- Colour with BindFlags 0 is legal and can be rendered to. [S]
+- With AutoGenerateMips the game's texture has the levels of the description. The runtime fills them on its own side.
+
+| Texture | Target |
+|---|---|
+| 2D; the mirror | 0x0DE1 |
+| 2D array | 0x8C1A |
+| 2D with more samples | 0x9100 |
+| 2D array with more samples | 0x9102 |
+| cube | 0x8513 |
+| cube array | 0x9009 |
+
+**Picture and mirror** [O] 18019c480, 18005e9d0
+- Nothing is flipped for the game. It has to set ovrLayerFlag_TextureOriginAtBottomLeft itself.
+- The first row of the mirror is the top one, so the game flips it when it draws it. [S]
+- The mirror does not have the checks that only OpenGL chains have: DX_Typeless and BGRA sRGB pass.
+- ovr_CreateMirrorTextureGL always uses PostDistortion, like the DX call without options.
+
+**AMD cards** [O] 1802a5c80, 1802a61b0, 1802a68b0
+- MSAA and depth chains with one slice are plain GL textures that are copied at commit. ovr_GetTextureSwapChainDesc then reports
+  1 sample, and D32_FLOAT for depth. RGBA16F with samples loses its alpha, D32S8 its stencil.
+- The GL state that these copies change is not restored.
+
+### Vulkan
+
+**Extension lists** [O] 18005fb90, 18005fc90, 18007c2a0
+- Instance, 184 characters:
+
+```
+VK_KHR_surface VK_KHR_external_memory_capabilities VK_KHR_win32_surface VK_KHR_external_fence_capabilities VK_KHR_external_semaphore_capabilities VK_KHR_get_physical_device_properties2
+```
+
+- Device, 236 characters:
+
+```
+VK_KHR_swapchain VK_KHR_external_memory VK_KHR_external_memory_win32 VK_KHR_external_fence VK_KHR_external_fence_win32 VK_KHR_external_semaphore VK_KHR_external_semaphore_win32 VK_KHR_get_memory_requirements2 VK_KHR_dedicated_allocation
+```
+
+- Both work without a session and without ovr_Initialize. The instance list ignores the LUID. The device list wants the LUID of a
+  DXGI adapter, else -1005; a failure of DXGI -> -1009. This check comes first. Then:
+
+| Names | Size pointer | Result |
+|---|---|---|
+| any | NULL | -1005 |
+| NULL | valid | size = length + 1, success |
+| valid | value too small | size = length + 1, **-1016**, text untouched |
+| valid | value large enough | text with its zero byte, size = length + 1, success |
+
+**ovr_GetSessionPhysicalDeviceVk** [O] 180060130, 18019ce70. Checks, in order:
+1. NULL instance, then NULL output -> -1005
+2. the output is set to NULL
+3. bad session -> -1002
+4. a different instance from the one that this session already used -> **-3008**
+5. Vulkan or one of its functions is missing -> **-3025**
+6. the first device with the LUID of the **argument** is returned; none -> **-1010**
+
+Without this call the first chain or mirror gives -3025.
+
+**ovr_SetSynchronizationQueueVk**, also exported as ovr_SetSynchonizationQueueVk [O] 1800607b0, 18007a4e0, 18019d3d0
+- NULL queue -> -1005; bad session -> -1002; else the queue is only stored. It may change between frames, and it stays after the
+  last chain is gone.
+- Called before ovr_GetSessionPhysicalDeviceVk it crashes. [I]
+- Without a queue a chain can still be made. EndFrame then gives **-3000** with a texture layer and **-1004** without one.
+  [O] 180197950, 1802a0970
+- The runtime cannot move the images of such a chain, so they stay in UNDEFINED and not in the layout of the table below.
+  [O] 1801976d0. Setting the queue later does not change that: the game's own first barrier has to start from UNDEFINED. [I]
+- The game must not use this queue on another thread during creation, destruction and EndFrame. Commit is not in that list, and
+  neither is a queue that was set earlier.
+
+**Images** [O] 180060b00, 18019d940, 1801b2f10
+
+| Chain | Layout after creation and at EndFrame | Usage |
+|---|---|---|
+| colour | TRANSFER_SRC_OPTIMAL | 0x17 |
+| depth | DEPTH_STENCIL_ATTACHMENT_OPTIMAL | 0x27 |
+| BC | GENERAL | 0x07 |
+
+- At EndFrame the runtime records a barrier on the sync queue for every image that a layer uses. The game records none for LibOVR.
+- The mirror is made like a colour chain with one level, slice and sample. It starts in UNDEFINED, and the game moves it once to
+  TRANSFER_SRC_OPTIMAL. [O 18019f760, S]
+- sRGB formats have MUTABLE_FORMAT. `mipLevels` is the number in the description. Cubes lack CUBE_COMPATIBLE, so a cube view of
+  them is not valid Vulkan.
+- The driver is asked for every format; one that it cannot share -> **-1009**. Both BGRX formats become 24-bit colour, which no
+  current card offers. AMD cards have no 24-bit depth in Vulkan. [I]
+- A failed Vulkan call -> **-1015**. A failed creation gives the use count back.
+- On AMD cards, chains with more samples and depth chains are private images, copied at commit, with a changed description as in
+  OpenGL. [O] 1802a8020
+
+**Destroy** [O] 1801a0950, 180197c60, 1801aa430
+- It waits for the runtime's own last work on the image, not for the work of the game. Only the release of the last chain or
+  mirror waits until the sync queue is idle, and the VkDevice must still exist then.

@@ -12,14 +12,12 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_CULL_FRONT, D3D11_FILL_SOLID,
     D3D11_RASTERIZER_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11Buffer, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D32_FLOAT,
-    DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_R8G8B8A8_TYPELESS,
-};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_TYPELESS;
 use windows::core::{IUnknown, Interface};
 
 use crate::checks::{Check, Outcome, sleep_ms, start_picture};
-use crate::d3d11::{GREEN, Picture, RED, WHITE, at};
+use crate::d3d11::{self, at, texture_desc};
+use crate::graphics::{GREEN, Gpu, Picture, RED, Texture, WHITE, own};
 use crate::libovr::{Api, Chain, Game, Layer, MirrorTexture, color, guid, plain};
 use crate::math;
 use crate::report::Report;
@@ -160,7 +158,7 @@ fn on_stage(
     group: fn(&Stage, &mut Report) -> Outcome,
 ) -> Outcome {
     let game = Game::start(api, minor)?;
-    let stage = Stage::new(&game, api.create_mirror, &flat_mirror(&game))?;
+    let stage = Stage::new(&game, true, &flat_mirror(&game))?;
     stage.start()?;
     group(&stage, r)
 }
@@ -178,11 +176,7 @@ fn flat_mirror(game: &Game) -> MirrorTextureDesc {
 }
 
 impl<'a> Stage<'a> {
-    fn new(
-        game: &'a Game,
-        create: FnCreateMirrorTextureWithOptionsDX,
-        desc: &MirrorTextureDesc,
-    ) -> Result<Self, String> {
+    fn new(game: &'a Game, with_options: bool, desc: &MirrorTextureDesc) -> Result<Self, String> {
         let one_eye = desc.options & (MIRROR_LEFT_EYE_ONLY | MIRROR_RIGHT_EYE_ONLY) != 0;
         let size = Sizei {
             w: desc.width / if one_eye { 1 } else { 2 },
@@ -208,7 +202,7 @@ impl<'a> Stage<'a> {
         });
         Ok(Self {
             game,
-            mirror: game.mirror(create, desc)?,
+            mirror: game.mirror(desc, with_options)?,
             parts,
             fov,
         })
@@ -281,7 +275,7 @@ impl<'a> Stage<'a> {
     }
 
     fn picture(&self) -> Result<Picture, String> {
-        self.game.gpu.read_back(&self.mirror.texture()?)
+        self.mirror.picture()
     }
 
     /// The result of a frame with this layer. The frame then ends with a quad of the texture.
@@ -414,9 +408,8 @@ fn quad_body(chain: &Chain, pose: Posef, [x, y]: [f32; 2]) -> QuadBody {
 
 /// Draws the rectangles on a transparent ground and commits.
 fn paint(game: &Game, chain: &Chain, parts: &[Part]) -> Outcome {
-    let view = game.gpu.target_view(&chain.texture(-1)?)?;
-    game.gpu.fill(&view, CLEAR, None);
     let Sizei { w, h } = chain.size;
+    let mut all = vec![(None, CLEAR)];
     for &([left, top, right, bottom], color) in parts {
         let texel = |part: f32, size: i32| (part * size as f32).round() as i32;
         let part = [
@@ -425,8 +418,9 @@ fn paint(game: &Game, chain: &Chain, parts: &[Part]) -> Outcome {
             texel(right, w),
             texel(bottom, h),
         ];
-        game.gpu.fill(&view, color, Some(part));
+        all.push((Some(part), color));
     }
+    game.gpu.fill(&chain.texture(-1)?, &chain.desc, &all)?;
     game.api.ok("ovr_CommitTextureSwapChain", chain.commit())
 }
 
@@ -450,7 +444,7 @@ fn uploaded<'a>(
     let texture = chain.texture(-1)?;
     for (i, (bytes, row_pitch)) in levels.iter().enumerate() {
         game.gpu
-            .upload(&texture, i as u32, bytes, *row_pitch as u32);
+            .upload(&texture, desc, i as u32, bytes, *row_pitch as u32)?;
     }
     game.api.ok("ovr_CommitTextureSwapChain", chain.commit())?;
     Ok(chain)
@@ -1020,6 +1014,25 @@ fn cube(stage: &Stage, r: &mut Report) -> Outcome {
         }
     }
     shot.check(r, "quarters of the face ahead", &spots);
+
+    // The levels that the game leaves white must not show, and no level may pass for a face.
+    let desc = TextureSwapChainDesc {
+        mips: 0,
+        misc_flags: TEXTURE_MISC_AUTO_GENERATE_MIPS,
+        ..desc
+    };
+    let slices: Vec<_> = faces
+        .into_iter()
+        .flat_map(|face| {
+            (0..7).map(move |level| texels(64 >> level, [if level == 0 { face } else { WHITE }; 4]))
+        })
+        .collect();
+    let auto = uploaded(game, &desc, &slices)?;
+    for ((axis, turn), color) in [turns[0], turns[5]].into_iter().zip([RED, GREY]) {
+        let shot = show(&auto, turn, 0)?;
+        let spots = ahead(&shot).map(|at| (at, shown(color)));
+        shot.check(r, &format!("AutoGenerateMips, face {axis}"), &spots);
+    }
     Ok(())
 }
 
@@ -1222,7 +1235,7 @@ fn order(stage: &Stage, r: &mut Report) -> Outcome {
             &mixed,
         );
     }
-    let after = game.gpu.read_back(&base.texture(0)?)?.bytes;
+    let after = game.gpu.read_back(&base.texture(0)?, &base.desc)?.bytes;
     let changed = after.iter().zip(texels(SIZE.w, FOUR).0);
     let changed = changed.filter(|(after, before)| **after != *before).count();
     r.equal("changed bytes of the static base", 0, changed);
@@ -1246,12 +1259,10 @@ fn depth_at(projection: TimewarpProjectionDesc, metres: f32) -> f32 {
     (projection.projection22 * z + projection.projection23) / (projection.projection32 * z)
 }
 
-fn depth_view_format(format: i32) -> DXGI_FORMAT {
-    match format {
-        FORMAT_D16_UNORM => DXGI_FORMAT_D16_UNORM,
-        FORMAT_D24_UNORM_S8_UINT => DXGI_FORMAT_D24_UNORM_S8_UINT,
-        FORMAT_D32_FLOAT_S8X24_UINT => DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
-        _ => DXGI_FORMAT_D32_FLOAT,
+fn depth_desc(format: i32, samples: i32) -> TextureSwapChainDesc {
+    TextureSwapChainDesc {
+        samples,
+        ..plain(format, TEXTURE_BIND_DEPTH_STENCIL, SIZE)
     }
 }
 
@@ -1263,14 +1274,10 @@ fn depth_chain(
     metres: f32,
     projection: TimewarpProjectionDesc,
 ) -> Result<Chain<'_>, String> {
-    let chain = game.chain(&TextureSwapChainDesc {
-        samples,
-        ..plain(format, TEXTURE_BIND_DEPTH_STENCIL, SIZE)
-    })?;
-    let texture = chain.texture(-1)?;
+    let chain = game.chain(&depth_desc(format, samples))?;
     let value = depth_at(projection, metres);
     game.gpu
-        .fill_depth(&texture, depth_view_format(format), value)?;
+        .fill_depth(&chain.texture(-1)?, &chain.desc, value)?;
     game.api.ok("ovr_CommitTextureSwapChain", chain.commit())?;
     Ok(chain)
 }
@@ -1313,7 +1320,12 @@ fn depth(stage: &Stage, r: &mut Report) -> Outcome {
         ("D32", FORMAT_D32_FLOAT, 1),
         ("D32S8", FORMAT_D32_FLOAT_S8X24_UINT, 1),
         ("D32 with 4 samples", FORMAT_D32_FLOAT, 4),
+        ("D24S8 with 4 samples", FORMAT_D24_UNORM_S8_UINT, 4),
+        ("D32S8 with 4 samples", FORMAT_D32_FLOAT_S8X24_UINT, 4),
     ] {
+        if game.refused(r, name, &depth_desc(format, samples)) {
+            continue;
+        }
         for (metres, color) in [(1.0, RED), (3.0, GREEN)] {
             let depth = depth_chain(game, format, samples, metres, PROJECTION)?;
             let shot = shown_with(&depth, &|_| {})?;
@@ -1482,6 +1494,9 @@ fn textures(stage: &Stage, r: &mut Report) -> Outcome {
         ("R11G11B10_FLOAT", FORMAT_R11G11B10_FLOAT),
     ] {
         let desc = TextureSwapChainDesc { format, ..base };
+        if game.refused(r, name, &desc) {
+            continue;
+        }
         let chain = painted(game, &desc, &quarters(FOUR))?;
         eyes(&chain)?.check_eyes(r, name, &parts);
     }
@@ -1490,16 +1505,23 @@ fn textures(stage: &Stage, r: &mut Report) -> Outcome {
         format: FORMAT_B8G8R8X8_UNORM_SRGB,
         ..base
     };
-    let chain = painted(game, &desc, &whole([0.0, 0.0, 1.0, 0.0]))?;
-    let shot = stage.show(|look| vec![stage.eyes(look, &red), stage.eyes(look, &chain)])?;
-    shot.check_eyes(r, "BGRX has alpha 1", &in_quarters([BLUE; 4]));
+    // The loop above has already reported a refused format.
+    if game.gpu.refuses(&desc).is_none() {
+        let chain = painted(game, &desc, &whole([0.0, 0.0, 1.0, 0.0]))?;
+        let shot = stage.show(|look| vec![stage.eyes(look, &red), stage.eyes(look, &chain)])?;
+        shot.check_eyes(r, "BGRX has alpha 1", &in_quarters([BLUE; 4]));
+    }
 
     // Without any bind flag, so only an upload can fill them.
     for block in blocks() {
+        let desc = plain(block.format, 0, SIZE);
+        if game.refused(r, block.name, &desc) {
+            continue;
+        }
         let (across, down) = (SIZE.w / 4, SIZE.h / 4);
         let bytes = block.bytes.repeat((across * down) as usize);
         let level = (bytes, across * block.bytes.len() as i32);
-        let chain = uploaded(game, &plain(block.format, 0, SIZE), &[level])?;
+        let chain = uploaded(game, &desc, &[level])?;
         let shot = eyes(&chain)?;
         let spots = [0, 1].map(|eye| (shot.eye(eye, [0.5; 2]), block.expected));
         shot.check(r, block.name, &spots);
@@ -1526,6 +1548,9 @@ fn textures(stage: &Stage, r: &mut Report) -> Outcome {
         ),
         ("128 with DX_Typeless stays 128", typeless, 128),
     ] {
+        if game.refused(r, name, &desc) {
+            continue;
+        }
         let chain = uploaded(game, &desc, &[level(SIZE.w)])?;
         let shot = eyes(&chain)?;
         let spots = [0, 1].map(|eye| (shot.eye(eye, [0.5; 2]), [expected; 3]));
@@ -1602,9 +1627,13 @@ fn references(object: &IUnknown) -> u32 {
     }
 }
 
+/// Only for Direct3D 11, where the library draws on the context of the game.
 fn state(stage: &Stage, r: &mut Report) -> Outcome {
     let game = stage.game;
-    let (device, context) = (&game.gpu.device, &game.gpu.context);
+    let Some(gpu) = own::<d3d11::Gpu>(game.gpu.as_ref()) else {
+        return Ok(());
+    };
+    let (device, context) = (&gpu.device, &gpu.context);
     let constants = D3D11_BUFFER_DESC {
         ByteWidth: 64,
         Usage: D3D11_USAGE_DEFAULT,
@@ -1618,7 +1647,8 @@ fn state(stage: &Stage, r: &mut Report) -> Outcome {
     };
     let (mut buffer, mut rasterizer, mut shader_view) = (None, None, None);
     // Any texture that no layer shows.
-    let other: ID3D11Texture2D = stage.chain(&whole(WHITE))?.texture(0)?;
+    let other = stage.chain(&whole(WHITE))?.texture(0)?;
+    let other = d3d11::texture(&other)?;
     unsafe {
         device
             .CreateBuffer(&constants, None, Some(&mut buffer))
@@ -1627,7 +1657,7 @@ fn state(stage: &Stage, r: &mut Report) -> Outcome {
             .CreateRasterizerState(&raster, Some(&mut rasterizer))
             .map_err(at("CreateRasterizerState"))?;
         device
-            .CreateShaderResourceView(&other, None, Some(&mut shader_view))
+            .CreateShaderResourceView(other, None, Some(&mut shader_view))
             .map_err(at("CreateShaderResourceView"))?;
     }
     let rasterizer = rasterizer.ok_or("CreateRasterizerState gave no state")?;
@@ -1635,17 +1665,14 @@ fn state(stage: &Stage, r: &mut Report) -> Outcome {
 
     // Like many games, this one leaves the textures bound that it has just committed.
     let color_chain = game.chain(&color(SIZE))?;
-    let target = game
-        .gpu
-        .target_view(&color_chain.texture(color_chain.current_index()?)?)?;
+    let current = color_chain.texture(color_chain.current_index()?)?;
+    let target = gpu.target_view(d3d11::texture(&current)?)?;
     paint(game, &color_chain, &quarters(FOUR))?;
     let depth_desc = plain(FORMAT_D32_FLOAT, TEXTURE_BIND_DEPTH_STENCIL, SIZE);
     let depth_chain = game.chain(&depth_desc)?;
-    let depth = game.gpu.fill_depth(
-        &depth_chain.texture(-1)?,
-        DXGI_FORMAT_D32_FLOAT,
-        depth_at(PROJECTION, 3.0),
-    )?;
+    let texture = depth_chain.texture(-1)?;
+    let depth = gpu.depth_view(d3d11::texture(&texture)?, &depth_desc)?;
+    gpu.fill_depth(&texture, &depth_desc, depth_at(PROJECTION, 3.0))?;
     game.api
         .ok("ovr_CommitTextureSwapChain", depth_chain.commit())?;
     let green = stage.chain(&whole(GREEN))?;
@@ -1673,7 +1700,7 @@ fn state(stage: &Stage, r: &mut Report) -> Outcome {
         [
             references((&rasterizer).into()),
             references((&shader_view).into()),
-            references((&other).into()),
+            references(other.into()),
         ]
     };
     let slots = |look: &Look| {
@@ -1740,7 +1767,7 @@ const MARKS: [[f32; 2]; 4] = [[0.4, 0.4], [0.6, 0.4], [0.4, 0.6], [0.6, 0.6]];
 fn mirror(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let game = Game::start(api, minor)?;
     let flat = flat_mirror(&game);
-    Stage::new(&game, api.create_mirror, &flat)?.start()?;
+    Stage::new(&game, true, &flat)?.start()?;
     let left = painted(&game, &color(SIZE), &marks(FOUR))?;
     let right = painted(&game, &color(SIZE), &marks(OTHER_FOUR))?;
     let layers = |stage: &Stage, look: &Look| {
@@ -1795,7 +1822,7 @@ fn mirror(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
             options,
             ..flat
         };
-        let stage = Stage::new(&game, api.create_mirror, &desc)?;
+        let stage = Stage::new(&game, true, &desc)?;
         let shot = stage.show(|look| layers(&stage, look))?;
         shot.check(r, name, &spots(&shot, eyes));
     }
@@ -1803,7 +1830,7 @@ fn mirror(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         options: one_eye,
         ..flat
     };
-    let stage = Stage::new(&game, api.create_mirror, &desc)?;
+    let stage = Stage::new(&game, true, &desc)?;
     let shot = stage.show(|look| layers(&stage, look))?;
     let lit = shot.picture.bytes.as_chunks::<4>().0.iter();
     let lit = lit.filter(|[r, g, b, _]| (*r, *g, *b) != (0, 0, 0)).count();
@@ -1811,31 +1838,37 @@ fn mirror(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     drop(shot);
     drop(stage);
 
-    // The older call reads no options, so this one must not count.
-    let desc = MirrorTextureDesc {
-        options: MIRROR_LEFT_EYE_ONLY,
-        ..flat
-    };
-    let mut stage = Stage::new(&game, api.create_mirror_dx, &desc)?;
-    let half = flat.width / 2;
-    stage.parts = [0, 1].map(|eye| rect(eye * half, 0, half, flat.height));
-    let sizes = stage.parts.map(|part| part.size);
-    stage.fov = [0, 1].map(|eye| math::crop(game.hmd.default_eye_fov[eye], sizes[eye]));
-    let shot = stage.show(|look| layers(&stage, look))?;
-    let name = "ovr_CreateMirrorTextureDX shows both eyes";
-    shot.check(r, name, &spots(&shot, BOTH));
-    drop(shot);
-    drop(stage);
+    // Vulkan has no older call.
+    let suffix = api.graphics.suffix();
+    if suffix != "Vk" {
+        // The older call reads no options, so this one must not count.
+        let desc = MirrorTextureDesc {
+            options: MIRROR_LEFT_EYE_ONLY,
+            ..flat
+        };
+        let mut stage = Stage::new(&game, false, &desc)?;
+        let half = flat.width / 2;
+        stage.parts = [0, 1].map(|eye| rect(eye * half, 0, half, flat.height));
+        let sizes = stage.parts.map(|part| part.size);
+        stage.fov = [0, 1].map(|eye| math::crop(game.hmd.default_eye_fov[eye], sizes[eye]));
+        let shot = stage.show(|look| layers(&stage, look))?;
+        let name = format!("ovr_CreateMirrorTexture{suffix} shows both eyes");
+        shot.check(r, &name, &spots(&shot, BOTH));
+        drop(shot);
+        drop(stage);
+    }
 
     let desc = MirrorTextureDesc {
         misc_flags: TEXTURE_MISC_DX_TYPELESS,
         ..flat
     };
-    let stage = Stage::new(&game, api.create_mirror, &desc)?;
+    let stage = Stage::new(&game, true, &desc)?;
     let shot = stage.show(|look| layers(&stage, look))?;
     shot.check(r, "DX_Typeless", &spots(&shot, BOTH));
-    let format = shot.picture.format;
-    r.equal("its format", DXGI_FORMAT_R8G8B8A8_TYPELESS, format);
+    if let Texture::D3D11(texture) = stage.mirror.texture()? {
+        let format = texture_desc(&texture).Format;
+        r.equal("its format", DXGI_FORMAT_R8G8B8A8_TYPELESS, format);
+    }
     // The mirror changes only at the end of a frame.
     sleep_ms(100);
     check_spots(
@@ -1853,7 +1886,7 @@ fn mirror(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         ("half the light in UNORM", FORMAT_R8G8B8A8_UNORM, 128),
     ] {
         let desc = MirrorTextureDesc { format, ..flat };
-        let stage = Stage::new(&game, api.create_mirror, &desc)?;
+        let stage = Stage::new(&game, true, &desc)?;
         let shot = stage.show(|look| vec![stage.eyes(look, &grey)])?;
         let spots = [0, 1].map(|eye| (shot.eye(eye, [0.5; 2]), [expected; 3]));
         shot.check(r, name, &spots);
@@ -1864,55 +1897,75 @@ fn mirror(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
 fn mirror_errors(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let game = Game::start(api, minor)?;
     let (session, nobody) = (game.session(), null_mut());
-    let device = game.gpu.device.as_raw();
     let flat = flat_mirror(&game);
-    let iid = guid(&ID3D11Texture2D::IID);
     let unknown: Mirror = without_provenance_mut(usize::MAX);
-    let buffer = |session, mirror, iid| {
-        let mut output = null_mut();
-        unsafe { (api.get_mirror_buffer)(session, mirror, iid, &mut output) }
-    };
+    let buffer = |session, mirror| game.gpu.mirror_buffer(api, session, mirror).0;
     r.equal(
         "buffer before the first texture",
         ERROR_NOT_INITIALIZED,
-        buffer(session, unknown, iid),
+        buffer(session, unknown),
     );
 
+    let suffix = api.graphics.suffix();
     let calls = [
-        ("ovr_CreateMirrorTextureWithOptionsDX", api.create_mirror),
-        (
-            "ovr_CreateMirrorTextureDX",
-            // Both names have the same signature.
-            api.create_mirror_dx as FnCreateMirrorTextureWithOptionsDX,
-        ),
+        (format!("ovr_CreateMirrorTextureWithOptions{suffix}"), true),
+        (format!("ovr_CreateMirrorTexture{suffix}"), false),
     ];
     // A handle that a call returns by mistake ends with the session.
-    let create = |call: FnCreateMirrorTextureWithOptionsDX, session, device, desc: *const _| {
-        let mut mirror = null_mut();
-        unsafe { call(session, device, desc, &mut mirror) }
+    let create = |gpu: &dyn Gpu, session, desc: *const _, with_options| {
+        gpu.create_mirror(api, session, desc, &mut null_mut(), with_options)
     };
     let refused = |r: &mut Report, name: &str, expected, desc: MirrorTextureDesc| {
-        for (function, call) in calls {
-            let result = create(call, session, device, &desc);
-            r.equal(&format!("{function}: {name}"), expected, result);
+        for (function, with_options) in &calls {
+            if let Some(result) = create(game.gpu.as_ref(), session, &desc, *with_options) {
+                r.equal(&format!("{function}: {name}"), expected, result);
+            }
         }
     };
-    for (function, call) in calls {
-        let no_output = unsafe { call(nobody, device, &flat, null_mut()) };
+    for (function, with_options) in &calls {
+        let with_options = *with_options;
+        let gpu = game.gpu.as_ref();
+        let Some(no_output) = gpu.create_mirror(api, nobody, &flat, null_mut(), with_options)
+        else {
+            continue;
+        };
+        let mut mirror = null_mut();
+        let no_device = unsafe {
+            match (suffix, with_options) {
+                ("DX", true) => Some((api.create_mirror)(nobody, null_mut(), &flat, &mut mirror)),
+                ("DX", false) => Some((api.create_mirror_dx)(
+                    nobody,
+                    null_mut(),
+                    &flat,
+                    &mut mirror,
+                )),
+                ("Vk", _) => Some((api.create_mirror_vk)(
+                    nobody,
+                    null_mut(),
+                    &flat,
+                    &mut mirror,
+                )),
+                // OpenGL has no such argument.
+                _ => None,
+            }
+        };
+        if let Some(no_device) = no_device {
+            let name = format!("{function}: NULL device");
+            r.equal(&name, ERROR_INVALID_PARAMETER, no_device);
+        }
         let results = [
-            no_output,
-            create(call, nobody, null_mut(), &flat),
-            create(call, nobody, device, null()),
-            create(call, nobody, device, &flat),
+            Some(no_output),
+            create(gpu, nobody, null(), with_options),
+            create(gpu, nobody, &flat, with_options),
         ];
         r.equal(
-            &format!("{function}: NULL output, device, description, session"),
+            &format!("{function}: NULL output, description, session"),
             [
                 ERROR_INVALID_PARAMETER,
                 ERROR_INVALID_PARAMETER,
-                ERROR_INVALID_PARAMETER,
                 ERROR_INVALID_SESSION,
-            ],
+            ]
+            .map(Some),
             results,
         );
     }
@@ -1959,56 +2012,66 @@ fn mirror_errors(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         refused(r, name, expected, desc);
     }
 
-    let stage = Stage::new(&game, api.create_mirror, &flat)?;
-    let second = game.gpu.second()?;
+    let stage = Stage::new(&game, true, &flat)?;
     refused(r, "a second mirror", ERROR_REINITIALIZATION, flat);
-    let wrong = create(api.create_mirror, session, second.device.as_raw(), &flat);
-    r.equal(
-        "a second mirror on another device",
-        ERROR_INVALID_PARAMETER,
-        wrong,
-    );
-    r.equal(
-        "a texture on another device beside the mirror",
-        Some(ERROR_INVALID_PARAMETER),
-        game.try_chain(&second, &color(SIZE)).err(),
-    );
+    if let Some(second) = game.gpu.second()? {
+        r.equal(
+            "a second mirror on another device",
+            Some(ERROR_INVALID_PARAMETER),
+            create(second.as_ref(), session, &flat, true),
+        );
+        r.equal(
+            "a texture on another device beside the mirror",
+            Some(ERROR_INVALID_PARAMETER),
+            game.try_chain(second.as_ref(), &color(SIZE)).err(),
+        );
+    }
 
     let good = stage.mirror.handle();
-    let no_output = unsafe { (api.get_mirror_buffer)(nobody, null_mut(), iid, null_mut()) };
+    let iid = guid(&ID3D11Texture2D::IID);
+    let no_output = unsafe {
+        match suffix {
+            "DX" => (api.get_mirror_buffer)(nobody, null_mut(), iid, null_mut()),
+            "GL" => (api.get_mirror_buffer_gl)(nobody, null_mut(), null_mut()),
+            _ => (api.get_mirror_buffer_vk)(nobody, null_mut(), null_mut()),
+        }
+    };
     r.equal(
-        "buffer: NULL output, NULL mirror, NULL session, another handle, another interface",
+        "buffer: NULL output, NULL mirror, NULL session, another handle",
         [
             ERROR_INVALID_PARAMETER,
             ERROR_INVALID_PARAMETER,
             ERROR_INVALID_SESSION,
             ERROR_INVALID_PARAMETER,
-            ERROR_INITIALIZE,
         ],
         [
             no_output,
-            buffer(nobody, null_mut(), iid),
-            buffer(nobody, good, iid),
-            buffer(session, unknown, iid),
-            buffer(session, good, guid(&ID3D11Buffer::IID)),
+            buffer(nobody, null_mut()),
+            buffer(nobody, good),
+            buffer(session, unknown),
         ],
     );
+    if suffix == "DX" {
+        let (other, mut output) = (guid(&ID3D11Buffer::IID), null_mut());
+        let result = unsafe { (api.get_mirror_buffer)(session, good, other, &mut output) };
+        r.equal("buffer: another interface", ERROR_INITIALIZE, result);
+    }
     unsafe {
         (api.destroy_mirror)(session, null_mut());
         (api.destroy_mirror)(nobody, good);
         (api.destroy_mirror)(session, unknown);
     }
-    let result = buffer(session, good, iid);
+    let result = buffer(session, good);
     r.equal("still there after three wrong destroys", SUCCESS, result);
     drop(stage);
     let _chain = game.chain(&color(SIZE))?;
     r.equal(
         "buffer of a destroyed mirror",
         ERROR_INVALID_PARAMETER,
-        buffer(session, good, iid),
+        buffer(session, good),
     );
 
-    let stage = Stage::new(&game, api.create_mirror, &flat)?;
+    let stage = Stage::new(&game, true, &flat)?;
     stage.start()?;
     let green = stage.chain(&whole(GREEN))?;
     let shot = stage.show(|look| vec![stage.eyes(look, &green)])?;

@@ -36,6 +36,8 @@ pub const DISTANCE_DEPTH_MS: u32 = 2;
 pub const DISTANCE_NEAREST: u32 = 3;
 /// 100 m away.
 pub const DISTANCE_FARTHEST: u32 = 4;
+/// A depth texture with 24 raw bits. Only the DLL knows the texture, so it sets this one.
+pub const DISTANCE_DEPTH_24: u32 = 5;
 
 /// A layer with the sizes of its textures, which are never empty.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -793,7 +795,10 @@ mod tests {
         if !inside {
             return None;
         }
-        if matches!(c.distance_from, DISTANCE_DEPTH | DISTANCE_DEPTH_MS) {
+        if matches!(
+            c.distance_from,
+            DISTANCE_DEPTH | DISTANCE_DEPTH_MS | DISTANCE_DEPTH_24
+        ) {
             let [p22, p23, p32, scale] = c.projection;
             t = p23 / (p22 - p32 * depth) * scale / -d[2];
         }
@@ -1485,9 +1490,11 @@ mod tests {
         }
         // Also when these zeros reach the shader.
         let mut draw = draw_of(depth_layer(0.0, 0.0, 0.0)).expect("a draw");
-        draw.constants.distance_from = DISTANCE_DEPTH;
-        let (_, written_depth) = shade(&draw, [0.0, 0.0], 0.5).expect("a pixel");
-        assert_eq!(written_depth, 1.0);
+        for distance_from in [DISTANCE_DEPTH, DISTANCE_DEPTH_MS, DISTANCE_DEPTH_24] {
+            draw.constants.distance_from = distance_from;
+            let (_, written_depth) = shade(&draw, [0.0, 0.0], 0.5).expect("a pixel");
+            assert_eq!(written_depth, 1.0);
+        }
 
         // Only P23 is 0: a real distance of 0.
         assert_eq!(written(depth_layer(-1.0, 0.0, -1.0), [0.0; 2], 0.5), 0.0);

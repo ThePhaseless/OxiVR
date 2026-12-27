@@ -15,7 +15,7 @@ The pinned commit `133fcf8` of the fork meets all of them.
 | R5 | Each eye has its own FOV and its own turn about the vertical axis. `xrLocateViews` and `session.user.eyes` of `/v1/state` use them. Without these keys the right eye stays the mirror image of the left. | device file `right_fov_left`, `right_fov_right`, `right_fov_up`, `right_fov_down`, `left_eye_yaw`, `right_eye_yaw` (degrees, positive turns left) | `uneven_eyes` | works |
 | R6 | `xrBeginSession` resets the frame order. A frame that was begun but not ended when the session stopped is forgotten, so the first `xrBeginFrame` after the restart returns `XR_SUCCESS`. | always | `visible_gated_interrupted`, `always_sending_interrupted` | works |
 
-Milestones 2 and 3 add no requirement.
+Milestones 2, 3 and 4 add no requirement. A game in Direct3D 12, OpenGL or Vulkan reaches XRMimic as a D3D11 session too, because OxiVR shows its pictures through its own D3D11 device.
 
 A missing requirement makes its test **fail**. No test is skipped, and no rule is relaxed, because of XRMimic.
 

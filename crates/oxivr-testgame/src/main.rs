@@ -14,7 +14,15 @@ mod controls;
 #[cfg(windows)]
 mod d3d11;
 #[cfg(windows)]
+mod d3d12;
+#[cfg(any(windows, test))]
+mod geometry;
+#[cfg(windows)]
+mod graphics;
+#[cfg(windows)]
 mod libovr;
+#[cfg(windows)]
+mod opengl;
 #[cfg(windows)]
 mod picture;
 #[cfg(windows)]
@@ -29,6 +37,8 @@ mod scene;
 mod space;
 #[cfg(windows)]
 mod stencil;
+#[cfg(windows)]
+mod vulkan;
 
 #[cfg(windows)]
 fn main() {
@@ -58,6 +68,7 @@ fn main() {}
 #[cfg(windows)]
 fn play(options: &options::Options, arguments: &[String]) -> i32 {
     let mut report = report::Report::new(arguments, options.minor);
+    report.set("graphics", options.graphics.name().into());
     if let Some(code) = options.child_code {
         report.group = "starts";
         report.equal("exit code of a 32-bit program", starts::CHILD_CODE, code);
@@ -65,7 +76,7 @@ fn play(options: &options::Options, arguments: &[String]) -> i32 {
     if let Some(id) = options.left_running {
         report.sample("left_running", id.into());
     }
-    let started = match libovr::open(options.check_signature, &mut report) {
+    let started = match libovr::open(options.check_signature, options.graphics, &mut report) {
         Some(library) => {
             match options.mode {
                 options::Mode::Suite(suite) => checks::run(suite, options, &library, &mut report),
@@ -203,9 +214,41 @@ mod options {
         ProbeGpu,
     }
 
+    /// The graphics API of the game.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Graphics {
+        D3D11,
+        D3D12,
+        OpenGl,
+        Vulkan,
+        /// A game that does not ask LibOVR for the extensions it needs.
+        VulkanNoExtensions,
+    }
+
+    impl Graphics {
+        const ALL: [Self; 5] = [
+            Self::D3D11,
+            Self::D3D12,
+            Self::OpenGl,
+            Self::Vulkan,
+            Self::VulkanNoExtensions,
+        ];
+
+        pub fn name(self) -> &'static str {
+            match self {
+                Self::D3D11 => "d3d11",
+                Self::D3D12 => "d3d12",
+                Self::OpenGl => "opengl",
+                Self::Vulkan => "vulkan",
+                Self::VulkanNoExtensions => "vulkan-no-extensions",
+            }
+        }
+    }
+
     #[derive(Debug, PartialEq)]
     pub struct Options {
         pub mode: Mode,
+        pub graphics: Graphics,
         pub minor: u32,
         /// Without it the report goes to stdout.
         pub report: Option<PathBuf>,
@@ -226,6 +269,7 @@ mod options {
         let mut suite = None;
         let mut options = Options {
             mode: Mode::Scene,
+            graphics: Graphics::D3D11,
             minor: 64,
             report: None,
             seconds: 10,
@@ -246,6 +290,11 @@ mod options {
                 "--probe-gpu" => probe_gpu = true,
                 "--check-signature" => options.check_signature = true,
                 "--suite" => suite = Some(parse_suite(value()?)?),
+                "--graphics" => {
+                    let value = value()?;
+                    let named = Graphics::ALL.into_iter().find(|api| api.name() == value);
+                    options.graphics = named.ok_or_else(|| format!("unknown graphics {value}"))?;
+                }
                 "--minor" => options.minor = number(name, value()?)?,
                 "--seconds" => options.seconds = number(name, value()?)?,
                 "--starts" => options.starts = number(name, value()?)?,
@@ -319,6 +368,8 @@ mod options {
                 "a b.json",
                 "--seconds",
                 "150",
+                "--graphics",
+                "vulkan-no-extensions",
                 "--check-signature",
                 "--echo",
                 "--scene",
@@ -329,6 +380,7 @@ mod options {
                 parse_line(&line),
                 Ok(Options {
                     mode: Mode::Suite(Suite::VisibleGated),
+                    graphics: Graphics::VulkanNoExtensions,
                     minor: 37,
                     report: Some("a b.json".into()),
                     seconds: 150,
@@ -366,6 +418,20 @@ mod options {
         }
 
         #[test]
+        fn graphics_apis() {
+            let graphics = |line: &[&str]| parse_line(line).unwrap().graphics;
+            assert_eq!(graphics(&["--room"]), Graphics::D3D11);
+            for (name, expected) in [
+                ("d3d11", Graphics::D3D11),
+                ("d3d12", Graphics::D3D12),
+                ("opengl", Graphics::OpenGl),
+                ("vulkan", Graphics::Vulkan),
+            ] {
+                assert_eq!(graphics(&["--room", "--graphics", name]), expected);
+            }
+        }
+
+        #[test]
         fn bad_lines_are_refused() {
             for line in [
                 &[][..],
@@ -382,6 +448,8 @@ mod options {
                 &["--auto", "--suite", "follow"],
                 &["--scene", "--unknown"],
                 &["--scene", "word"],
+                &["--scene", "--graphics"],
+                &["--scene", "--graphics", "D3D11"],
             ] {
                 assert!(parse_line(line).is_err(), "{line:?}");
             }

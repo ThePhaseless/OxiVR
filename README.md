@@ -4,11 +4,13 @@ OxiVR uruchamia gry z biblioteki Oculusa na PC na goglach innych firm. Podstawia
 
 ## Stan
 
-Trwa etap 3 z 8. OxiVR ma pełny obraz w Direct3D 11, ruch głowy i dłoni, przyciski Touch i pada Xbox, wibracje, wybór głośników i mikrofonu, granice pokoju i centrowanie widoku. To wystarcza do prób z pierwszymi 64-bitowymi grami w Direct3D 11, ale żadna prawdziwa gra nie była jeszcze sprawdzona. Nie ma jeszcze OpenGL, Vulkana, Direct3D 12 ani instalatora.
+Trwa etap 4 z 8. OxiVR przyjmuje obraz z gier w Direct3D 11, Direct3D 12, OpenGL i Vulkan. Obsługuje ruch głowy i dłoni, przyciski Touch i pada Xbox, wibracje, wybór głośników i mikrofonu, granice pokoju i centrowanie widoku. To wystarcza do prób z pierwszymi 64-bitowymi grami, ale żadna prawdziwa gra nie była jeszcze sprawdzona. Nie ma jeszcze instalatora ani obsługi gier 32-bitowych.
 
 Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Na XRMimic, czyli udawanych goglach, przechodzą wszystkie testy obrazu, ruchu i stanu sesji. Wymagania wobec XRMimic opisuje [ci/XRMIMIC.md](ci/XRMIMIC.md).
 
 Obraz z etapu 2 i sterowanie, dźwięk i pokój z etapu 3 nie były jeszcze sprawdzone na goglach. Etap 3 skończy się, gdy całe zadanie `windows` w GitHub Actions przejdzie, a człowiek wykona [próbę na goglach](#próba-na-goglach) i zagra 30 minut w Dance Central VR.
+
+Direct3D 12, OpenGL i Vulkan z etapu 4 sprawdza zadanie `graphics` w GitHub Actions, ale tylko na programowych sterownikach. Na prawdziwej karcie nikt ich jeszcze nie widział. Programowy sterownik nie pokaże migotania, rozdartego obrazu ani kosztu kopiowania, dlatego potrzebna jest [próba na prawdziwej karcie](#próba-bibliotek-graficznych-na-prawdziwej-karcie).
 
 | Część | Zadanie |
 |---|---|
@@ -62,7 +64,11 @@ Czy biblioteka ma wszystkie 129 funkcji oryginału (po zbudowaniu na Linuksie):
 bash ci/check-exports.sh target/x86_64-pc-windows-gnu/debug/oxivr.dll
 ```
 
-Testy całości uruchamia zadanie `windows` w `.github/workflows/ci.yml`. Testy `swap::` sprawdzają podmianę biblioteki i nie potrzebują OpenXR. Testy `xr::` działają na XRMimic, czyli udawanych goglach. Pełny `ci/setup-windows.ps1` zmienia rejestr komputera, dlatego poza GitHub Actions odmawia pracy.
+Testy całości uruchamia zadanie `windows` w `.github/workflows/ci.yml`. Testy `swap::` sprawdzają podmianę biblioteki i nie potrzebują OpenXR. Testy `xr::` działają na XRMimic, czyli udawanych goglach.
+
+Zadanie `graphics` bierze programy zbudowane w zadaniu `windows` i uruchamia na XRMimic testy `graphics::`, osobno dla Direct3D 12, OpenGL i Vulkan. OpenGL i Vulkan działają tam na programowych sterownikach Mesa. Mesa służy tylko do testów i nie trafia do paczki dla graczy.
+
+Pełny `ci/setup-windows.ps1` zmienia rejestr komputera, dlatego poza GitHub Actions odmawia pracy.
 
 ## Wersja XRMimic
 
@@ -184,12 +190,76 @@ W raportach z punktów 3, 4 i 6 żaden test nie może mieć wyniku `fail` ani `n
 
 Odeślij `core.json`, `visible.json`, `picture.json`, `mirror.bmp`, folder `%LOCALAPPDATA%\OxiVR\logs`, zanotowane liczby i opis tego, co było widać w scenie i w obu pokojach. W dzienniku ważne są wiersze o podłączonych kontrolerach, urządzeniach dźwiękowych i uruchomionych programach.
 
+## Próba bibliotek graficznych na prawdziwej karcie
+
+Ta próba sprawdza grę testową w Direct3D 12, OpenGL i Vulkan. Zajmuje około 15 minut. Przygotowanie jest takie jak w punktach 1 i 2 [próby na goglach](#próba-na-goglach).
+
+1. Uruchom pokój w Direct3D 11, żeby mieć obraz do porównania. Zanotuj z wykresu klatek SteamVR czas pracy karty graficznej. Każdy pokój kończy Ctrl+C.
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --room --graphics d3d11
+```
+
+2. Direct3D 12: połóż gogle nieruchomo i uruchom test obrazu, a po nim pokój.
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --auto --suite picture --graphics d3d12 --report d3d12.json
+```
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --room --graphics d3d12
+```
+
+3. OpenGL, tak samo:
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --auto --suite picture --graphics opengl --report opengl.json
+```
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --room --graphics opengl
+```
+
+4. Vulkan, tak samo:
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --auto --suite picture --graphics vulkan --report vulkan.json
+```
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --room --graphics vulkan
+```
+
+W każdym pokoju z punktów 2–4 sprawdź, czy:
+
+- wygląda tak samo jak w Direct3D 11;
+- nic nie migocze, nie rwie się i nie spóźnia;
+- nigdzie nie ma kolorowych kwadratów;
+- `mirror.bmp` nie jest odwrócony. Każdy pokój zapisuje ten plik od nowa, więc obejrzyj go przed uruchomieniem następnego.
+
+Przy każdym pokoju zanotuj czas pracy karty graficznej, tak jak w punkcie 1.
+
+Po próbie OpenGL i po próbie Vulkan otwórz najnowszy dziennik gry testowej w folderze `%LOCALAPPDATA%\OxiVR\logs` i znajdź wiersz o udostępnianiu tekstur. W Vulkanie zaczyna się od `Vulkan` zamiast `OpenGL`:
+
+| Wiersz w dzienniku | Co znaczy |
+|---|---|
+| `OpenGL shares textures with Direct3D 11` i żadnego wiersza z `goes through memory` | Dobrze: obraz zostaje na karcie. |
+| `OpenGL cannot share a texture (...), so its picture goes through memory` | Jeden rodzaj tekstury idzie wolniejszą drogą, przez pamięć komputera. Warto to zgłosić. |
+| `OpenGL cannot share textures (...), so every picture goes through memory` | Wszystkie tekstury idą wolniejszą drogą. Warto to zgłosić. |
+
+Tekst w nawiasie podaje powód. Direct3D 12 zawsze udostępnia tekstury, więc nie ma takiego wiersza.
+
+W raportach żaden test nie może mieć wyniku `fail`. Nazwy testów zakończone na `is refused` są w porządku: wymieniają formaty, których karta nie ma w danej bibliotece, na przykład D24S8 w Vulkanie na kartach AMD.
+
+Odeślij `d3d12.json`, `opengl.json`, `vulkan.json`, zanotowane czasy, folder `%LOCALAPPDATA%\OxiVR\logs` i opis tego, co było widać.
+
 ## Dokumenty
 
 - [docs/opis.md](docs/opis.md): co program ma robić
 - [docs/plan-etap-1.md](docs/plan-etap-1.md): etapy do wersji 1.0 i plan pierwszego (po angielsku)
 - [docs/plan-etap-2.md](docs/plan-etap-2.md): plan etapu 2, czyli pełnego obrazu w Direct3D 11 (po angielsku)
 - [docs/plan-etap-3.md](docs/plan-etap-3.md): plan etapu 3, czyli sterowania, dźwięku i pokoju (po angielsku)
+- [docs/plan-etap-4.md](docs/plan-etap-4.md): plan etapu 4, czyli gier w Direct3D 12, OpenGL i Vulkan (po angielsku)
 - [docs/zachowanie-libovr.md](docs/zachowanie-libovr.md): jak działa biblioteka Mety (po angielsku)
 - [docs/roznice-oxivr.md](docs/roznice-oxivr.md): czym OxiVR się od niej różni
 

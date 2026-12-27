@@ -10,15 +10,18 @@ use openxr_sys as sys;
 use oxivr_core::abi::*;
 use oxivr_core::compose::{self, Eyes, Placed};
 use oxivr_core::frame::{CanBegin, FrameLoop, FrameTime};
+use oxivr_core::graphics::Identity;
 use oxivr_core::layers::{Shape, clean_pose, read_list};
 use oxivr_core::names::STALL_LIMIT;
 use oxivr_core::stats::PerfSample;
 
 use crate::compose::{Source, Target};
-use crate::d3d11::Picture;
+use crate::d3d11::{Mirror, Picture};
 use crate::guard::{OvrError, Result};
 use crate::input;
+use crate::output::Outputs;
 use crate::session::{Link, Session, display_lost, requested_minor};
+use crate::shared::Bring;
 use crate::xr::{now, pose_to_xr};
 
 fn alive(session: &Session) -> Result<()> {
@@ -197,6 +200,7 @@ pub unsafe fn end(
     // Also for a frame that is dropped, so a mistake shows with the headset off too.
     // SAFETY: the caller vouches for the list.
     let frame = unsafe { Frame::read(session, layers, count) }?;
+    need_queue(session, &frame)?;
 
     // Without a session the picture is dropped and its commit stays for the next frame.
     if time.in_session {
@@ -220,6 +224,24 @@ pub unsafe fn end(
     // The frame is over, so an error here must not reach the game. It is in the log.
     let _ = session.with_link(|link| input::vibrate(session, link, time.period));
     Ok(())
+}
+
+/// Without the queue of a Vulkan game nothing can come over. The frame stays open, so the game may
+/// set the queue and end it again.
+fn need_queue(session: &Session, frame: &Frame) -> Result<()> {
+    let is_vulkan = session.with_link(|link| matches!(link.game, Some(Identity::Vulkan(_))))?;
+    if !is_vulkan || session.vulkan.lock().unwrap().has_queue() {
+        return Ok(());
+    }
+    let code = if frame.layers.is_empty() {
+        ERROR_NOT_INITIALIZED
+    } else {
+        ERROR_INITIALIZE
+    };
+    Err(OvrError::new(
+        code,
+        "ovr_EndFrame: the game has not called ovr_SetSynchronizationQueueVk",
+    ))
 }
 
 /// A pose that OpenXR takes.
@@ -302,7 +324,7 @@ impl Frame {
                     "ovr_EndFrame: a layer uses a texture chain that does not exist",
                 )
             })?;
-            let picture = chain.picture().ok_or_else(|| {
+            let picture = chain.picture(handle.addr()).ok_or_else(|| {
                 OvrError::new(
                     ERROR_TEXTURE_SWAP_CHAIN_INVALID,
                     "ovr_EndFrame: a layer uses a texture chain that was never committed",
@@ -328,6 +350,7 @@ impl Frame {
                     cube: color.cube.clone(),
                     depth: depth.and_then(|depth| depth.flat.clone()),
                     depth_ms: depth.and_then(|depth| depth.multisampled.clone()),
+                    depth_24: depth.and_then(|depth| depth.depth_24.clone()),
                 }
             })
             .collect()
@@ -350,12 +373,19 @@ fn show(
     let mirror = session.mirror.lock().unwrap().clone();
     let mirror = mirror.filter(|_| session.tracker().is_visible());
     if layers.is_empty() {
+        let mut outputs = session.outputs.lock().unwrap();
+        let outputs = outputs.as_mut().ok_or_else(display_lost)?;
+        // No picture, but a new mirror may still have to be finished.
+        outputs.receive(&[])?;
         if let Some(mirror) = &mirror {
-            let outputs = session.outputs.lock().unwrap();
-            let compositor = &outputs.as_ref().ok_or_else(display_lost)?.compositor;
-            compositor.with_state(|painter| painter.clear(&mirror.target(Recti::default())));
+            outputs
+                .compositor
+                .with_state(|painter| painter.clear(&mirror.target(Recti::default())));
         }
-        return end_frame(session, link, time, &[]);
+        outputs.composed()?;
+        end_frame(session, link, time, &[])?;
+        show_mirror(outputs, mirror.as_ref());
+        return Ok(());
     }
     // A picture that only follows the head stays steady when a frame is late.
     let head_locked = compose::all_head_locked(layers);
@@ -387,6 +417,12 @@ fn show(
         Ok((view, draws, image, frame.sources(eye)))
     };
     let pictures = [acquire(0)?, acquire(1)?];
+    let bring: Vec<Bring> = frame
+        .pictures
+        .values()
+        .filter_map(|picture| picture.bring.clone())
+        .collect();
+    outputs.receive(&bring)?;
 
     outputs.compositor.with_state(|painter| {
         for copy in frame.pictures.values().filter_map(|p| p.copy.as_ref()) {
@@ -412,6 +448,7 @@ fn show(
             }
         }
     });
+    outputs.composed()?;
     outputs.release(session, 0)?;
     outputs.release(session, 1)?;
     {
@@ -453,7 +490,19 @@ fn show(
         view_count: views.len() as u32,
         views: views.as_ptr(),
     };
-    end_frame(session, link, time, &[(&raw const projection).cast()])
+    end_frame(session, link, time, &[(&raw const projection).cast()])?;
+    show_mirror(outputs, mirror.as_ref());
+    Ok(())
+}
+
+/// Hands our picture to a mirror texture in another graphics API.
+fn show_mirror(outputs: &mut Outputs, mirror: Option<&Mirror>) {
+    if let Some(mirror) = mirror {
+        // The headset has its picture. Only now, because the runtime works on this context too and
+        // must not wait for the picture on the monitor. The frame counts as shown, so an error here
+        // must not reach the game. It is in the log.
+        let _ = outputs.show_mirror(mirror);
+    }
 }
 
 fn end_frame(
