@@ -6,7 +6,7 @@ OxiVR uruchamia gry z biblioteki Oculusa na PC na goglach innych firm. Podstawia
 
 Trwa etap 1 z 8. Ten etap obsługuje tylko naszą grę testową: Direct3D 11, obraz obu oczu, pozycję głowy i dłoni. Nie ma jeszcze przycisków, wibracji, dźwięku ani instalatora, więc prawdziwe gry nie zadziałają.
 
-Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Na XRMimic, czyli udawanych goglach, przechodzi 12 z 14 testów obrazu, ruchu i stanu sesji. Dwa pozostałe (brak gogli i różne pola widzenia oczu) czekają na funkcje, których XRMimic jeszcze nie ma: [ci/XRMIMIC.md](ci/XRMIMIC.md). Do tego czasu zadanie `windows` jest czerwone. Etap skończy się, gdy przejdzie w całości.
+Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Na XRMimic, czyli udawanych goglach, przechodzą wszystkie testy obrazu, ruchu i stanu sesji. Wymagania wobec XRMimic opisuje [ci/XRMIMIC.md](ci/XRMIMIC.md).
 
 | Część | Zadanie |
 |---|---|
