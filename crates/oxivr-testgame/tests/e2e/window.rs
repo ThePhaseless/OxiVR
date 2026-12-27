@@ -848,7 +848,7 @@ fn kill_that_windows_refuses() {
     app.press("CloseButton");
     app.wait_until_gone("Message");
     let log = app.log();
-    assert_eq!(log.matches("cannot end ").count(), 1, "{log}");
+    assert_eq!(log.matches("error: cannot end ").count(), 1, "{log}");
     app.close();
 }
 

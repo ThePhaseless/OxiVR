@@ -610,7 +610,7 @@ impl Component for Window {
             && let Some(row) = self.open_row()
         {
             layers.push(keyed("cover", self.cover(&layout, open, row, context)));
-            layers.push(keyed("veil", self.veil(open)));
+            layers.push(keyed("veil", self.veil(&layout, open)));
             layers.push(keyed("card", self.card(&layout, open, row, context)));
         }
         if let Some(text) = self.errors.first() {
@@ -1120,7 +1120,8 @@ impl Window {
         let pointer = Rc::clone(&self.pointer);
         let (sender, keys) = (context.sender(), context.callback(Message::Key));
         let is_open = self.open.is_some();
-        let is_in_grid = !is_open && self.renaming.is_none() && self.focused.is_some();
+        // Not whether a cell has the focus: this view may still be from before the last move.
+        let is_in_grid = !is_open && self.renaming.is_none();
         RoutedCallback::new(move |info: KeyEventInfo| {
             if !std::mem::replace(&mut pointer.borrow_mut().is_away, true) {
                 let _ = sender.send(Message::Redraw);

@@ -30,7 +30,7 @@ use windows::Win32::Storage::FileSystem::GetBinaryTypeW;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Threading::{CREATE_NO_WINDOW, INFINITE, WaitForMultipleObjects};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, GetForegroundWindow, GetWindowThreadProcessId,
+    ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, GetWindowThreadProcessId,
 };
 use windows::core::HSTRING;
 use windows_reactor::{ComponentCompletion, EncodedImage};
@@ -41,9 +41,6 @@ use crate::window::Message;
 
 /// Windows can lose notices about changes in folders, so we look ourselves.
 const PASS: Duration = Duration::from_secs(2);
-
-/// `SCS_64BIT_BINARY` of the Windows headers.
-const BINARY_64_BIT: u32 = 6;
 
 pub enum Command {
     /// The key of the game and its new name. An empty name brings the found one back.
@@ -386,8 +383,9 @@ impl Worker {
         });
         let problem = match child {
             Ok(child) => {
-                // So that the game comes to the front.
-                if let Err(e) = unsafe { AllowSetForegroundWindow(child.id()) } {
+                // So that the game comes to the front. For every program, because Windows does not
+                // take the number of one that has not yet reached user32. Ends with the next input.
+                if let Err(e) = unsafe { AllowSetForegroundWindow(ASFW_ANY) } {
                     write_file(LOG_ERROR, &format!("AllowSetForegroundWindow: {e}"));
                 }
                 let (sender, key) = (self.sender.clone(), key.clone());
@@ -553,8 +551,11 @@ impl Worker {
         };
         let mut kind = 0;
         unsafe { GetBinaryTypeW(&HSTRING::from(exe), &mut kind) }.map_err(|e| no_program(&e))?;
-        if kind != BINARY_64_BIT {
-            return Err(Problem::Not64Bit.text(&name, self.language));
+        match kind {
+            system::BINARY_64_BIT => {}
+            system::BINARY_32_BIT => return Err(Problem::Not64Bit.text(&name, self.language)),
+            // Any file named .exe that Windows cannot read counts as a program for DOS.
+            _ => return Err(no_program(&format!("a program of kind {kind}"))),
         }
         let path = exe.to_str().ok_or_else(|| no_program(&"not Unicode"))?;
         let id = system::file_id(exe).map_err(|e| no_program(&e))?;

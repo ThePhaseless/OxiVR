@@ -182,20 +182,19 @@ impl Drawings {
         .height(height)
     }
 
-    /// Dark at the top and at the bottom of an open cover.
-    pub fn veil(&self) -> Image {
-        self.image(
-            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' \
-             preserveAspectRatio='none'>\
+    /// Dark at the top and at the bottom of an open cover. Windows keeps the shape of a drawing
+    /// whatever it says itself, so this one has the shape of the window.
+    pub fn veil(&self, (width, height): (f64, f64)) -> Image {
+        self.image(format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {width:.2} {height:.2}'>\
              <defs><linearGradient id='a' x1='0' y1='0' x2='0' y2='1'>\
              <stop offset='0' stop-color='#000000' stop-opacity='0.55'/>\
              <stop offset='0.22' stop-color='#000000' stop-opacity='0'/>\
              <stop offset='0.45' stop-color='#000000' stop-opacity='0'/>\
              <stop offset='1' stop-color='#000000' stop-opacity='0.6'/>\
              </linearGradient></defs>\
-             <rect width='100' height='100' fill='url(#a)'/></svg>"
-                .to_owned(),
-        )
+             <rect width='{width:.2}' height='{height:.2}' fill='url(#a)'/></svg>"
+        ))
         .stretch(Stretch::Fill)
     }
 

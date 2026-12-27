@@ -131,13 +131,13 @@ impl Window {
     }
 
     /// Makes the title bar and the card readable on every cover.
-    pub fn veil(&self, open: &Open) -> View {
+    pub fn veil(&self, layout: &Layout, open: &Open) -> View {
         let is_shown = matches!(open.phase, Phase::Growing | Phase::Filled);
         Border::new()
             .is_hit_test_visible(false)
             .opacity(if is_shown { 1.0 } else { 0.0 })
             .opacity_transition(self.time(VEIL))
-            .content(self.drawings.veil())
+            .content(self.drawings.veil(layout.window))
             .into()
     }
 
@@ -356,6 +356,7 @@ impl Window {
             .content(
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
+                    .horizontal_alignment(HorizontalAlignment::Center)
                     .children(parts),
             );
         if is_flat {

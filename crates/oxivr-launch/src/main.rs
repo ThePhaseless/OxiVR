@@ -52,9 +52,6 @@ mod launch {
     };
     use windows::core::{Error, HSTRING, Owned, PWSTR};
 
-    /// `SCS_64BIT_BINARY` of the Windows headers.
-    const BINARY_64_BIT: u32 = 6;
-
     /// SteamVR's variable for the key of the app that it starts.
     const STEAMVR_KEY: &str = "STEAMVR_APPKEY";
 
@@ -523,11 +520,14 @@ mod launch {
                 Failure::new(Problem::NotAProgram, reason)
             }
         })?;
-        if kind != BINARY_64_BIT {
-            let reason = format!("{} is not a 64-bit program", exe.display());
-            return Err(Failure::new(Problem::Not64Bit, reason));
-        }
-        Ok(())
+        // Any file named .exe that Windows cannot read counts as a program for DOS.
+        let problem = match kind {
+            system::BINARY_64_BIT => return Ok(()),
+            system::BINARY_32_BIT => Problem::Not64Bit,
+            _ => Problem::NotAProgram,
+        };
+        let reason = format!("{} is a program of kind {kind}", exe.display());
+        Err(Failure::new(problem, reason))
     }
 
     fn create_suspended(target: &Target) -> Result<PROCESS_INFORMATION, Failure> {

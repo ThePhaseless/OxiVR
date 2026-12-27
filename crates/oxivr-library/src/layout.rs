@@ -31,6 +31,8 @@ impl Place {
 /// The lengths for one size of the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
+    /// The size of the window.
+    pub window: (f64, f64),
     pub is_narrow: bool,
     /// Between the edge of the window and the plates.
     pub margin: f64,
@@ -66,6 +68,7 @@ impl Layout {
         let card = length((width - 32.0).min(520.0));
         let steps_padding = if is_narrow { 18.0 } else { 28.0 };
         Self {
+            window: (width, height),
             is_narrow,
             margin,
             gap,
@@ -80,7 +83,9 @@ impl Layout {
             },
             card,
             // The border of 1 on both sides and four circles of 40, then 8 at both ends of a line.
-            step_line: length((card - 2.0 - 2.0 * steps_padding - 160.0) / 3.0 - 16.0),
+            // Whole, and 1 less: Windows rounds each part to pixels, and a row that gets wider than
+            // its place is cut off on all sides, so the ring would lose its top.
+            step_line: length(((card - 2.0 - 2.0 * steps_padding - 160.0) / 3.0 - 17.0).floor()),
         }
     }
 
@@ -209,16 +214,13 @@ mod tests {
     fn card() {
         let layout = Layout::new(960.0, 600.0);
         assert_eq!(layout.card, 520.0);
-        assert!(is_near(
-            3.0 * (layout.step_line + 16.0) + 160.0 + 56.0 + 2.0,
-            520.0
-        ));
+        // The row is a little smaller than its place.
+        let free = 520.0 - (3.0 * (layout.step_line + 16.0) + 160.0 + 56.0 + 2.0);
+        assert!((3.0..6.0).contains(&free), "{free}");
         let narrow = Layout::new(480.0, 600.0);
         assert_eq!(narrow.card, 448.0);
-        assert!(is_near(
-            3.0 * (narrow.step_line + 16.0) + 160.0 + 36.0 + 2.0,
-            448.0
-        ));
+        let free = 448.0 - (3.0 * (narrow.step_line + 16.0) + 160.0 + 36.0 + 2.0);
+        assert!((3.0..6.0).contains(&free), "{free}");
     }
 
     #[test]

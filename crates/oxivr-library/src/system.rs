@@ -59,9 +59,10 @@ const LIBRARIES: &str = r"Software\Oculus VR, LLC\Oculus\Libraries";
 const OCULUS: &str = r"SOFTWARE\Oculus VR, LLC\Oculus";
 const OPENXR: &str = r"SOFTWARE\Khronos\OpenXR\1";
 
-/// `RT_RCDATA` and `SCS_32BIT_BINARY` of the Windows headers.
+/// `RT_RCDATA`, `SCS_32BIT_BINARY` and `SCS_64BIT_BINARY` of the Windows headers.
 const RT_RCDATA: PCWSTR = PCWSTR(10 as _);
-const BINARY_32_BIT: u32 = 0;
+pub const BINARY_32_BIT: u32 = 0;
+pub const BINARY_64_BIT: u32 = 6;
 
 /// The starter program that Unreal Engine puts beside a game keeps the path of the real exe here.
 const REAL_EXE: PCWSTR = PCWSTR(201 as _);
