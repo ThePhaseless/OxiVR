@@ -160,7 +160,8 @@ pub enum Message {
     /// The new grid is where the old one was.
     Restored,
     LogScrolled(ScrollViewMetrics),
-    Key(VirtualKey),
+    /// A key for this cell.
+    Key(String, VirtualKey),
     /// This cell has the focus, or a button in it.
     Focused(String),
     Unfocused(String),
@@ -235,6 +236,18 @@ pub struct Open {
     pub time: Duration,
 }
 
+/// A game whose name the player changes.
+pub struct Renaming {
+    /// The key of the game.
+    pub key: String,
+    /// The new name so far.
+    pub name: String,
+    since: Instant,
+    /// The player has pressed Enter. Windows tells of the last letters only after that key, so the
+    /// name goes out when the field has lost the focus, and that comes later still.
+    is_done: bool,
+}
+
 /// Where the pointer is. Its handlers run at once and ask for a new view only after a change.
 #[derive(Clone, Default, PartialEq)]
 pub struct Pointer {
@@ -279,8 +292,7 @@ pub struct Window {
     pub open_list: Option<List>,
     /// The last list that was closed, with a number. A new key on its button closes it.
     closed_list: Option<(List, u64)>,
-    /// The key of the game, the new name so far, and when it began.
-    pub renaming: Option<(String, String, Instant)>,
+    pub renaming: Option<Renaming>,
     /// The file dialog is open or on its way.
     is_choosing: bool,
     pub is_adding: bool,
@@ -412,13 +424,8 @@ impl Component for Window {
                 }
             }
 
-            Message::Key(VirtualKey::ESCAPE) => self.go_back(context),
-            Message::Key(F2) => {
-                if let Some(key) = self.focused.clone() {
-                    self.rename(&key);
-                }
-            }
-            Message::Key(key) => self.move_focus(key),
+            Message::Key(cell, F2) => self.rename(&cell),
+            Message::Key(cell, key) => self.move_focus(&cell, key),
             Message::Focused(key) => self.focused = Some(key),
             Message::Unfocused(key) => {
                 if self.focused.as_ref() == Some(&key) {
@@ -485,26 +492,31 @@ impl Component for Window {
                 }
             },
             Message::Name(name) => {
-                if let Some((_, new, _)) = &mut self.renaming {
-                    *new = name;
+                if let Some(renaming) = &mut self.renaming {
+                    renaming.name = name;
                 }
             }
             Message::NameDone(is_new) => {
-                if let Some((key, name, _)) = self.renaming.take() {
-                    self.focus_tile(&key);
-                    if is_new {
-                        self.send(Command::Rename(key, name));
+                if let Some(renaming) = &mut self.renaming {
+                    let key = renaming.key.clone();
+                    renaming.is_done = true;
+                    if !is_new {
+                        self.renaming = None;
                     }
+                    self.focus_tile(&key);
                 }
             }
             Message::NameUnfocused => match &self.renaming {
                 // The menu gives the focus back when it closes, a moment after the field got it.
-                Some((.., since)) if since.elapsed() < Duration::from_millis(500) => {
+                Some(renaming)
+                    if !renaming.is_done
+                        && renaming.since.elapsed() < Duration::from_millis(500) =>
+                {
                     self.focus_on(&self.name_field.clone());
                 }
                 _ => {
-                    if let Some((key, name, _)) = self.renaming.take() {
-                        self.send(Command::Rename(key, name));
+                    if let Some(renaming) = self.renaming.take() {
+                        self.send(Command::Rename(renaming.key, renaming.name));
                     }
                 }
             },
@@ -726,8 +738,8 @@ impl Window {
                 self.focus_tile(key);
             }
         }
-        if let Some((key, ..)) = &self.renaming
-            && !keys.contains(key)
+        if let Some(renaming) = &self.renaming
+            && !keys.contains(&renaming.key)
         {
             self.renaming = None;
         }
@@ -1006,16 +1018,20 @@ impl Window {
 
     fn rename(&mut self, key: &str) {
         if let Some(row) = self.row(key) {
-            self.renaming = Some((key.to_owned(), row.name.clone(), Instant::now()));
+            self.renaming = Some(Renaming {
+                key: key.to_owned(),
+                name: row.name.clone(),
+                since: Instant::now(),
+                is_done: false,
+            });
             self.focus_on(&self.name_field.clone());
         }
     }
 
-    fn move_focus(&mut self, key: VirtualKey) {
+    fn move_focus(&mut self, cell: &str, key: VirtualKey) {
         let keys = self.rows().iter().map(|row| row.key.as_str());
         let keys: Vec<&str> = keys.chain([ADD]).collect();
-        let focused = self.focused.as_deref();
-        let index = keys.iter().position(|key| Some(*key) == focused);
+        let index = keys.iter().position(|key| *key == cell);
         let columns = Layout::new(self.size.width, self.size.height).columns as isize;
         let step = match key {
             VirtualKey::LEFT => -1,
@@ -1118,21 +1134,40 @@ impl Window {
     /// The keys that belong to no single control.
     fn keys(&self, context: &ViewContext<Self>) -> RoutedCallback<KeyEventInfo> {
         let pointer = Rc::clone(&self.pointer);
-        let (sender, keys) = (context.sender(), context.callback(Message::Key));
+        let (sender, back) = (context.sender(), context.callback(|()| Message::Back));
         let is_open = self.open.is_some();
-        // Not whether a cell has the focus: this view may still be from before the last move.
-        let is_in_grid = !is_open && self.renaming.is_none();
         RoutedCallback::new(move |info: KeyEventInfo| {
             if !std::mem::replace(&mut pointer.borrow_mut().is_away, true) {
                 let _ = sender.send(Message::Redraw);
             }
-            let is_ours = match info.key {
-                VirtualKey::ESCAPE => is_open,
-                VirtualKey::LEFT | VirtualKey::RIGHT | VirtualKey::UP | VirtualKey::DOWN | F2 => {
-                    is_in_grid
-                }
-                _ => false,
-            };
+            let is_ours = is_open && info.key == VirtualKey::ESCAPE;
+            if is_ours {
+                back.call(());
+            }
+            is_ours
+        })
+    }
+
+    /// The keys of a cell of the shelf. The cell itself says that it has the focus, because Windows
+    /// tells of a new focus only after the next key.
+    pub fn cell_keys(
+        &self,
+        cell: &str,
+        context: &ViewContext<Self>,
+    ) -> RoutedCallback<KeyEventInfo> {
+        let cell = cell.to_owned();
+        let keys = context.callback(move |key| Message::Key(cell.clone(), key));
+        let is_free = self.renaming.is_none();
+        RoutedCallback::new(move |info: KeyEventInfo| {
+            let is_ours = is_free
+                && [
+                    VirtualKey::LEFT,
+                    VirtualKey::RIGHT,
+                    VirtualKey::UP,
+                    VirtualKey::DOWN,
+                    F2,
+                ]
+                .contains(&info.key);
             if is_ours {
                 keys.call(info.key);
             }

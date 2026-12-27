@@ -9,7 +9,9 @@ use oxivr_library::texts::{Label, cut, play_name, state_name};
 use windows_reactor::*;
 
 use crate::icons::{self, ON_COVER, WHITE, glyph, named_glyph};
-use crate::window::{ADD, BAND, List, Message, Phase, USE, Window, flyout, is_chosen, with_shadow};
+use crate::window::{
+    ADD, BAND, List, Message, Phase, Renaming, USE, Window, flyout, is_chosen, with_shadow,
+};
 use crate::worker::Row;
 
 /// The shelf goes and comes.
@@ -96,6 +98,7 @@ impl Window {
                 // Without a background only the parts on it would be under the pointer.
                 false => Color::transparent(),
             })
+            .on_preview_key_down(self.cell_keys(key, context))
             .on_got_focus(
                 context.callback(move |_: FocusEventInfo| Message::Focused(focused.clone())),
             )
@@ -213,7 +216,7 @@ impl Window {
             .content(dots);
         parts.push(keyed("more", dots));
 
-        if let Some((key, name, _)) = &self.renaming
+        if let Some(Renaming { key, name, .. }) = &self.renaming
             && *key == row.key
         {
             parts.push(keyed("name", self.name_field(layout, name, context)));
