@@ -922,6 +922,11 @@ The error text quotes the offending line, so a failed run names the call and the
 
 Both kinds copy `x64/*` of Mesa beside the test game (a smaller set was never tested). `vulkan` also copies `vulkan-1.dll` from `VulkanRT-X64-1.4.370.0-Components/x64` and writes a DWORD 0 under `HKLM\SOFTWARE\Khronos\Vulkan\Drivers` named with the full path of `dzn_icd.x86_64.json`, and no other driver.
 
+**Found by the first CI runs.**
+- Mesa 26.3.3 writes the subgroup size of a compute shader into the `PSV0` part of the program for every shader model, but into the module only from model 6.6. Microsoft's validator compares the two, so `vkCreateComputePipelines` fails for each compute shader with an older model, also for ours. The shader is right: with `DZN_DEBUG=experimental` (no validator) and the developer mode of Windows its pixels are right too. So the Vulkan tests set this variable and `-Mesa vulkan` turns the developer mode on. Nothing in the DLL depends on it.
+- The debug layer of Direct3D 12 (`DZN_DEBUG=d3d12`) found a mirror that was destroyed while the queue still used it. The DLL waited for the queue only when it had submitted something itself, and with a mirror alone and no frame it had not. It now remembers the queue that is set when the first texture is made. The layer stays on in the Vulkan tests and ends the game in such a case.
+- `ci/check-d3d12.ps1` runs `d3d12_picture` once more with the same layer and allows no error. So the resource states of step 4 are proven in CI, not only read. The barriers for Vulkan and the lists for OpenGL are not: the drivers of Mesa translate them.
+
 **`ci.yml`, job `windows`.** After the step that calls `setup-windows.ps1` with `-XRMimic` and before the OpenXR tests, two steps. Cargo says where it put the test program; nobody guesses its private folders, and two builds of the same test cannot both match:
 
 ```yaml
