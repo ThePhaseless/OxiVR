@@ -2,24 +2,24 @@
 
 OxiVR's CI uses [XRMimic](https://github.com/rdeioris/XRMimic), an OpenXR simulator, as its runtime. The pinned version comes from [a fork](https://github.com/ThePhaseless/XRMimic) with fixes that the original does not have yet. XRMimic is only a test tool and is never part of a package for players. This repository holds no XRMimic code and no patch: gaps are fixed in XRMimic itself, and `ci/xrmimic.json` names the version that CI builds.
 
-The first CI run with commit `53f994d` of the fork passed 12 of 14 `xr::` tests. R2 and R5 are the two that fail.
+The pinned commit `133fcf8` of the fork meets all of them.
 
 ## Requirements
 
-| # | Exact behaviour | Switch | Used by | State at `53f994d` |
+| # | Exact behaviour | Switch | Used by | State at `133fcf8` |
 |---|---|---|---|---|
 | R1 | Runs on a hosted Windows runner without a GPU: the DLL loads, and a D3D11 session, its swapchains, `xrEndFrame` and `GET /v1/capture/eyes` work without a window and without a graphics device of its own | `XRMIMIC_WINDOW=off` | all `xr::` tests | works |
-| R2 | No headset: `xrGetSystem` returns `XR_ERROR_FORM_FACTOR_UNAVAILABLE` | device file `headset=0` | `no_headset` | **missing** |
-| R3 | Hides or stops a session and gives it back, without an exit request. `SYNCHRONIZED`: the running session goes there through every state between, and stays there. `IDLE`: it goes on to `STOPPING`; after `xrEndSession` it stays `IDLE`. `FOCUSED`: a hidden session goes back through `VISIBLE`; an ended one gets `READY`. | `POST /v1/session {"limit": "..."}` | `visible_gated_hidden`, `visible_gated_interrupted`, `always_sending_interrupted` | works, but acts at the next `xrPollEvent` or `xrEndFrame`. So no test forces `READY` within the `xrEndSession` call. |
+| R2 | No headset: `xrGetSystem` returns `XR_ERROR_FORM_FACTOR_UNAVAILABLE` | device file `headset=0` | `no_headset` | works |
+| R3 | Hides or stops a session and gives it back, without an exit request. `SYNCHRONIZED`: the running session goes there through every state between, and stays there. `IDLE`: it goes on to `STOPPING`; after `xrEndSession` it stays `IDLE`. `FOCUSED`: a hidden session goes back through `VISIBLE`; an ended one gets `READY`. `RESTART`: goes to `STOPPING` at once, and `READY` comes in the same `xrEndSession` call as `IDLE`. | `POST /v1/session {"limit": "..."}` | `visible_gated_hidden`, `visible_gated_interrupted`, `always_sending_interrupted` | works |
 | R4 | `XrSpaceVelocity` in the chain of `xrLocateSpace` gets both valid flags for a located space. Linear and angular velocity are the change of the pose since the frame before, divided by the frame period, along the axes of the base space. | always | `poses_and_picture` | works |
-| R5 | Each eye has its own FOV and its own turn about the vertical axis. `xrLocateViews` and `session.user.eyes` of `/v1/state` use them. Without these keys the right eye stays the mirror image of the left. | device file `right_fov_left`, `right_fov_right`, `right_fov_up`, `right_fov_down`, `left_eye_yaw`, `right_eye_yaw` (degrees, positive turns left) | `uneven_eyes` | **missing** |
+| R5 | Each eye has its own FOV and its own turn about the vertical axis. `xrLocateViews` and `session.user.eyes` of `/v1/state` use them. Without these keys the right eye stays the mirror image of the left. | device file `right_fov_left`, `right_fov_right`, `right_fov_up`, `right_fov_down`, `left_eye_yaw`, `right_eye_yaw` (degrees, positive turns left) | `uneven_eyes` | works |
 | R6 | `xrBeginSession` resets the frame order. A frame that was begun but not ended when the session stopped is forgotten, so the first `xrBeginFrame` after the restart returns `XR_SUCCESS`. | always | `visible_gated_interrupted`, `always_sending_interrupted` | works |
 
 A missing requirement makes its test **fail**. No test is skipped, and no rule is relaxed, because of XRMimic.
 
 ## What must stay as it is
 
-OxiVR also relies on these things, which exist at `53f994d`:
+OxiVR also relies on these things, which exist at `133fcf8`:
 
 - Environment variables, also in an elevated process: `XRMIMIC_WINDOW`, `XRMIMIC_CONTROL` (`127.0.0.1:0` picks a free port), `XRMIMIC_CONTROL_FILE`, `XRMIMIC_DEVICE_FILE`, `XRMIMIC_LOG`, `XRMIMIC_TRACE_FILE`.
 - Device file keys: `name`, `eye_width`, `eye_height`, `fov_left`, `fov_right`, `fov_up`, `fov_down`, `ipd_mm`, `eye_height_m`, `refresh_rates`, `default_refresh`, `extensions`. An empty `extensions=` switches off every optional extension.

@@ -901,7 +901,7 @@ extensions=
             });
         }
 
-        /// Two long stops, and one that ends as soon as it is seen.
+        /// Two long stops, and one after which `READY` comes in the same `xrEndSession` call.
         #[track_caller]
         fn stop_three_times(&mut self) {
             for _ in 0..2 {
@@ -913,11 +913,7 @@ extensions=
                 self.control.limit("FOCUSED").unwrap();
                 self.wait_for_picture();
             }
-            self.control.limit("IDLE").unwrap();
-            self.wait_for_session("STOPPING or IDLE", |session| {
-                session["state"] == "STOPPING" || session["state"] == "IDLE"
-            });
-            self.control.limit("FOCUSED").unwrap();
+            self.control.limit("RESTART").unwrap();
             let folder = self.program.folder.clone();
             let signal = "the third xrEndSession and a new xrBeginSession";
             self.program.wait(signal, SIGNAL_LIMIT, || {

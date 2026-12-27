@@ -28,7 +28,7 @@ impl Control {
     }
 
     /// The furthest state the session may reach: `SYNCHRONIZED` hides it, `IDLE` stops it,
-    /// `FOCUSED` gives it back.
+    /// `FOCUSED` gives it back, `RESTART` stops it and starts it again at once.
     pub fn limit(&self, state: &str) -> Result<(), String> {
         self.json("POST", "/v1/session", Some(json!({ "limit": state })))
             .map(drop)
