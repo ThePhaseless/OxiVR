@@ -880,6 +880,10 @@ impl Window {
 
     /// Width and height of the text.
     fn measure(&self, text: &str, width: i32, format: DRAW_TEXT_FORMAT) -> (i32, i32) {
+        if text.is_empty() {
+            // The pointer of an empty slice points to nothing, and `DrawTextW` reads there.
+            return (0, 0);
+        }
         let mut text: Vec<u16> = text.encode_utf16().collect();
         let mut area = RECT {
             right: width,
