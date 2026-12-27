@@ -245,11 +245,19 @@ impl Window {
             )
     }
 
-    /// Ends the game. While the player may be playing it, only the second click does.
+    /// Ends the game. While the player may be playing it, only the second click does. The button is
+    /// red only while it waits for that click.
     fn kill_button(&self, open: &Open, context: &mut ViewContext<Self>) -> Border {
-        const USUAL: Color = Color::rgb(0xc4, 0x2b, 0x1c);
-        const OVER: Color = Color::rgb(0xb3, 0x27, 0x1a);
-        const SURE: Color = Color::rgb(0xa4, 0x17, 0x0b);
+        // As it is, under the pointer and pressed. The first ones are those of a WinUI button on
+        // something dark.
+        let [usual, over, pressed] = match open.is_sure {
+            false => [15, 21, 8].map(|alpha| Color::argb(alpha, 255, 255, 255)),
+            true => [
+                Color::rgb(0xc4, 0x2b, 0x1c),
+                Color::rgb(0xb3, 0x27, 0x1a),
+                Color::rgb(0xa4, 0x17, 0x0b),
+            ],
+        };
         let size = if open.is_beating { 1.18 } else { 1.0 };
         let cross = Border::new()
             .scale(size, size)
@@ -260,16 +268,15 @@ impl Window {
             parts.push(word(self.text(Label::Kill)).foreground(WHITE).into());
         }
         let name = self.text(Label::KillGame);
-        let over = if open.is_sure { SURE } else { OVER };
         let overrides = ResourceOverrides::new()
             .set("ButtonBackgroundPointerOver", over)
-            .set("ButtonBackgroundPressed", SURE)
+            .set("ButtonBackgroundPressed", pressed)
             .set("ButtonForeground", WHITE)
             .set("ButtonForegroundPointerOver", WHITE)
             .set("ButtonForegroundPressed", WHITE);
         let button = Button::new()
             .resource_overrides(overrides)
-            .background(if open.is_sure { SURE } else { USUAL })
+            .background(usual)
             .height(32.0)
             .padding(Thickness::xy(8.0, 0.0))
             .automation_name(name)
