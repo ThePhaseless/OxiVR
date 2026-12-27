@@ -61,7 +61,8 @@ pub struct View {
 pub struct Eyes {
     /// In the space of the output: the identity when every layer is head-locked.
     pub head: Posef,
-    /// `HmdToEyePose` of this frame.
+    /// `HmdToEyePose` of this frame. Like in the original, the game decides only the position; the
+    /// rotation is the one that it got from us.
     pub offsets: [Posef; 2],
     /// `HmdSpaceToWorldScaleInMeters`. A number that is not positive and finite counts as 1.
     pub world_scale: f32,
@@ -140,6 +141,7 @@ pub fn output_view(layers: &[Placed], eye: usize, eyes: &Eyes) -> View {
         } => {
             let (size, fov) = (viewport[eye].size, fov[eye]);
             let usable = is_visible(viewport[eye])
+                && is_rotation(pose[eye].orientation)
                 && finite(&[fov.left, fov.right, fov.up, fov.down])
                 && fov.left + fov.right > 0.0
                 && fov.up + fov.down > 0.0;
@@ -298,6 +300,12 @@ fn constants(placed: &Placed, eye: usize, view: &View, eyes: &Eyes) -> Option<Co
     if !viewport.is_none_or(is_visible) || (kind != KIND_QUAD && !finite(map.as_flattened())) {
         return None;
     }
+    let Vector3f { x, y, z } = pose.position;
+    if !is_rotation(pose.orientation)
+        || (matches!(kind, KIND_QUAD | KIND_CYLINDER) && !finite(&[x, y, z]))
+    {
+        return None;
+    }
 
     let viewport = viewport.unwrap_or_default();
     let TimewarpProjectionDesc {
@@ -341,6 +349,10 @@ fn is_visible(viewport: Recti) -> bool {
 
 fn finite(numbers: &[f32]) -> bool {
     numbers.iter().all(|v| v.is_finite())
+}
+
+fn is_rotation(q: Quatf) -> bool {
+    finite(&[q.x, q.y, q.z, q.w])
 }
 
 /// The first row of `Constants::map` for a picture with this view.
@@ -984,6 +996,53 @@ mod tests {
             eye_layer(rect(0, 0, 2000, 2000), RIGHT, turned(yaw(5.0))),
         ];
         assert_eq!(output_view(&layers, 1, &eyes).pose, turned(yaw(5.0)));
+    }
+
+    #[test]
+    fn a_layer_with_a_pose_that_is_no_number_is_not_drawn() {
+        let eyes = eyes();
+        for bad in [f32::NAN, f32::INFINITY] {
+            let rotation = turned(Quatf {
+                y: bad,
+                ..Quatf::IDENTITY
+            });
+            let position = at(0.0, bad, -2.0);
+            for pose in [rotation, position] {
+                assert_eq!(draw_of(quad(pose, 1.0, 1.0)), None);
+                assert_eq!(draw_of(cylinder(pose, 2.0, 2.0, 1.0)), None);
+                assert_eq!(draw_of(head_locked(quad(pose, 1.0, 1.0))), None);
+            }
+            assert_eq!(draw_of(cube(rotation.orientation)), None);
+            let mut of_matrix = matrix(FULL, [[1.0; 4]; 4]);
+            if let Shape::Matrix { pose, .. } = &mut of_matrix.layer.shape {
+                *pose = [rotation; 2];
+            }
+            assert_eq!(draw_of(of_matrix), None);
+
+            // Both eyes are bad: nobody sees the scene, and it does not turn the output.
+            let scene = eye_layer(FULL, SQUARE, rotation);
+            for eye in 0..2 {
+                let view = output_view(&[scene], eye, &eyes);
+                assert_eq!(view.pose, eyes.offsets[eye]);
+                assert_eq!(draws(&[scene], eye, &view, &eyes), []);
+            }
+
+            // Only the right eye is bad: the left one goes on, and the panel shows in both.
+            let mut scene = eye_layer(FULL, SQUARE, turned(yaw(10.0)));
+            if let Shape::Eye { pose, .. } = &mut scene.layer.shape {
+                pose[1] = rotation;
+            }
+            let layers = [scene, quad(at(0.0, 0.0, -2.0), 1.0, 1.0)];
+            for (eye, pose, shown) in [
+                (0, turned(yaw(10.0)), &[0, 1][..]),
+                (1, eyes.offsets[1], &[1]),
+            ] {
+                let view = output_view(&layers, eye, &eyes);
+                assert_eq!(view.pose, pose);
+                let draws = draws(&layers, eye, &view, &eyes);
+                assert_eq!(draws.iter().map(|d| d.layer).collect::<Vec<_>>(), shown);
+            }
+        }
     }
 
     #[test]

@@ -28,9 +28,25 @@ impl Control {
     }
 
     /// The furthest state the session may reach: `SYNCHRONIZED` hides it, `IDLE` stops it,
-    /// `FOCUSED` gives it back, `RESTART` stops it and starts it again at once.
+    /// `FOCUSED` gives it back, `RESTART` stops it and starts it again at once. `LOSS_PENDING` is the
+    /// end of this session, and the next one has no limit.
     pub fn limit(&self, state: &str) -> Result<(), String> {
         self.json("POST", "/v1/session", Some(json!({ "limit": state })))
+            .map(drop)
+    }
+
+    /// Whether the player wears the headset. The game hears of it when it reads events, and the next
+    /// session takes it over.
+    pub fn presence(&self, present: bool) -> Result<(), String> {
+        self.json("POST", "/v1/presence", Some(json!({ "present": present })))
+            .map(drop)
+    }
+
+    /// Changes the headset; `settings` has the lines of a device file. The eye distance and the FOV
+    /// change at once, the refresh rate and the picture size with the next session. With `headset=0`
+    /// it is unplugged, but a running session goes on.
+    pub fn device(&self, settings: &str) -> Result<(), String> {
+        self.json("POST", "/v1/device", Some(json!({ "settings": settings })))
             .map(drop)
     }
 
@@ -142,6 +158,23 @@ mod tests {
             server("HTTP/1.1 200 OK\r\n\r\n{\"passed\": false, \"error\": \"no session\"}");
         assert!(control.script(source).unwrap_err().contains("no session"));
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn changes_of_the_headset() {
+        const OK: &str = "HTTP/1.0 200 OK\r\n\r\n{\"ok\": true}";
+        let sent = |change: fn(&Control) -> Result<(), String>| {
+            let (control, thread) = server(OK);
+            change(&control).unwrap();
+            let (line, body) = thread.join().unwrap();
+            (line, serde_json::from_str::<Value>(&body).unwrap())
+        };
+        let (line, body) = sent(|control| control.presence(false));
+        assert_eq!(line, "POST /v1/presence HTTP/1.0");
+        assert_eq!(body, json!({ "present": false }));
+        let (line, body) = sent(|control| control.device("eye_width=640\nheadset=0"));
+        assert_eq!(line, "POST /v1/device HTTP/1.0");
+        assert_eq!(body, json!({ "settings": "eye_width=640\nheadset=0" }));
     }
 
     #[test]

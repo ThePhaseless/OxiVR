@@ -71,16 +71,6 @@ pub fn default_eye_fov(raw: [FovPort; 2], rotations: [Quatf; 2], minor: u32) -> 
     }
 }
 
-/// The view in the result of the old `ovr_GetRenderDesc`, which cannot carry an eye rotation.
-/// Before SDK 1.17 the game passes a `default_eye_fov` that is already upright.
-pub fn old_render_desc_fov(given: FovPort, rotation: Quatf, minor: u32) -> FovPort {
-    if minor < 17 {
-        given
-    } else {
-        parallel(given, rotation)
-    }
-}
-
 /// One pair for both eyes, like the original. The larger value wins, so no eye loses sharpness.
 pub fn pixels_per_tan(recommended: [Sizei; 2], raw_fov: [FovPort; 2]) -> Vector2f {
     let [left, right] = [0, 1].map(|eye| {
@@ -226,22 +216,6 @@ mod tests {
         assert_eq!(old[0].right, old[1].left);
         for eye in 0..2 {
             assert!(contains(old[eye], parallel(raw[eye], rotations[eye])));
-        }
-    }
-
-    #[test]
-    fn old_render_description_applies_the_rotation_only_once() {
-        let rotations = [yaw(5.0), yaw(-5.0)];
-        let raw = [BASE_LEFT, BASE_RIGHT];
-        for eye in 0..2 {
-            let given = default_eye_fov(raw, rotations, 16)[eye];
-            assert_eq!(old_render_desc_fov(given, rotations[eye], 16), given);
-
-            let given = default_eye_fov(raw, rotations, 17)[eye];
-            assert_eq!(
-                old_render_desc_fov(given, rotations[eye], 17),
-                parallel(given, rotations[eye])
-            );
         }
     }
 

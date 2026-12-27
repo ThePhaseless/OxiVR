@@ -7,9 +7,7 @@ use std::ffi::{CStr, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use oxivr_core::abi::{
-    ERROR_NOT_INITIALIZED, ERROR_RUNTIME_EXCEPTION, ErrorInfo, LOG_ERROR, OvrResult, SUCCESS,
-};
+use oxivr_core::abi::{ERROR_RUNTIME_EXCEPTION, ErrorInfo, LOG_ERROR, OvrResult, SUCCESS};
 
 use crate::log;
 
@@ -29,15 +27,15 @@ thread_local! {
     static LAST: RefCell<Option<OvrError>> = const { RefCell::new(None) };
 }
 
-/// One error for all threads while the library is not initialised; `None` once it is.
-static INIT_ERROR: Mutex<Option<OvrError>> = Mutex::new(Some(NOT_INITIALIZED));
+/// One answer for all threads while the library is not initialised; `None` once it is.
+static INIT_ERROR: Mutex<Option<OvrError>> = Mutex::new(Some(NO_ERROR));
 
 /// The text of the first panic. Nothing clears it.
 static FATAL: OnceLock<String> = OnceLock::new();
 
-const NOT_INITIALIZED: OvrError = OvrError {
-    code: ERROR_NOT_INITIALIZED,
-    text: Cow::Borrowed("ovr_Initialize was not called"),
+const NO_ERROR: OvrError = OvrError {
+    code: SUCCESS,
+    text: Cow::Borrowed(""),
 };
 
 impl OvrError {
@@ -71,7 +69,7 @@ impl OvrError {
 /// What `log_once` has written.
 static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-/// Something can repeat in every frame, so each line is logged only one time.
+/// Something can repeat in every frame, so each line is logged only one time per start.
 pub fn log_once(level: i32, line: String) {
     let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
     if logged.len() < 1000 && logged.insert(line.clone()) {
@@ -79,7 +77,7 @@ pub fn log_once(level: i32, line: String) {
     }
 }
 
-/// The number of different lines with this text so far.
+/// The number of different lines with this text since the last `forget_lines`.
 #[cfg(test)]
 pub fn logged(text: &str) -> usize {
     let logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -126,7 +124,21 @@ pub fn initialized() {
 
 /// `ovr_Initialize` failed, or with `None`: `ovr_Shutdown` was called.
 pub fn not_initialized(error: Option<OvrError>) {
-    set_init_error(Some(error.unwrap_or(NOT_INITIALIZED)));
+    // As in the original, the answer after a good start names that start.
+    set_init_error(Some(error.unwrap_or(OvrError {
+        code: SUCCESS,
+        text: Cow::Borrowed("ovr_Initialize"),
+    })));
+    forget_lines();
+}
+
+/// Lets `log_once` write every line again. Each start has its own callback, and it must hear of a
+/// failure that an earlier start or `ovr_Detect` had too.
+pub fn forget_lines() {
+    LOGGED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
 }
 
 fn set_init_error(error: Option<OvrError>) {
@@ -148,10 +160,7 @@ pub fn last_error() -> ErrorInfo {
         .clone();
     init_error
         .or_else(|| LAST.try_with(|last| last.borrow().clone()).ok().flatten())
-        .unwrap_or(OvrError {
-            code: SUCCESS,
-            text: Cow::Borrowed(""),
-        })
+        .unwrap_or(NO_ERROR)
         .info()
 }
 
@@ -187,8 +196,14 @@ mod tests {
     /// One test, because the errors belong to the process and a panic is for good.
     #[test]
     fn errors_of_a_whole_run() {
-        assert_eq!(last().0, ERROR_NOT_INITIALIZED);
-        not_initialized(Some(OvrError::new(ERROR_LIB_VERSION, "wrong version")));
+        assert_eq!(last(), (SUCCESS, "<unknown>".into()));
+        // The same failure again: each start writes its line.
+        for _ in 0..2 {
+            assert_eq!(logged("wrong version"), 0);
+            let error = OvrError::new(ERROR_LIB_VERSION, "wrong version");
+            assert_eq!(logged("wrong version"), 1);
+            not_initialized(Some(error));
+        }
         thread::spawn(|| assert_eq!(last(), (ERROR_LIB_VERSION, "wrong version".into())))
             .join()
             .unwrap();
@@ -213,7 +228,8 @@ mod tests {
         assert_eq!(last().1, "ż".repeat(255));
 
         not_initialized(None);
-        assert_eq!(last().0, ERROR_NOT_INITIALIZED);
+        assert_eq!(logged("bad session"), 0);
+        assert_eq!(last(), (SUCCESS, "ovr_Initialize".into()));
         initialized();
 
         assert_eq!(guard(7, || panic!("boom")), 7);

@@ -990,6 +990,9 @@ fn descriptions(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
 }
 
 fn without_a_context(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
+    if !r.allows("every call without a context") {
+        return Ok(());
+    }
     let game = Game::start(api, minor)?;
     let shared = shared(&game)?;
     let desc = color(SIZE);

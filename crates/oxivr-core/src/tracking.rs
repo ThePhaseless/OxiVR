@@ -229,15 +229,17 @@ pub fn device_list_result(results: impl Iterator<Item = OvrResult>) -> OvrResult
     })
 }
 
-/// The original places artificial trackers around the origin of a CV1 and ignores real ones.
-pub fn tracker_pose(index: u32) -> Posef {
+/// The original places artificial trackers around the player of a CV1 and ignores real ones. They
+/// stand still in the room, so they get another pose when the tracking origin moves. `room` is the
+/// LOCAL space seen from that origin.
+pub fn tracker_pose(index: u32, room: Posef) -> Posef {
     let (yaw, x, z) = match index {
         0 => (FRAC_PI_4, -1.0, -1.0),
         1 => (-FRAC_PI_4, 1.0, -1.0),
         _ => (0.75 * PI, -1.0, 1.0),
     };
     let (y, w) = (yaw / 2.0).sin_cos();
-    Posef {
+    let fixed = Posef {
         orientation: Quatf {
             x: 0.0,
             y,
@@ -245,7 +247,8 @@ pub fn tracker_pose(index: u32) -> Posef {
             w,
         },
         position: Vector3f { x, y: 0.0, z },
-    }
+    };
+    transform(room, fixed)
 }
 
 /// All zero from index 4 on.
@@ -569,11 +572,33 @@ mod tests {
             (2, vec3(-1.0, 0.0, 1.0), 0.923880, 0.382683),
             (u32::MAX, vec3(-1.0, 0.0, 1.0), 0.923880, 0.382683),
         ] {
-            let pose = tracker_pose(index);
+            let pose = tracker_pose(index, Posef::IDENTITY);
             assert_eq!(pose.position, position);
             let q = pose.orientation;
             assert_near(vec3(q.x, q.y, q.z), vec3(0.0, y, 0.0));
             assert!((q.w - w).abs() < 0.0001);
+        }
+    }
+
+    #[test]
+    fn trackers_stand_still_in_the_room() {
+        // A quarter turn to the left, and 1.5 m up.
+        let room = Posef {
+            orientation: yaw_pitch(90.0, 0.0),
+            position: vec3(2.0, 1.5, 0.0),
+        };
+        for (index, position, yaw) in [
+            (0, vec3(1.0, 1.5, 1.0), 135.0),
+            (1, vec3(1.0, 1.5, -1.0), 45.0),
+            (2, vec3(3.0, 1.5, 1.0), 225.0),
+        ] {
+            let pose = tracker_pose(index, room);
+            assert_near(pose.position, position);
+            let ahead = vec3(0.0, 0.0, -1.0);
+            assert_near(
+                rotate(pose.orientation, ahead),
+                rotate(yaw_pitch(yaw, 0.0), ahead),
+            );
         }
     }
 

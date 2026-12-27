@@ -1044,6 +1044,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn depth_with_samples_is_read_from_the_middle_one() {
+        let gpu = Gpu::new();
+        for sample in 0..4 {
+            // Every sample means 0.1 m, except this one, which means 2 m.
+            let (target, depth_ms) = gpu.depth(4, 1.0);
+            let viewport = D3D11_VIEWPORT {
+                Width: SIZE as f32,
+                Height: SIZE as f32,
+                MinDepth: 0.05,
+                MaxDepth: 0.05,
+                ..Default::default()
+            };
+            unsafe {
+                let context = &gpu.context;
+                context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                context.VSSetShader(&gpu.compositor.vertex, None);
+                context.RSSetState(&gpu.compositor.rasterizer);
+                context.RSSetViewports(Some(&[viewport]));
+                context.OMSetRenderTargets(None, &target);
+                context.OMSetBlendState(None, None, 1 << sample);
+                context.Draw(3, 0);
+                context.ClearState();
+            }
+            let sources = [
+                Source {
+                    depth_ms,
+                    ..gpu.solid(RED)
+                },
+                gpu.solid(GREEN),
+            ];
+            let color = gpu
+                .draw(&[draw(0, scene()), draw(1, panel(1.0))], &sources)
+                .at(CENTER);
+            // The panel is 1 m away.
+            let expected = if sample == 2 { GREEN } else { RED };
+            assert_eq!(color, expected, "sample {sample}");
+        }
+    }
+
     /// `draws` never gives such numbers for a quad, so these are written by hand.
     #[test]
     fn nan_in_the_shader() {

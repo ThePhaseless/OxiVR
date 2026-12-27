@@ -3,10 +3,17 @@
 //! Keys: `library {path, version}`, `arguments`, `minor`, `graphics` (a name that the option
 //! `--graphics` takes), `adapter {name, luid {low, high}}`, `ended_by` (`done`, `should_quit` or
 //! `time_limit`), `tests [{name, result, expected, actual}]` and `samples`. All times in `samples`
-//! are seconds of `ovr_GetTimeInSeconds`:
+//! are seconds of `ovr_GetTimeInSeconds`, and a `pose` is `{orientation [x, y, z, w], position
+//! [x, y, z]}`:
 //!
 //! - `head {eye_level [x, y, z], floor_level [x, y, z]}`
-//! - `eyes [{fov {up, down, left, right}, viewport {x, y, w, h}, pixels_per_tan [x, y]}; 2]`
+//! - `eyes [{fov {up, down, left, right}, viewport {x, y, w, h}, pixels_per_tan [x, y], pose}; 2]`:
+//!   `pose` is the eye on the head, from `ovr_GetRenderDesc2`
+//! - `sensors {eye_level [pose; 3], floor_level [pose; 3]}`: the poses of the sensors in each origin
+//! - `start {first_texture, first_frame, status [{time, visible, present, mounted, input_focus,
+//!   overlay_present}]}`: the first status of a session and every change until the picture has
+//!   started. Here all times count from the creation of the session. The last two fields stay 0
+//!   for an SDK that does not have them.
 //! - `refresh_rate`
 //! - `visible_changes [{time, visible}]`: the first value of `IsVisible` and every change
 //! - `frame_times`: when each frame was handed over
@@ -23,6 +30,10 @@
 //! - `vibration {once, repeated, stop, tick, clip}`, each `[begin, end]`: the phases of the suite
 //!   `vibrate`
 //! - `boundary [width, depth]`: the play area in metres, null without one
+//! - `sessions [{refresh_rate, resolution [w, h]}; 2]`: the headset of the new session after each
+//!   loss of the suite `display-lost`
+//! - `first_code`: what the first call gave that failed in the suites `session-lost`,
+//!   `runtime-gone` and `runtime-gone-shutdown`
 //! - `left_running`: process id of the program that `--starts` left running
 
 use std::fmt::Debug;
@@ -40,6 +51,8 @@ pub struct Report {
     /// Stands before the name of each test.
     pub group: &'static str,
     pub failures: usize,
+    /// The option `--gentle`; see [`Report::allows`].
+    pub gentle: bool,
 }
 
 impl Report {
@@ -56,6 +69,7 @@ impl Report {
             tests: Vec::new(),
             group: "",
             failures: 0,
+            gentle: false,
         }
     }
 
@@ -89,6 +103,20 @@ impl Report {
 
     pub fn needs_human(&mut self, name: &str, expected: &str, actual: &str) {
         self.add(name, "needs_human", expected.into(), actual.into());
+    }
+
+    /// A check that this run cannot or must not do. Only stderr tells of it.
+    pub fn left_out(&self, name: &str) {
+        eprintln!("left_out  {}: {name}", self.group);
+    }
+
+    /// Asks before a check that would change the player's own setup or can end the process in Meta's
+    /// library. With `--gentle` the check is left out.
+    pub fn allows(&self, name: &str) -> bool {
+        if self.gentle {
+            self.left_out(name);
+        }
+        !self.gentle
     }
 
     /// Writes the report to the file, or to stdout without one.
@@ -208,6 +236,11 @@ mod tests {
         report.equal("same", 1, 1);
         report.equal("other", 1, 2);
         report.needs_human("look", "a picture", "not checked");
+        // Leaves no trace here, so "every test passed" keeps its meaning.
+        report.left_out("not now");
+        assert!(report.allows("a bold check"));
+        report.gentle = true;
+        assert!(!report.allows("a bold check"));
         report.sample("refresh_rate", json!(90.0));
         assert_eq!(report.failures, 1);
 
@@ -220,6 +253,7 @@ mod tests {
         assert_eq!(read["minor"], 37);
         assert_eq!(read["ended_by"], "done");
         assert_eq!(read["samples"]["refresh_rate"], 90.0);
+        assert_eq!(read["tests"].as_array().unwrap().len(), 3);
         let results: Vec<_> = (0..3).map(|i| read["tests"][i]["result"].clone()).collect();
         assert_eq!(results, ["pass", "fail", "needs_human"]);
         assert_eq!(

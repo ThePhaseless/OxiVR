@@ -10,7 +10,7 @@ use windows::core::{GUID, IUnknown, Interface};
 use super::textures::{invalid_parameter, other_api};
 use crate::d3d11::{self, Buffers};
 use crate::guard::{OvrError, Result, guard, guard_result};
-use crate::session::find;
+use crate::session::{find, find_alive};
 use crate::shared::GameDevice;
 
 pub(super) fn null_output() -> OvrError {
@@ -53,7 +53,7 @@ pub(super) unsafe fn create(
             "the description of a mirror texture is NULL",
         ));
     }
-    let session = find(session)?;
+    let session = find_alive(session)?;
     *mirror = d3d11::create_mirror(&session, &device()?, &read(desc))?;
     Ok(SUCCESS)
 }

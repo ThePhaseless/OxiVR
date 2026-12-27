@@ -128,6 +128,8 @@ Bytes written: minor < 17: 6; minor 17-20: 8 (+ HasInputFocus, OverlayPresent); 
 | HasInputFocus | service says our pid has input focus |
 | OverlayPresent, DepthRequested | last value pushed by the service |
 
+Who sends each value, and what it does after a loss: section 13.
+
 **IsVisible is TRUE immediately after ovr_Create**, before any frame [O: constructor 180107da0 sets the flag; init
 1801089c0 clears it for Invisible; 18015c740 clears it when the first frame has been accepted]. After the first
 accepted frame it follows the service's VR-focus pid. So true -> false -> true around the first frame is possible, if the
@@ -158,8 +160,8 @@ Two frames may be in flight. Each has the state: free -> waited -> begun -> ende
   time-critical runtime thread (1802a0ff0), which sends the frame to the service only after the GPU is done.
 - Target start = previous start + max(half a refresh interval, smoothed CPU time, smoothed remaining GPU time), then phase
   aligned to the refresh using smoothed measurements. It is not a plain vsync wait.
-- 30 s timeout -> -1003 (Timeout). Lost service -> -1006. Shutdown -> -6000. **Any of these sets display lost
-  permanently** for the session.
+- 30 s timeout -> -1003 (Timeout). Lost service -> -1006, but only for the call that was waiting; every later one gives -6000.
+  Shutdown -> -6000. **Any of these sets display lost permanently** for the session. All codes after a loss: section 13.
 - Two registry switches exist: WaitToBeginFrameInterlock (default 1, step 3) and WaitToBeginFrameSkip (default 0).
 
 **BeginFrame(i)** [O] 1800629d0 -> 180171e70 -> 1801a1c30 -> 1802a05c0
@@ -261,8 +263,11 @@ loose thread synchronisation, strongest first:
 | 53-75 / 76-89 / 90-91 | 20 / 22 / 23 | unchanged in HmdDesc; used internally | real name |
 
 - Only Type and ProductName change. Resolution, refresh rate, FOV, Manufacturer, ids and serial stay those of the real headset.
-- For minor < 17, DefaultEyeFov and MaxEyeFov are replaced by a second stored pair (Default = Max for each eye). How that
-  pair is derived: [U].
+- For minor < 17, DefaultEyeFov and MaxEyeFov are replaced by a second stored pair (Default = Max for each eye), the straight
+  FOV. [O] 180150900: the four corners of the eye's FOV, as directions `(-left or right, up or -down, -1)`, are turned with the
+  eye's own rotation and divided by their depth, which is never taken below 0.01. Up is the larger of the two upper corners, Down of the
+  two lower, Left of the two left and Right of the two right ones: the smallest upright rectangle around the turned
+  corners. Each eye is handled alone, and an eye without a turn keeps its normal FOV.
 - FOV tangents are multiplied by two service settings (ClientFovTanAngleMultiplierX/Y) when non-zero.
 
 **Trackers for a headset presented as CV1** [O] 180058c20, 180058c90, 18005a7c0, 180155bd0, 180155560
@@ -278,14 +283,16 @@ loose thread synchronisation, strongest first:
 | 1 | -45 deg | (1, 0, -1) | (0, -0.382683, 0, 0.923880) |
 | every other value | 135 deg | (-1, 0, 1) | (0, 0.923880, 0, 0.382683) |
 
-- The height of these poses in floor-level origin: [U].
+- The sensors stand still in the room. The table is the place around the service's room origin; the call gives it as seen
+  from the app's current origin. So y differs by the eye height between the two origins, and recentering moves the poses.
+  The absolute height: [U].
 - sensor serial "Fake"
 - otherwise: count of really connected sensors; Quest and Rift S normally 0.
 
 **ovr_GetRenderDesc / GetRenderDesc2** [O] 180063500, 1800636a0, 180150d50
 - GetRenderDesc is the old layout (offset only, 56 B); GetRenderDesc2 has the full eye pose (72 B).
-- If an eye pose has rotation (canted displays), the old entry point recomputes the description instead of dropping the
-  rotation. The exact recomputation was not decoded. [U]
+- The old entry point calls the same function with the same arguments and only leaves the rotation out. The FOV in the answer is
+  the one that the game passed, also with turned displays and for every minor.
 
 ## 5. Initialise, versions, errors
 
@@ -295,20 +302,10 @@ loose thread synchronisation, strongest first:
 - OS older than Windows 7 SP1 -> -3005; Remote Desktop session -> -3024
 - already initialised: same minor or NULL params -> 0 and nothing happens (no reference count: one Shutdown ends it);
   different minor -> -3008
-- a failed service connection is tolerated if the Debug flag, or the undocumented flag 2, is set
+- a failed service connection is forgotten if the Debug flag, or the undocumented flag 2, is set: **the call returns 0**, and
+  ovr_Create then gives -1006. All start rules: section 13.
 
-**Every place where the requested minor changes behaviour** (complete list of reads of that variable):
-
-| Threshold | Effect |
-|---|---|
-| 7, 11 | ovrInputState size |
-| 9 | ovr_GetBoundaryGeometry: at most ~256 points (list thinned evenly) |
-| 11, 14 | ovrPerfStats size |
-| 17, 21 | ovrSessionStatus size |
-| 17 | FOV pair and eye geometry variant |
-| 25 | layer header without the 128 reserved bytes |
-| 37, 43, 53, 76, 90, 92 | headset type presentation |
-| 37 | haptics sample rate on Quest (service side) |
+**Every place where the requested minor changes behaviour:** the complete table is in section 13.
 
 **Layers for minor < 25** [O] 18018af80: 8-byte header + body: EyeFov 0x90, EyeFovDepth 0xB0, Quad 0x40, EyeMatrix 0xF0,
 Direct 0x30, Multires 0xD8, Cube 0x18 bytes. Other types, the cylinder among
@@ -491,7 +488,8 @@ The chain handle is a pointer that the runtime follows. A handle that was alread
 
 - Result of the call: the last error; without an error the first success code that is not 0; else 0.
 - No input focus, for apps without ovrInit_FocusAware/Invisible: the hands stay identity and count as 0, not 1002. The head also
-  stays identity when a value pushed by the service says so. The normal content of that value: [U].
+  stays identity when a policy bit of the process says so. The bit starts at 0 and only the Meta desktop app can set it, so
+  normally the head keeps its real pose. ovr_GetTrackingState has a bit of its own with the same start value and sender.
 
 **Enabled caps and tracking origin** [O] 1801709b0, 180059f70
 - ovr_SetEnabledCaps keeps only `caps & 0x3400`.
@@ -502,7 +500,7 @@ The chain handle is a pointer that the runtime follows. A handle that was alread
 - The text goes only to Windows event tracing. It does **not** reach the log callback, although the public header says so.
 
 **Log callback of ovr_Initialize** [O] 180057290, 18013a7c0
-- It receives the runtime's own log lines.
+- It receives the runtime's own log lines. Thread, levels and the end of the calls: section 13.
 
 **NULL layer list with a count above 0** [O] 180062b00, 180171f00
 - There is no check. The first entry is read through the NULL pointer, so the game crashes.
@@ -545,8 +543,14 @@ Read in the code of IMPL and SRV and in the compositor's shader (file offset 0x6
 **Head-locked layers and eye offsets**
 - A head-locked pose is relative to the point between the eyes, without reprojection. Each eye still uses its own eye offset.
   Eye layers use only the orientation of the render pose.
-- Quad, cylinder and EyeMatrix use `ovrViewScaleDesc.HmdToEyePose` of the frame, so two equal poses give a mono panel. NULL
-  means the runtime's own eye poses. `HmdSpaceToWorldScaleInMeters` is used only in the depth conversion.
+- Quad, cylinder and EyeMatrix use the **position** in `ovrViewScaleDesc.HmdToEyePose` of the frame, so two equal positions give a
+  mono panel. The rotation in it is ignored: the runtime always puts in its own two eye rotations. [O] 180062d10
+  NULL means the runtime's own eye poses. `HmdSpaceToWorldScaleInMeters` is used only in the depth conversion.
+
+**Rotations of layer poses** [O] 1801726d0
+- For a layer that is not head-locked the rotation is normalised. A NaN stays a NaN, and the layer then draws nothing. A zero
+  rotation stays zero; what the compositor makes of it: [U].
+- The pose of a head-locked layer is passed on as it is.
 
 **Geometry**
 - EyeFov, EyeFovDepth, Multires: only rotation is reprojected. The position of the render pose does not move the picture.
@@ -567,6 +571,8 @@ Read in the code of IMPL and SRV and in the compositor's shader (file offset 0x6
   hides every panel.
 - The depth texture uses the colour viewport divided by its own size. Right depth texture NULL: the left one is used. A colour
   chain as depth: its red channel.
+- A depth texture with several samples per pixel: one sample is read, number `SampleCount / 2`. [O] shaders of IMPL at the file
+  offsets 0x4981e0 and 0x498510
 
 | Layers in the frame | Rule |
 |---|---|
@@ -636,6 +642,7 @@ texel y = Viewport.y + SizeUp   - y' * (y<0 ? (1+WarpDown)*SizeDown : (1+WarpUp)
 - Both Used counts are always written. An Alloc count of 0 or a NULL buffer: counts only, success.
 - Vertex buffer too small -> -1005, nothing written. Index buffer too small -> -1005, vertices already written.
 - Coordinates are 0..1 over the given FovPort, y down. Flag 1: y up.
+- `HmdToEyeRotation` of the description is never read. The mesh belongs to the headset's own eye. [O] 180183fc0
 - For another FovPort the mesh is rescaled by tangents. HiddenArea: points on the outer edge stay on the edge, and values are
   clamped to 0..1.
 
@@ -759,7 +766,8 @@ Read in the code of IMPL, SRV and RIFT, not measured on a running system.
   inverse of the change.
 - Recentering in the system menu moves the service's origin and drops the app's own. [O] SRV 1400d4e60, 140087bb0; IMPL
   18016d650, 180155ea0
-- The service has a signal that sets ShouldRecenter, but no code that sends it was found. Its start value is 0. Who sends it: [U].
+- The Meta desktop app can set ShouldRecenter for one process through the service. [O] SRV 1400d39f0, 140089eb0. The runtime
+  itself never does, and the start value is 0. When the app does it: [U].
 
 **Boundary**, in addition to section 6 [O] 180161610, 180161e00, 180162e30, 180163060, 1801640e0, 1801626c0
 - The type must be 1 (outer) or 0x100 (play area), else -1005. Without a boundary: 1001, and Geometry sets the count to 0.
@@ -986,3 +994,162 @@ Without this call the first chain or mirror gives -3025.
 **Destroy** [O] 1801a0950, 180197c60, 1801aa430
 - It waits for the runtime's own last work on the image, not for the work of the game. Only the release of the last chain or
   mirror waits until the sync queue is idle, and the VkDevice must still exist then.
+
+## 13. Changing and failing states
+
+Read in the code of IMPL, SRV and RIFT, not measured on a running system. "Desktop app" is Meta's PC app. It was not part of
+the material, so what each of its messages does is [O] and when it sends them is [U].
+
+**Who changes the status** [O] handlers 1801109f0, copy 18016d9b0. The service overwrites single bytes in the game's process, and
+ovr_GetSessionStatus only copies them.
+
+| Field | Sender and moment |
+|---|---|
+| IsVisible | A start mark OR "our pid has VR focus". The mark is 1 when the library is initialised, 0 with ovrInit_Invisible (1801089c0), and 0 for good after the first accepted frame (18015c740). |
+| HmdPresent | connected to the service AND the headset is attached (18010e9f0; SRV 140250680) |
+| HmdMounted | the headset's sensor (SRV 1401a6120, 140086920) |
+| DisplayLost | no compositor object OR its lost mark OR not connected to the service |
+| ShouldQuit | only the desktop app sets it and takes it back, for one pid (SRV 1400d3990, 1400d39c0) |
+| ShouldRecenter | only the desktop app sets it, for one pid (SRV 1400d39f0); the game's own recentering calls clear it (18010a860) |
+| HasInputFocus | only the desktop app (SRV 1400ce330) |
+| OverlayPresent | only the desktop app, for all clients (SRV 1400ce3a0) |
+| DepthRequested | only the desktop app, for all clients (SRV 1400cf4f0) |
+
+- Every byte except the start mark begins with 0. Input focus is not sent when a client connects, so HasInputFocus is 0 until the
+  next change of focus. [O] SRV 140069a60
+- The start mark belongs to the initialised library, not to the session. After ovr_Destroy and ovr_Create it is already 0; after
+  ovr_Shutdown and ovr_Initialize it is 1 again. [I]
+- ovrInit_FocusAware changes no field by itself. The desktop app learns of the flag. [O]
+- The call returns 0 for a lost session too.
+
+| Event | What the game sees |
+|---|---|
+| headset taken off | HmdMounted 0. Nothing else is changed by the runtime. On a CV1 the sensor has to be free for 0.5 s, and covered for 0.5 s on the way back. [O] RIFT 1800f7ca0, 1800f7b00 |
+| off for a long time | The code that was read never makes a lost display or lost visibility of it. [I] |
+| another app takes VR focus | IsVisible 0 at once |
+| headset unplugged | HmdPresent and HmdMounted 0. DisplayLost 1 only after the next frame has reached the service, so a game without frame calls sees only HmdPresent. |
+| plugged in again | HmdPresent 1, HmdMounted by the sensor. DisplayLost stays 1 for this session. |
+| service gone | DisplayLost 1, HmdPresent and HmdMounted 0. IsVisible and HasInputFocus keep their last value. The client never connects again by itself. |
+
+**How a session gets lost** [O]
+- The mark is set by any error of WaitToBeginFrame or BeginFrame after their "not initialised" check, the 30 s limit included
+  (1801a1a70, 1801a1c30); by a failed submission (1801a1e10); and by any error in the service's answer to a frame (1801b9da0). It is
+  never cleared.
+- The service stores its side of the loss for the client too, and only ovr_Destroy clears it (SRV 14006fbb0). **The old session
+  stays lost, also when the headset is back.**
+- A service that ends wakes the frame calls that are waiting at once (180112980, 18029ffe0, 1802a05c0).
+
+**Codes after a loss** [O]
+
+| Call | Display lost, service alive | Service gone |
+|---|---|---|
+| ovr_GetSessionStatus | 0 | 0 |
+| ovr_WaitToBeginFrame | -6000 | -1006 for the call that was waiting or comes first, then -6000 |
+| ovr_BeginFrame | -1015 when a frame is begun, else -6000 | the same; -1006 when it was waiting |
+| ovr_EndFrame | the first one after the loss still 0, because the service answers later; then -1015, layer errors, -6000, in this order. The frame stays begun. | the same |
+| ovr_SubmitFrame, ovr_SubmitFrame2 | -6000. The first one can end its frame and fail in the wait behind it. | the same; -1006 when it was waiting |
+| create a chain or a mirror | -6000 before the description and the device are checked (1801a9720, 1801a9c90, 1801aa050). Types 3 and 4 still give -1025 first. | the same; -3003 while the mark is not set yet |
+| commit | 0; -6001 once the chain is full, because no frame frees an image | the same |
+| length, index, description, buffers, destroy | as before | as before |
+| ovr_GetTrackingState | live | the last pose, head status 0 (1801707b0) |
+| ovr_GetDevicePoses | works | **-3003**, identity poses |
+| ovr_GetInputState | works | **-3003**, a struct of zeros |
+| ovr_SetControllerVibration, ovr_SubmitControllerVibration, ovr_GetControllerVibrationState | work | **-3003** (18016ea40, 18016ece0, 18016ef80) |
+| ovr_GetConnectedControllerTypes | works | 0, last error -3003 |
+| ovr_GetTouchHapticsDesc | works | zeros |
+| ovr_GetPerfStats | local data, or -6000 when it has to ask the service | local data, or -3003 |
+| ovr_GetHmdDesc with the session, render description, texture sizes, predicted time | as before, from the process | the same |
+| origins, boundary, properties | as before | the same [I] |
+| ovr_GetHmdDesc without a session, while a session lives | that session's stored description, also without a headset | the same |
+| ovr_Detect | service 1, headset 0 | 0 and 0 |
+
+**The way back**
+- The samples look at the code of ovr_SubmitFrame, not at DisplayLost. They destroy the textures and the session and then call
+  ovr_Create in a loop. [S]
+- Headset away: ovr_Create gives -1007 until it is back, and then works without an ovr_Shutdown. [O]
+- Service gone: ovr_Create gives **-1006 for ever**, because only ovr_Initialize connects (1801089c0). It takes ovr_Shutdown and
+  ovr_Initialize, which gives -3003 while the service is down. [O]
+- ovr_Destroy and ovr_Shutdown work in every state. ovr_Destroy with living textures releases them and records **-3010** as last
+  error. [O] 180199470
+- ovr_Destroy while another thread waits in a frame call: that call gets -6000, but the object is freed under it. This is a race in
+  the original. [O the event, I the race] 180059680, 18016bcd0
+
+**Several sessions** [O] 180058d30, SRV 14006e960
+- A second ovr_Create while a session of the process lives -> **-1006**, session NULL and LUID 0, from every thread. The first
+  session goes on.
+- Two processes each have a session of their own. Focus decides which one is seen.
+
+**Changes of the headset during a session**
+
+| Value | Changes in a live session? |
+|---|---|
+| resolution, refresh rate, name and caps in ovr_GetHmdDesc | No, copied at ovr_Create (18007e000) |
+| eye offsets of the render description | Yes, at the next call (180171d20, 180170cf0). Valid from 50 to 80 mm, else 63.5 mm; half for each eye. |
+| eye offsets that EndFrame uses for a NULL ovrViewScaleDesc | those of the last render description call |
+| ovr_GetFovTextureSize | No, except for two settings of the service (18005d160) |
+| predicted times and the rhythm of the frames | Yes, the refresh interval is read at every call (180151ca0, 180151c20) |
+| property VsyncToNextVsync | No [I] |
+| property IPD | never, it belongs to the profile. LensSeparation follows the eye offsets. |
+
+- Nothing tells the game that a value has changed. A new refresh rate or resolution most likely ends the display. [I]
+
+**Start** [O] 180057290
+- Order of the checks: parameters and RequestVersion flag, minor above 210 (both -3002), Windows version (-3005), Remote Desktop
+  (-3024), connection to the service (-3003; -3011 when the versions do not fit).
+
+| Flag | Effect in the runtime |
+|---|---|
+| 0x01 Debug, 0x02 (undocumented) | a failed connection is forgotten and the call returns 0 |
+| 0x04 RequestVersion | required |
+| 0x10 Invisible | IsVisible starts at 0; input, hands and vibration also without focus |
+| 0x20 MixedRendering | passed on to the service and the desktop app |
+| 0x40 FocusAware | hands also without input focus |
+| 0x80 (undocumented) | hybrid apps |
+| other bits | no error |
+
+- **ConnectionTimeoutMS is never read.** Without the service the call fails at once; a busy one is given up to 10 s. [O] 1802ca6f0
+- When already initialised: NULL or the same minor -> 0, another minor -> -3008. The RequestVersion flag is not looked at, and new
+  flags, a new callback and new user data are ignored.
+- After ovr_Shutdown a new ovr_Initialize is a whole new start and may ask for another minor, other flags and another callback.
+- Start error of ovr_GetLastErrorInfo (1800587d0): `{0, "<unknown>"}` before any try, the failure after a failed start,
+  `{0, "ovr_Initialize"}` after a good start that was shut down.
+- ovr_TraceMessage counts every level except 0, 1 and 2 as 1 (Info). [O] 180066e90
+
+**Log callback** [O] 18013a7f0, 18011f800, 18011f580
+- It gets the user data, the level (0 Debug, 1 Info, 2 Error) and the text, one line at a time, on **one worker thread of the
+  runtime**, never on the thread of the game's call. The text has no time and no line break at its end. An error comes as a block of
+  several lines.
+- It hears most errors of API calls, "ovr_Initialize success", display loss, headset changes and lines from the service. The result
+  -1007 of ovr_Create is silent.
+- The queue holds 1000 lines. The rest is counted, and the callback is told how many were lost.
+- ovr_Shutdown waits until the queue is empty and then removes the callback, so **no call comes after it has returned**. A failed
+  ovr_Initialize does the same, so the lines about the failure arrive before it returns. [O the order, I the guarantee]
+- A callback that calls LibOVR during ovr_Shutdown can hang the game. [I]
+
+**Everything that depends on the requested minor version** [O]. These are all places that read it in the DLL, and the client version
+in the service. "Below" means a requested minor under the threshold.
+
+| Minor | Export | Effect |
+|---|---|---|
+| above 210 | ovr_Initialize | -3002 |
+| other than the first | second ovr_Initialize | -3008 |
+| 7, 11 | ovr_GetInputState | 0x34 bytes below 7, 0x54 up to 10, 0x78 from 11 on |
+| 9 | ovr_GetBoundaryGeometry | below: at most about 256 points, thinned evenly |
+| 9 | service | below: one more telemetry event; a game sees nothing of it |
+| 11, 14 | ovr_GetPerfStats | 0x124 bytes below 11, 0x178 up to 13, 0x17C from 14 on. A NULL output is checked only from 14 on. |
+| 17 | ovr_GetHmdDesc | below: the straight FOV pair of section 4, Default = Max |
+| 17 | ovr_GetRenderDesc2 | below: the eye pose has no rotation (180283e80) |
+| 17, 21 | ovr_GetSessionStatus | 6 bytes below 17, 8 up to 20, 9 from 21 on |
+| 25 | ovr_EndFrame, ovr_SubmitFrame, ovr_SubmitFrame2 | below: a layer header of 8 bytes without the 128 reserved ones, and a cylinder -> -1005 |
+| 37, 43, 53, 76, 90, 92 | ovr_GetHmdDesc, trackers, haptics description | the headset is presented as an older one (section 4) |
+| 37 | ovr_GetTouchHapticsDesc on Quest | 320 samples per second below, 500 from there on |
+
+Frame calls, codes, chains, mirror, tracking state, properties, stencil and sound are the same for every minor. Other layouts depend
+on the export and not on the minor:
+
+| Struct | Rule |
+|---|---|
+| ovrEyeRenderDesc | ovr_GetRenderDesc: offset only, 56 bytes. ovr_GetRenderDesc2: whole pose, 72 bytes. [O] 180063500 |
+| ovrViewScaleDesc | ovr_SubmitFrame: two offsets and the scale, 28 bytes. ovr_SubmitFrame2 and ovr_EndFrame: two poses and the scale. [O] 180075220 |
+| ovrMirrorTextureDesc | the exports without "WithOptions" ignore the last field |
+| ovrFovStencilDesc | ovr_GetViewportStencil knows no flags field |

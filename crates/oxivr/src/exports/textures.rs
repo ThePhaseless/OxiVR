@@ -10,7 +10,7 @@ use windows::core::{GUID, IUnknown, Interface};
 
 use crate::d3d11::{self, Buffers, Chain};
 use crate::guard::{OvrError, Result, guard, guard_result};
-use crate::session::find;
+use crate::session::{find, find_alive};
 use crate::shared::GameDevice;
 
 pub(super) fn invalid_parameter(text: &'static str) -> OvrError {
@@ -80,7 +80,7 @@ pub unsafe extern "C" fn ovr_CreateTextureSwapChainDX(
             invalid_parameter("ovr_CreateTextureSwapChainDX: the description is NULL")
         })?;
         known_type(desc)?;
-        let session = find(session)?;
+        let session = find_alive(session)?;
         *chain = d3d11::create_chain(&session, &GameDevice::from_com(device)?, desc)?;
         Ok(SUCCESS)
     })

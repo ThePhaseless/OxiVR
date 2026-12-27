@@ -14,7 +14,7 @@ use super::textures::invalid_parameter;
 use super::{mirror, textures};
 use crate::d3d11::{self, Buffers};
 use crate::guard::{OvrError, Result, guard_result};
-use crate::session::find;
+use crate::session::{find, find_alive};
 use crate::shared::GameDevice;
 use crate::vulkan;
 use crate::xr::Luid;
@@ -166,7 +166,7 @@ pub unsafe extern "C" fn ovr_CreateTextureSwapChainVk(
             invalid_parameter("ovr_CreateTextureSwapChainVk: the description is NULL")
         })?;
         textures::known_type(desc)?;
-        *chain = d3d11::create_chain(&*find(session)?, &device, desc)?;
+        *chain = d3d11::create_chain(&*find_alive(session)?, &device, desc)?;
         Ok(SUCCESS)
     })
 }

@@ -2,8 +2,8 @@
 #![cfg(windows)]
 
 use std::ffi::c_char;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use oxivr_core::abi::*;
 use crate::guard::{self, OvrError, guard, guard_result};
 use crate::log;
 use crate::session::{Runtime, not_initialized, requested_minor, runtime};
-use crate::xr::Xr;
+use crate::xr::{Xr, instance_lost};
 
 /// The version of Meta's runtime that we stand for.
 const NEWEST_MINOR: u32 = 210;
@@ -28,28 +28,46 @@ pub unsafe extern "C" fn ovr_Initialize(params: *const InitParams) -> OvrResult 
     guard_result(|| {
         guard::log_panics();
         let mut runtime = runtime();
-        let running = runtime.is_some();
         // SAFETY: see the contract in `exports`.
         let params = unsafe { params.as_ref() };
-        match initialize(&mut runtime, params) {
-            Ok(()) => {
+        if runtime.is_some() {
+            return initialize_again(params);
+        }
+        guard::forget_lines();
+        // Before the parameters are checked, so that the callback hears of every failure.
+        if let Some(params) = params
+            && let Some(callback) = params.log_callback
+        {
+            log::start_callback(callback, params.user_data);
+        }
+        match initialize(params) {
+            Ok(new) => {
+                *runtime = Some(new);
                 guard::initialized();
+                log::write(LOG_INFO, "ovr_Initialize success");
                 Ok(SUCCESS)
             }
             Err(error) => {
-                if !running {
-                    guard::not_initialized(Some(error.clone()));
-                }
+                guard::not_initialized(Some(error.clone()));
+                end_callback(runtime);
                 Err(error)
             }
         }
     })
 }
 
-fn initialize(runtime: &mut Option<Runtime>, params: Option<&InitParams>) -> guard::Result<()> {
-    if runtime.is_some() && params.is_none() {
-        return Ok(());
+/// Flags, limit and callback of a second start do not count.
+fn initialize_again(params: Option<&InitParams>) -> guard::Result<OvrResult> {
+    if params.is_none_or(|params| params.requested_minor == requested_minor()) {
+        return Ok(SUCCESS);
     }
+    Err(OvrError::new(
+        ERROR_REINITIALIZATION,
+        "ovr_Initialize: already initialised with another version",
+    ))
+}
+
+fn initialize(params: Option<&InitParams>) -> guard::Result<Runtime> {
     let params = params
         .filter(|params| params.flags & INIT_REQUEST_VERSION != 0)
         .ok_or_else(|| OvrError::new(ERROR_LIB_VERSION, "ovr_Initialize: no version requested"))?;
@@ -60,27 +78,21 @@ fn initialize(runtime: &mut Option<Runtime>, params: Option<&InitParams>) -> gua
             format!("ovr_Initialize: the game wants version 1.{minor}, this is 1.{NEWEST_MINOR}"),
         ));
     }
-    if runtime.is_some() {
-        if minor == requested_minor() {
-            return Ok(());
-        }
-        return Err(OvrError::new(
-            ERROR_REINITIALIZATION,
-            "ovr_Initialize: already initialised with another version",
-        ));
-    }
     log::write(
         LOG_INFO,
         &format!("ovr_Initialize: SDK 1.{minor}, flags {:#x}", params.flags),
     );
-    if params.log_callback.is_some() {
-        log::write(
-            LOG_INFO,
-            "the game gave a log callback; it is not called yet",
-        );
+    Runtime::start(minor, params.flags)
+}
+
+/// Returns when the log callback has got its last line. It may itself wait for `RUNTIME`, so that
+/// lock is released first.
+fn end_callback(runtime: MutexGuard<'static, Option<Runtime>>) {
+    let callback = log::take_callback();
+    drop(runtime);
+    if let Some(callback) = callback {
+        callback.finish();
     }
-    *runtime = Some(Runtime::start(minor, params.flags)?);
-    Ok(())
 }
 
 const _: FnShutdown = ovr_Shutdown;
@@ -92,6 +104,7 @@ pub unsafe extern "C" fn ovr_Shutdown() {
             runtime.stop();
             guard::not_initialized(None);
             log::write(LOG_INFO, "ovr_Shutdown");
+            end_callback(slot);
         }
         Ok(())
     })
@@ -120,12 +133,19 @@ pub unsafe extern "C" fn ovr_TraceMessage(level: i32, message: *const c_char) ->
         let Some(text) = (unsafe { guard::short_text(message) }) else {
             return Ok(-1);
         };
+        let level = match level {
+            LOG_DEBUG | LOG_ERROR => level,
+            _ => LOG_INFO,
+        };
+        // Only to the file: the original does not give these texts to the log callback either.
         static LINES: AtomicU32 = AtomicU32::new(0);
         match LINES.fetch_add(1, Ordering::Relaxed) {
             0..MAX_TRACE_LINES => {
-                log::write(level, &format!("game: {}", String::from_utf8_lossy(text)));
+                log::write_file(level, &format!("game: {}", String::from_utf8_lossy(text)));
             }
-            MAX_TRACE_LINES => log::write(LOG_INFO, "more trace messages of the game are left out"),
+            MAX_TRACE_LINES => {
+                log::write_file(LOG_INFO, "more trace messages of the game are left out")
+            }
             _ => {}
         }
         Ok(text.len() as i32)
@@ -167,7 +187,9 @@ pub unsafe extern "C" fn ovr_Detect(timeout_ms: i32) -> DetectResult {
         loop {
             let result = detect()?;
             let left = limit.map(|limit| limit.saturating_sub(start.elapsed()));
-            if result.hmd_connected != 0 || left == Some(Duration::ZERO) {
+            // A runtime that is gone does not come back within this instance.
+            let is_final = result.hmd_connected != 0 || result.service_running == 0;
+            if is_final || left == Some(Duration::ZERO) {
                 return Ok(result);
             }
             thread::sleep(left.map_or(DETECT_PAUSE, |left| left.min(DETECT_PAUSE)));
@@ -177,9 +199,13 @@ pub unsafe extern "C" fn ovr_Detect(timeout_ms: i32) -> DetectResult {
 
 /// Asks OpenXR once whether there is a headset. An error means that no runtime answers.
 fn detect() -> guard::Result<DetectResult> {
-    let ask = |xr: &Xr| DetectResult {
-        service_running: 1,
-        hmd_connected: xr.system().is_ok().into(),
+    let ask = |xr: &Xr| {
+        // First, because it may find out that the runtime is gone.
+        let headset = xr.has_headset();
+        DetectResult {
+            service_running: (!instance_lost()).into(),
+            hmd_connected: headset.into(),
+        }
     };
     // Held for the whole question: the OpenXR loader allows one instance at a time.
     let runtime = runtime();
@@ -207,9 +233,9 @@ pub unsafe extern "C" fn ovr_Create(session: *mut Session, luid: *mut GraphicsLu
         })?;
         *session = std::ptr::null_mut();
 
-        let runtime = runtime();
+        let mut runtime = runtime();
         let new = runtime
-            .as_ref()
+            .as_mut()
             .ok_or_else(not_initialized)?
             .create_session()?;
         if let Some(luid) = luid {

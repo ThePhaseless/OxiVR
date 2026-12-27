@@ -1,10 +1,9 @@
 # Różnice między OxiVR a oprogramowaniem Mety
 
-Stan: etap 4. Punktem odniesienia jest biblioteka Mety w wersji 210, opisana w [zachowanie-libovr.md](zachowanie-libovr.md). Etapy M1–M8 opisuje [plan-etap-1.md](plan-etap-1.md), a etapy 2–4 dokładniej [plan-etap-2.md](plan-etap-2.md), [plan-etap-3.md](plan-etap-3.md) i [plan-etap-4.md](plan-etap-4.md).
+Stan: etap 5. Punktem odniesienia jest biblioteka Mety w wersji 210, opisana w [zachowanie-libovr.md](zachowanie-libovr.md). Etapy M1–M8 opisuje [plan-etap-1.md](plan-etap-1.md), a etapy 2–5 dokładniej [plan-etap-2.md](plan-etap-2.md), [plan-etap-3.md](plan-etap-3.md), [plan-etap-4.md](plan-etap-4.md) i [plan-etap-5.md](plan-etap-5.md).
 
 Kolumna „Do kiedy” mówi, co dalej z różnicą:
 
-- **M5**: ten etap ją usuwa albo rozstrzyga.
 - **etap nieustalony**: plan nie mówi, kiedy się nią zajmiemy.
 - **stała**: zostaje, bo tak wybraliśmy albo OpenXR nie daje innej możliwości.
 - **oryginał nieznany**: nie wiemy, co robi biblioteka Mety, więc przyjęliśmy bezpieczne zachowanie. Zmienimy je, gdy poznamy oryginał.
@@ -30,24 +29,40 @@ Kolumna „Do kiedy” mówi, co dalej z różnicą:
 | `MaxEyeFov` jest równe `DefaultEyeFov` dla każdej wersji SDK. Oryginał robi tak tylko dla SDK starszych niż 1.17. | stała |
 | Oba oczy dostają pola widzenia w lustrzanym odbiciu, a gdy się różnią, szersze z dwóch | stała |
 | Liczba pikseli na tangens kąta to większa z wartości obu oczu. Oryginał też podaje jedną parę dla obu oczu. | stała |
-| Gogle z obróconymi ekranami i SDK starsze niż 1.17: `DefaultEyeFov` to najmniejsze proste pole, które obejmuje obrócone. W SDK 1.17 i nowszych tak samo liczy stara wersja `ovr_GetRenderDesc`. Nie znamy dokładnego wzoru Mety. | oryginał nieznany |
-| `ovr_GetHmdDesc` bez sesji zapamiętuje wynik do `ovr_Shutdown`. Brak gogli nie jest zapamiętywany. | stała |
+| `ovr_GetHmdDesc` bez sesji zapamiętuje wynik do następnego udanego `ovr_Create`, które go zastępuje. Oryginał pyta za każdym razem. Gdy gogli nie ma, opis jest pusty, tak jak w oryginale. | stała |
+| Odległość oczu jest taka, jaką podaje OpenXR. Oryginał przyjmuje tylko 50–80 mm, a zamiast innej bierze 63,5 mm. | stała |
 | Zdarzenie `OculusHMDConnected` w grze uruchomionej przez OxiVR zawsze mówi, że gogle są podłączone. Korzysta z niego `ovr_Detect` wbudowane w grę. Brak gogli widać dopiero w `ovr_Create`, które zwraca -1007. | stała |
 | `ovr_Create` nie czeka 500 ms na gogle. Gdy gogle są, a środowisko OpenXR nie zaczyna sesji, czeka na nią do 30 s i zwraca -1006. | stała |
-| Drugie `ovr_Create` przy żywej sesji zwraca -1015 | oryginał nieznany |
 | `ovr_Create` z pustym wskaźnikiem na sesję zwraca -1005, a pusty wskaźnik na LUID pomija. Oryginał zamyka grę. | stała |
 | `ovr_Initialize` nie sprawdza wersji Windows (-3005) ani pulpitu zdalnego (-3024) | stała |
-| Funkcja dziennika podana w `ovr_Initialize` jest przyjmowana, ale nie wywoływana. W dzienniku jest wpis, że gra ją podała. | M5 |
+| `ovr_Initialize` z flagą `ovrInit_Debug` zwraca -3003, gdy nie ma środowiska OpenXR. Oryginał zwraca wtedy 0, a błąd daje dopiero `ovr_Create`. | stała |
+| Teksty, które dostaje funkcja dziennika podana w `ovr_Initialize`, są nasze. Wątek, poziomy i koniec wywołań są takie jak w oryginale. | stała |
+| Funkcja dziennika może wołać LibOVR także podczas `ovr_Shutdown`. Oryginał może się wtedy zawiesić. | stała |
+| `ovr_Shutdown` kończy też sesję, której gra nie usunęła. Późniejsze wywołania z tą sesją dają -1002. Oryginał zostawia ją w stanie utraty usługi. | stała |
 
 ## Stan sesji
 
 | Różnica | Do kiedy |
 |---|---|
-| `HmdMounted` jest zawsze takie jak `HmdPresent`, więc zdjęcie gogli nie jest tu widoczne | M5 |
+| `HmdMounted` ma wartość 1, gdy sesja się zaczyna, aż do jej pierwszej klatki, a po utracie obrazu jest takie jak `HmdPresent`. OpenXR mówi, czy gracz ma gogle na głowie, tylko podczas działającej sesji. Gra, która czeka na `HmdMounted`, inaczej nigdy nie wysłałaby klatki. Oryginał cały czas pyta czujnik. | stała |
+| Gdy środowisko OpenXR nie zna czujnika założenia gogli (`XR_EXT_user_presence`), `HmdMounted` jest zawsze takie jak `HmdPresent` | stała |
+| `OverlayPresent` ma wartość 1 zawsze, gdy gra jest widoczna bez `HasInputFocus`, także po zdjęciu gogli. OpenXR nie podaje, dlaczego gra straciła sterowanie. | stała |
 | `IsVisible` jest prawdą, dopóki sesja OpenXR potrzebuje klatek, żeby ruszyć, także po ponownym starcie. Bez tego gra czekająca na `IsVisible` zostałaby z czarnym obrazem. | stała |
 | `ovr_GetSessionStatus` sam kończy sesję OpenXR, którą zatrzymał system. Dzięki temu wraca też gra, która w tym czasie tylko pyta o stan. Funkcja nadal nie czeka na klatkę. | stała |
-| `ShouldRecenter` ma zawsze wartość 0. Nie znaleźliśmy w oryginale kodu, który je ustawia. | oryginał nieznany |
-| `DepthRequested` ma zawsze wartość 0 | oryginał nieznany |
+| `ShouldRecenter` ma zawsze wartość 0. W oryginale ustawia je tylko aplikacja Mety. | stała |
+| `DepthRequested` ma zawsze wartość 0. W oryginale ustawia je tylko aplikacja Mety. | stała |
+
+## Utrata gogli i środowiska OpenXR
+
+| Różnica | Do kiedy |
+|---|---|
+| Odłączenie gogli widać dopiero wtedy, gdy środowisko OpenXR zgłosi utratę sesji. W oryginale `HmdPresent` zmienia się od razu. | stała |
+| Po utracie obrazu `IsVisible` ma wartość 1, także gdy gra była wcześniej ukryta. Wyjątkiem jest gra z `ovrInit_Invisible`, której gracz nie widział. Oryginał zostawia ostatnią wartość. Gra, która wysyła klatki tylko wtedy, gdy ją widać, dowiaduje się o utracie z kodu następnej klatki, więc przy wartości 0 zostałaby na zawsze z czarnym obrazem. | stała |
+| Po utracie obrazu `HasInputFocus` ma wartość 0, bo dane kontrolerów już nie przyjdą. Oryginał zostawia ostatnią wartość. | stała |
+| `ovr_EndFrame` zgłasza utratę (-6000) od razu. W oryginale pierwsza klatka po utracie zwraca jeszcze 0, bo usługa odpowiada później. | stała |
+| Kod -1006 dostaje tylko wywołanie, które samo wykryje, że środowisko OpenXR zniknęło. Gdy środowisko zapowie swój koniec, wywołania klatek dają od razu -6000. | stała |
+| Po utracie obrazu pozycje głowy i oczu zostają ostatnie znane, granicy pokoju nie ma (1001), a siatka pokazuje całe pole widzenia. Oryginał odpowiada wtedy nadal na podstawie danych, które ma. OpenXR nie pozwala pytać utraconej sesji. | stała |
+| Gdy obraz przepadnie podczas tworzenia pierwszej tekstury, wywołania przycisków, pozycji urządzeń, wibracji i granic też dają -6000. Nie ma już wtedy sesji OpenXR, którą można pytać. | stała |
 
 ## Klatki i statystyki
 
@@ -56,7 +71,6 @@ Kolumna „Do kiedy” mówi, co dalej z różnicą:
 | Rytm klatek ustala środowisko OpenXR, a nie wzór Mety z wygładzonym czasem procesora i karty | stała |
 | Przewidywany czas klatki pochodzi z OpenXR i jest liczony od nowa przy każdym pytaniu. Oryginał pamięta wyniki dla ostatnich 8 numerów. | stała |
 | Gdy sesja jest zatrzymana, gra dostaje klatki w dotychczasowym rytmie, a obraz przepada | stała |
-| `ovr_BeginFrame` przed utworzeniem pierwszej tekstury od razu zwraca -1004, tak jak `ovr_WaitToBeginFrame`. Inaczej czekałoby 30 s i na stałe straciło obraz. | oryginał nieznany |
 | Statystyki mają jeden wpis na klatkę zakończoną przez grę, a nie na każde odświeżenie gogli | stała |
 | Prawdziwe są numery odświeżeń i klatek, liczba pominiętych klatek i czas procesora gry. Oba pola `CompositorCpuStartToGpuEndElapsedTime` i `CompositorGpuEndToVsyncElapsedTime` mają wartość -1, skala wydajności 1, a reszta 0. | stała |
 | Pusty wskaźnik w `ovr_GetPerfStats` daje -1005 dla każdej wersji SDK. Oryginał przy SDK starszym niż 1.14 zamyka grę. | stała |
@@ -70,11 +84,11 @@ Kolumna „Do kiedy” mówi, co dalej z różnicą:
 | Przyspieszenia mają zawsze wartość 0, bo OpenXR ich nie podaje | stała |
 | Głowa po utracie śledzenia zostaje w ostatniej pozycji ze stanem 0 | oryginał nieznany |
 | Bez `HasInputFocus` obie dłonie mają pozycję neutralną i stan 0 w każdej grze, także uruchomionej z `ovrInit_FocusAware` lub `ovrInit_Invisible`. Oryginał tym grom zostawia dłonie, ale OpenXR nie daje wtedy danych kontrolerów. | stała |
-| `ovr_GetDevicePoses` bez `HasInputFocus` nadal podaje prawdziwą pozycję głowy. Oryginał może podać neutralną, ale zależy to od nieznanej nam wartości z jego usługi. | oryginał nieznany |
+| `ovr_GetDevicePoses` i `ovr_GetTrackingState` bez `HasInputFocus` zawsze podają prawdziwą pozycję głowy. W oryginale jest tak samo, dopóki aplikacja Mety nie zabroni tego danej grze. | stała |
 | `ovr_GetDevicePoses` z pustą listą urządzeń zwraca -1005. Oryginał zamyka grę. | stała |
 | Środek pokoju na podłodze też przesuwa się po wycentrowaniu widoku w menu systemu, nawet gdy środowisko OpenXR przesuwa wtedy tylko środek na wysokości oczu | stała |
 | Gdy środowisko OpenXR nie zna podłogi, przyjmujemy ją 1,675 m poniżej oczu | stała |
-| Sztuczne czujniki mają te same pozycje przy środku na wysokości oczu i na podłodze | oryginał nieznany |
+| Sztuczne czujniki stoją w pokoju na wysokości oczu. Stoją w miejscu tak jak w oryginale, ale jego wysokości nie znamy. | oryginał nieznany |
 
 ## Kontrolery i wibracje
 
@@ -124,7 +138,7 @@ To nie jest różnica: tekstura głębi z flagą `DepthStencil` nie ma ustaloneg
 | Tekstury sześcienne w Vulkanie pozwalają utworzyć widok sześcienny. Oryginał nie ustawia potrzebnej do tego flagi. | stała |
 | Funkcja, która pobiera teksturę dla innego API niż to, w którym powstała, daje -1005. Oryginał zamyka grę albo daje teksturę, z której gra nie może skorzystać. | stała |
 | `ovr_SetSynchronizationQueueVk` można wywołać przed `ovr_GetSessionPhysicalDeviceVk`. Oryginał zamyka wtedy grę. | stała |
-| Z głębi z wieloma próbkami na piksel pokazujemy jedną próbkę | oryginał nieznany |
+| Z głębi z wieloma próbkami na piksel pokazujemy jedną próbkę, tę samą co oryginał, tylko w Direct3D 11 i w Vulkanie. W Direct3D 12 bierzemy najmniejszą wartość, a w OpenGL próbkę wybiera sterownik. | stała |
 
 ## Warstwy
 
@@ -138,7 +152,7 @@ To nie jest różnica: tekstura głębi z flagą `DepthStencil` nie ma ustaloneg
 | Głębię odczytujemy z jednego punktu tekstury, bez wygładzania | stała |
 | Walec z początkiem obrazu w lewym dolnym rogu i z wycinkiem tekstury pokazuje cały wycinek, jak inne warstwy. Oryginał źle liczy przesunięcie i pokazuje tylko jego część. | stała |
 | Kilka warstw `EyeFovMultires` w jednej klatce działa jednocześnie | stała |
-| Pozycja warstwy lub oka z obrotem o złej długości jest poprawiana. Zerowy lub nieliczbowy obrót zmienia się w neutralny, a nieliczbowe położenie w zero. OpenXR odrzuciłby klatkę z taką pozycją oka. | oryginał nieznany |
+| Zerowy obrót warstwy zmienia się w neutralny, a nieliczbowe położenie warstwy oka w zero. OpenXR odrzuciłby klatkę z taką pozycją. | oryginał nieznany |
 | Pusta lista warstw z liczbą większą od 0 daje -1005. Oryginał zamyka grę. | stała |
 
 ## Podgląd na monitorze i siatka pola widzenia
@@ -149,4 +163,4 @@ To nie jest różnica: tekstura głębi z flagą `DepthStencil` nie ma ustaloneg
 | Opcje podglądu, które dodają warstwy systemu (0x08, 0x10 i 0x20), niczego nie dodają | stała |
 | Nieudane utworzenie podglądu nie wiąże sesji z urządzeniem graficznym gry | stała |
 | Kształty siatki pochodzą z maski, którą podaje środowisko OpenXR, a `VisibleRectangle` liczymy sami. Bez maski widoczne jest całe pole. | stała |
-| Gdy gra podaje w `HmdToEyeRotation` inny obrót niż prawdziwy obrót oka, siatka jest do niego przeliczana | oryginał nieznany |
+| Gdy gra podaje w `HmdToEyeRotation` inny obrót niż prawdziwy obrót oka, siatka jest do niego przeliczana. Oryginał pomija ten obrót. Na goglach z obróconymi ekranami siatka zasłoniłaby wtedy widoczne części obrazu. | stała |

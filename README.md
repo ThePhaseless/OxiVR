@@ -4,13 +4,15 @@ OxiVR uruchamia gry z biblioteki Oculusa na PC na goglach innych firm. Podstawia
 
 ## Stan
 
-Trwa etap 4 z 8. OxiVR przyjmuje obraz z gier w Direct3D 11, Direct3D 12, OpenGL i Vulkan. Obsługuje ruch głowy i dłoni, przyciski Touch i pada Xbox, wibracje, wybór głośników i mikrofonu, granice pokoju i centrowanie widoku. To wystarcza do prób z pierwszymi 64-bitowymi grami, ale żadna prawdziwa gra nie była jeszcze sprawdzona. Nie ma jeszcze instalatora ani obsługi gier 32-bitowych.
+Trwa etap 5 z 8. OxiVR przyjmuje obraz z gier w Direct3D 11, Direct3D 12, OpenGL i Vulkan. Obsługuje ruch głowy i dłoni, przyciski Touch i pada Xbox, wibracje, wybór głośników i mikrofonu, granice pokoju i centrowanie widoku. Ma też obsługę zdjętych i uśpionych gogli oraz utraty środowiska OpenXR. To wystarcza do prób z pierwszymi 64-bitowymi grami, ale żadna prawdziwa gra nie była jeszcze sprawdzona. Nie ma jeszcze instalatora ani obsługi gier 32-bitowych.
 
 Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Na XRMimic, czyli udawanych goglach, przechodzą wszystkie testy obrazu, ruchu i stanu sesji. Wymagania wobec XRMimic opisuje [ci/XRMIMIC.md](ci/XRMIMIC.md).
 
 Obraz z etapu 2 i sterowanie, dźwięk i pokój z etapu 3 nie były jeszcze sprawdzone na goglach. Etap 3 skończy się, gdy całe zadanie `windows` w GitHub Actions przejdzie, a człowiek wykona [próbę na goglach](#próba-na-goglach) i zagra 30 minut w Dance Central VR.
 
 Direct3D 12, OpenGL i Vulkan z etapu 4 sprawdza zadanie `graphics` w GitHub Actions, ale tylko na programowych sterownikach. Na prawdziwej karcie nikt ich jeszcze nie widział. Programowy sterownik nie pokaże migotania, rozdartego obrazu ani kosztu kopiowania, dlatego potrzebna jest [próba na prawdziwej karcie](#próba-bibliotek-graficznych-na-prawdziwej-karcie).
+
+Etap 5 dodał zdjęcie gogli, utratę gogli i środowiska OpenXR, zmianę ustawień gogli podczas gry, wszystkie granice wersji SDK i porównanie z biblioteką Mety. Kod Windows z tego etapu był na razie tylko zbudowany na Linuksie. Jego testy uruchomi dopiero GitHub Actions, a na goglach potrzebna jest [próba zmian stanu](#próba-zmian-stanu-na-goglach).
 
 | Część | Zadanie |
 |---|---|
@@ -19,6 +21,7 @@ Direct3D 12, OpenGL i Vulkan z etapu 4 sprawdza zadanie `graphics` w GitHub Acti
 | `crates/oxivr-inject` | Wstawia `oxivr.dll` do uruchamianego programu; używają go `oxivr` i `oxivr-launch` |
 | `crates/oxivr-launch` | `oxivr-launch.exe`, który uruchamia grę z tą biblioteką |
 | `crates/oxivr-testgame` | Gra testowa i testy całości |
+| `crates/oxivr-testloader` | Zastępuje w testach `openxr_loader.dll` i psuje wywołania OpenXR. Nie trafia do paczki dla graczy |
 
 ## Budowanie
 
@@ -64,7 +67,9 @@ Czy biblioteka ma wszystkie 129 funkcji oryginału (po zbudowaniu na Linuksie):
 bash ci/check-exports.sh target/x86_64-pc-windows-gnu/debug/oxivr.dll
 ```
 
-Testy całości uruchamia zadanie `windows` w `.github/workflows/ci.yml`. Testy `swap::` sprawdzają podmianę biblioteki i nie potrzebują OpenXR. Testy `xr::` działają na XRMimic, czyli udawanych goglach.
+Testy całości uruchamia zadanie `windows` w `.github/workflows/ci.yml`. Testy `swap::` sprawdzają podmianę biblioteki i nie potrzebują OpenXR. Testy `xr::` działają na XRMimic, czyli udawanych goglach. Część z nich bierze `oxivr_testloader.dll` zamiast prawdziwego `openxr_loader.dll`, żeby utracić sesję albo całe środowisko OpenXR.
+
+Który test sprawdza które zachowanie, mówi [docs/lista-zachowan.md](docs/lista-zachowan.md). Zwykłe `cargo test` pilnuje, żeby testy z tej listy istniały.
 
 Zadanie `graphics` bierze programy zbudowane w zadaniu `windows` i uruchamia na XRMimic testy `graphics::`, osobno dla Direct3D 12, OpenGL i Vulkan. OpenGL i Vulkan działają tam na programowych sterownikach Mesa. Mesa służy tylko do testów i nie trafia do paczki dla graczy. Test obrazu w Direct3D 12 działa drugi raz z warstwą debugowania Windows (`ci/check-d3d12.ps1`), która nie może zgłosić żadnego błędu.
 
@@ -114,13 +119,13 @@ Potrzebne są Windows 11, dowolne gogle i SteamVR ustawiony jako środowisko Ope
 $env:LIBOVR_DLL_DIR = "$PWD"
 ```
 
-3. Uruchom test główny:
+3. Załóż gogle i uruchom test główny. Nie zdejmuj ich do końca testu, bo część sprawdzeń czeka na dane kontrolerów, a zdjęte gogle ich nie dają.
 
 ```powershell
 .\oxivr-launch.exe .\oxivr-testgame.exe --auto --suite core --minor 64 --check-signature --report core.json
 ```
 
-4. Uruchom test gry, która czeka na widoczność. Kończy się sam po 10 sekundach, więc `"ended_by": "time_limit"` w raporcie jest tu poprawne.
+4. Nie zdejmując gogli, uruchom test gry, która wysyła klatki tylko wtedy, gdy ją widać i gdy gogle są na głowie. Kończy się sam po 10 sekundach, więc `"ended_by": "time_limit"` w raporcie jest tu poprawne.
 
 ```powershell
 .\oxivr-launch.exe .\oxivr-testgame.exe --auto --suite visible-gated --minor 64 --check-signature --report visible.json
@@ -253,6 +258,48 @@ W raportach żaden test nie może mieć wyniku `fail`. Nazwy testów zakończone
 
 Odeślij `d3d12.json`, `opengl.json`, `vulkan.json`, zanotowane czasy, folder `%LOCALAPPDATA%\OxiVR\logs` i opis tego, co było widać.
 
+## Próba zmian stanu na goglach
+
+Ta próba sprawdza etap 5. Punkty 1–6 zajmują około 15 minut. Przygotowanie jest takie jak w punktach 1 i 2 [próby na goglach](#próba-na-goglach).
+
+1. Uruchom pokój ze sterowaniem. Zdejmij gogle na minutę i załóż je z powrotem. Obraz, dłonie i miejsce w pokoju mają być takie jak przedtem.
+
+```powershell
+.\oxivr-launch.exe .\oxivr-testgame.exe --play
+```
+
+2. Otwórz i zamknij menu SteamVR. Dłonie mają zniknąć i wrócić.
+3. Jeśli gogle na to pozwalają, zmień rozstaw oczu i odświeżanie. Obraz ma nadal wyglądać dobrze.
+4. Zamknij SteamVR, gdy pokój działa. Program ma się sam zakończyć albo napisać, co stracił. Nie może się zawiesić. Potem uruchom SteamVR i pokój jeszcze raz.
+5. Powtórz punkt 4 w prawdziwej grze.
+6. Odeślij folder `%LOCALAPPDATA%\OxiVR\logs` i opis tego, co było widać.
+
+## Porównanie z biblioteką Mety
+
+Gra testowa potrafi zapisać, jak dana biblioteka odpowiada na wszystkie pytania z zestawu `core`. Potrzebne są gogle Mety z ich oprogramowaniem i zgoda na nieznane źródła w aplikacji Mety. Żaden inny program VR nie może wtedy działać. Pomiar pomija to, co zmieniłoby twoje ustawienia albo zamknęło bibliotekę Mety.
+
+1. Zmierz bibliotekę Mety. Bez `oxivr-launch.exe` gra testowa znajduje ją sama. W oknie, w którym ustawiono `LIBOVR_DLL_DIR`, najpierw usuń tę zmienną.
+
+```powershell
+foreach ($minor in 3,16,24,37,64) { .\oxivr-testgame.exe --measure "meta-$minor.txt" --minor $minor }
+```
+
+2. Zmierz tak samo OxiVR:
+
+```powershell
+foreach ($minor in 3,16,24,37,64) { .\oxivr-launch.exe .\oxivr-testgame.exe --measure "oxivr-$minor.txt" --minor $minor }
+```
+
+3. Porównaj pliki tej samej wersji:
+
+```powershell
+Compare-Object (Get-Content oxivr-64.txt) (Get-Content meta-64.txt)
+```
+
+Pierwszy wiersz pliku podaje wersję biblioteki. Błędem mogą być tylko różnice powyżej nagłówka `# values`. Część z nich jest celowa i opisana w [docs/roznice-oxivr.md](docs/roznice-oxivr.md). Poniżej są wartości, na przykład pozycje i czasy, które porównuje się na oko. Pliki zawierają tylko odpowiedzi biblioteki, bez ścieżek i nazw urządzeń dźwiękowych.
+
+Inny plik biblioteki wskazuje opcja `--library`, a inną bibliotekę graficzną opcja `--graphics`.
+
 ## Dokumenty
 
 - [docs/opis.md](docs/opis.md): co program ma robić
@@ -260,8 +307,10 @@ Odeślij `d3d12.json`, `opengl.json`, `vulkan.json`, zanotowane czasy, folder `%
 - [docs/plan-etap-2.md](docs/plan-etap-2.md): plan etapu 2, czyli pełnego obrazu w Direct3D 11 (po angielsku)
 - [docs/plan-etap-3.md](docs/plan-etap-3.md): plan etapu 3, czyli sterowania, dźwięku i pokoju (po angielsku)
 - [docs/plan-etap-4.md](docs/plan-etap-4.md): plan etapu 4, czyli gier w Direct3D 12, OpenGL i Vulkan (po angielsku)
+- [docs/plan-etap-5.md](docs/plan-etap-5.md): plan etapu 5, czyli zdjętych i utraconych gogli, starych SDK i pełnych testów (po angielsku)
 - [docs/zachowanie-libovr.md](docs/zachowanie-libovr.md): jak działa biblioteka Mety (po angielsku)
 - [docs/roznice-oxivr.md](docs/roznice-oxivr.md): czym OxiVR się od niej różni
+- [docs/lista-zachowan.md](docs/lista-zachowan.md): które testy sprawdzają które zachowanie
 
 ## Licencja
 

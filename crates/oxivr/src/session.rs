@@ -20,8 +20,12 @@
 //!    vibration.
 //! 9. `Session::frames`: field access. Only this lock may be held while waiting on
 //!    `frame_changed`.
-//! 10. `Session::tracker`, `stats`, `memory`, `wait_returned`, `origins`, `announced`, `vulkan`
-//!     and `LIVE`: field access. `memory` is locked only after `xrLocateSpace` has returned.
+//! 10. `Session::tracker`, `stats`, `memory`, `wait_returned`, `origins`, `announced`, `eyes`,
+//!     `vulkan` and `LIVE`: field access. `memory` is locked only after `xrLocateSpace` has
+//!     returned.
+//!
+//! `xrGetSystem` is called with `RUNTIME` or the read lock of `link` and no lock below them, so the
+//! instance cannot go away.
 //!
 //! `xrBeginSession`, `xrEndSession`, replacing and destroying a session need `wait_lock` and
 //! `submit_lock` together, so a session never ends between a check and a frame call.
@@ -37,11 +41,11 @@ use std::{mem, ptr};
 
 use openxr_sys::{self as sys, Handle};
 use oxivr_core::abi::{
-    self, ERROR_DISPLAY_LOST, ERROR_INVALID_OPERATION, ERROR_INVALID_SESSION,
-    ERROR_NOT_INITIALIZED, ERROR_SERVICE_ERROR, FovPort, GraphicsLuid, HMD_CV1, HmdDesc,
-    INIT_INVISIBLE, LOG_INFO, Posef, STATUS_ORIENTATION_VALID, STATUS_POSITION_VALID, Sizei,
-    TRACKING_CAP_MAG_YAW_CORRECTION, TRACKING_CAP_ORIENTATION, TRACKING_CAP_POSITION, Vector2f,
-    Vector3f,
+    self, ERROR_DISPLAY_LOST, ERROR_INVALID_SESSION, ERROR_LEAKING_RESOURCES, ERROR_NO_HMD,
+    ERROR_NOT_INITIALIZED, ERROR_SERVICE_CONNECTION, ERROR_SERVICE_ERROR, FovPort, GraphicsLuid,
+    HMD_CV1, HmdDesc, INIT_INVISIBLE, LOG_INFO, Posef, STATUS_ORIENTATION_VALID,
+    STATUS_POSITION_VALID, Sizei, TRACKING_CAP_MAG_YAW_CORRECTION, TRACKING_CAP_ORIENTATION,
+    TRACKING_CAP_POSITION, Vector2f, Vector3f,
 };
 use oxivr_core::boundary::Boundary;
 use oxivr_core::compose::transform;
@@ -73,7 +77,10 @@ use crate::output::Outputs;
 use crate::shared::{GameDevice, Share};
 use crate::swap::runtime_call;
 use crate::vulkan;
-use crate::xr::{Luid, Xr, check, enumerate, now, pose_from_xr, pose_to_xr, vector_from_xr};
+use crate::xr::{
+    Luid, Xr, check, enumerate, instance_lost, now, pose_from_xr, pose_to_xr, set_instance_lost,
+    vector_from_xr,
+};
 
 /// LibOVR's default eye height in metres, for a runtime that does not know the floor.
 const DEFAULT_EYE_HEIGHT: f32 = 1.675;
@@ -106,6 +113,13 @@ pub fn requested_minor() -> u32 {
 pub fn find(handle: abi::Session) -> Result<Arc<Session>> {
     lookup(handle)
         .ok_or_else(|| OvrError::new(ERROR_INVALID_SESSION, "this ovrSession does not exist"))
+}
+
+/// Like `find`, for calls that make something new in the session.
+pub fn find_alive(handle: abi::Session) -> Result<Arc<Session>> {
+    let session = find(handle)?;
+    session.alive()?;
+    Ok(session)
 }
 
 /// Like `find`, for calls where a bad handle is no mistake: making an `OvrError` would also set
@@ -147,14 +161,31 @@ impl Runtime {
     }
 
     /// `ovr_Create`
-    pub fn create_session(&self) -> Result<Arc<Session>> {
+    pub fn create_session(&mut self) -> Result<Arc<Session>> {
         if live().is_some() {
             return Err(OvrError::new(
-                ERROR_INVALID_OPERATION,
+                ERROR_SERVICE_ERROR,
                 "ovr_Create: a session exists already",
             ));
         }
-        let session = Arc::new(Session::open(self)?);
+        if instance_lost() {
+            return Err(OvrError::new(
+                ERROR_SERVICE_ERROR,
+                "ovr_Create: the OpenXR runtime is gone until the next ovr_Initialize",
+            ));
+        }
+        let session = Session::open(self).map_err(|error| {
+            // There is no `ovrSession` yet that could have lost its display.
+            let code = match error.code {
+                _ if instance_lost() => ERROR_SERVICE_ERROR,
+                ERROR_DISPLAY_LOST => ERROR_NO_HMD,
+                code => code,
+            };
+            // Always a new one, because the end of the probe may have left another last error.
+            OvrError::new(code, error.text)
+        })?;
+        self.hmd_info = Some(session.info.clone());
+        let session = Arc::new(session);
         *LIVE.lock().unwrap() = Some(session.clone());
         Ok(session)
     }
@@ -162,6 +193,13 @@ impl Runtime {
     /// `ovr_Destroy`
     pub fn destroy_session(&self, handle: abi::Session) -> Result<()> {
         let session = find(handle)?;
+        if session.in_use() {
+            // Only the last error of the game: the session ends in any case.
+            OvrError::new(
+                ERROR_LEAKING_RESOURCES,
+                "ovr_Destroy: the game has not destroyed all its textures",
+            );
+        }
         // From here on new calls find no session.
         LIVE.lock().unwrap().take();
         session.close();
@@ -180,6 +218,10 @@ pub fn headset_without_session() -> Result<HmdInfo> {
         return Ok(session.info.clone());
     }
     let runtime = runtime.as_mut().ok_or_else(not_initialized)?;
+    // Also before the stored answer, because the headset may be gone meanwhile.
+    if !runtime.xr.has_headset() {
+        return Ok(HmdInfo::default());
+    }
     if runtime.hmd_info.is_none() {
         let session = Session::open(runtime)?;
         session.close();
@@ -196,11 +238,23 @@ pub fn display_lost() -> OvrError {
     OvrError::new(ERROR_DISPLAY_LOST, "the connection to the headset is gone")
 }
 
+/// For the calls that need the runtime itself; all others go on after a loss as far as they can.
+pub fn need_runtime() -> Result<()> {
+    if instance_lost() {
+        return Err(OvrError::new(
+            ERROR_SERVICE_CONNECTION,
+            "the OpenXR runtime is gone",
+        ));
+    }
+    Ok(())
+}
+
 /// What the probe session found out about the headset.
 #[derive(Clone, Debug, Default)]
 pub struct HmdInfo {
     pub desc: HmdDesc,
-    /// Pose of each eye in the head.
+    /// Pose of each eye in the head when the session started, with its rotation for every SDK. The
+    /// game gets [`Session::eye_poses`].
     pub eye_poses: [Posef; 2],
     /// The view of each eye, as the runtime gave it.
     pub raw_fov: [FovPort; 2],
@@ -373,6 +427,8 @@ pub struct Session {
     origins: Mutex<Origins>,
     /// Moves of LOCAL and STAGE that no frame has reached yet.
     announced: Mutex<[Option<SpaceChange>; 2]>,
+    /// The last known poses of the eyes in the head.
+    eyes: Mutex<[Posef; 2]>,
     /// When the wait of the begun and of the waited frame returned.
     pub wait_returned: Mutex<[f64; 2]>,
 }
@@ -409,6 +465,7 @@ impl Session {
             memory: Mutex::default(),
             origins: Mutex::default(),
             announced: Mutex::default(),
+            eyes: Mutex::default(),
             wait_returned: Mutex::default(),
         };
         let info = {
@@ -416,6 +473,7 @@ impl Session {
             let _submit = session.submit_lock.lock().unwrap();
             session.probe(&mut session.link.write().unwrap())?
         };
+        session.eyes = Mutex::new(info.eye_poses);
         session.info = info;
         Ok(session)
     }
@@ -456,6 +514,25 @@ impl Session {
         self.closing.load(Ordering::SeqCst)
     }
 
+    /// An error once the session is closing or its display is lost.
+    pub fn alive(&self) -> Result<()> {
+        if self.is_closing() || self.tracker().is_lost() {
+            return Err(display_lost());
+        }
+        Ok(())
+    }
+
+    /// `HmdPresent`. A lost session may have no OpenXR session left, so this asks without one. The
+    /// caller must not hold `tracker`.
+    pub fn headset_there(&self) -> bool {
+        if !self.tracker().is_lost() {
+            return true;
+        }
+        // While it is held, `close` cannot finish, so the instance stays.
+        let _link = self.link.read().unwrap();
+        !self.is_closing() && self.xr.has_headset()
+    }
+
     pub fn tracker(&self) -> MutexGuard<'_, SessionTracker> {
         self.tracker.lock().unwrap()
     }
@@ -467,11 +544,11 @@ impl Session {
         luid
     }
 
-    /// Passes the result of an OpenXR call on and remembers when it says that the session is lost.
+    /// Passes the result of an OpenXR call on and remembers when it says that the session or the
+    /// whole runtime is lost.
     pub fn watch<T>(&self, result: Result<T>) -> Result<T> {
-        if let Err(error) = &result
-            && error.code == ERROR_DISPLAY_LOST
-        {
+        let is_lost = |error: &OvrError| error.code == ERROR_DISPLAY_LOST;
+        if result.as_ref().is_err_and(is_lost) || instance_lost() {
             self.lose();
         }
         result
@@ -693,6 +770,10 @@ impl Session {
             Some(link) if !self.is_closing() => link,
             _ => return Err(display_lost()),
         };
+        // The origins end with this session.
+        if self.tracker().is_lost() {
+            return Ok(true);
+        }
         let time = self.watch(self.xr.to_xr_time(now()))?;
         // An older recentering of the player must not undo this one at the next frame.
         self.apply_change(link, time);
@@ -769,6 +850,7 @@ impl Session {
         if link.stage_space == sys::Space::NULL {
             return None;
         }
+        let time = self.xr_time(now())?;
         let mut size = sys::Extent2Df::default();
         let result = unsafe {
             (self.xr.functions.get_reference_space_bounds_rect)(
@@ -785,7 +867,6 @@ impl Session {
         if !has_area {
             return None;
         }
-        let time = self.watch(self.xr.to_xr_time(now())).ok()?;
         Some(Boundary {
             place: self.pose_in(link.stage_space, self.base_space(link), time)?,
             size: [size.width, size.height],
@@ -798,6 +879,8 @@ impl Session {
     /// shows its pictures in it. The caller holds `wait_lock` and
     /// `submit_lock`.
     pub fn probe(&self, link: &mut Option<Link>) -> Result<HmdInfo> {
+        // A lost session never starts again.
+        self.alive()?;
         let device = device_on(self.luid)?;
         self.open_link(link, &device, None)?;
         let info = match link {
@@ -818,9 +901,7 @@ impl Session {
             if self.tracker().must_begin() {
                 break;
             }
-            if self.is_closing() || self.tracker().is_lost() {
-                return Err(display_lost());
-            }
+            self.alive()?;
             if start.elapsed() > STALL_LIMIT {
                 return Err(OvrError::new(
                     ERROR_SERVICE_ERROR,
@@ -894,9 +975,7 @@ impl Session {
         let _wait = self.wait_lock.lock().unwrap();
         let _submit = self.submit_lock.lock().unwrap();
         let mut link = self.link.write().unwrap();
-        if self.is_closing() {
-            return Err(display_lost());
-        }
+        self.alive()?;
         // Another thread may have made its first texture meanwhile.
         if link.as_ref().is_some_and(is_there) {
             return Ok(());
@@ -1007,7 +1086,8 @@ impl Session {
         if let Ok(mut controllers) = self.controllers.try_lock() {
             controllers.end_pad_pulse(now());
         }
-        while !self.is_closing() {
+        // Nothing can change a lost session any more.
+        while !self.is_closing() && !self.tracker().is_lost() {
             let had_focus = self.tracker().has_focus();
             let mut event = sys::EventDataBuffer {
                 ty: sys::EventDataBuffer::TYPE,
@@ -1045,8 +1125,24 @@ impl Session {
                     };
                     self.announce(&event);
                 }
+                sys::StructureType::EVENT_DATA_USER_PRESENCE_CHANGED_EXT => {
+                    // SAFETY: the type says which struct the runtime wrote into the buffer.
+                    let event = unsafe {
+                        (&raw const event)
+                            .cast::<sys::EventDataUserPresenceChangedEXT>()
+                            .read()
+                    };
+                    let present = event.is_user_present == sys::TRUE;
+                    log::write(
+                        LOG_INFO,
+                        &format!("{:?}: user present: {present}", event.session),
+                    );
+                    self.tracker()
+                        .user_present(event.session.into_raw(), present);
+                }
                 sys::StructureType::EVENT_DATA_INSTANCE_LOSS_PENDING => {
                     log::write(LOG_INFO, "the OpenXR runtime goes away");
+                    set_instance_lost();
                     self.lose();
                 }
                 _ => {}
@@ -1100,11 +1196,19 @@ impl Session {
         }
     }
 
+    /// The time for a question to the session. `None` after a loss too, so nobody asks a lost one.
+    fn xr_time(&self, seconds: f64) -> Option<sys::Time> {
+        if self.tracker().is_lost() {
+            return None;
+        }
+        self.watch(self.xr.to_xr_time(seconds)).ok()
+    }
+
     /// Where `space` is at `seconds`, seen from the current tracking origin. No flags when the
-    /// runtime cannot tell.
+    /// runtime cannot tell, and after a loss.
     pub fn locate(&self, link: &Link, space: sys::Space, seconds: f64) -> Location {
         let location = self
-            .watch(self.xr.to_xr_time(seconds))
+            .xr_time(seconds)
             .map(|time| self.locate_in(space, self.base_space(link), time))
             .unwrap_or_default();
         Location {
@@ -1164,21 +1268,58 @@ impl Session {
         }
     }
 
-    /// The poses of the eyes in the head, live because the player can change the eye distance.
+    /// Where the room is, seen from the current origin: the LOCAL space without the game's changes.
+    /// The height of the sensors in the original is unknown. At eye level the player stands in
+    /// their view in both origins.
+    pub fn room_origin(&self, link: &Link) -> Posef {
+        // `link` keeps the origins and their spaces together.
+        let app = self.origins.lock().unwrap().app;
+        let in_eye_level = inverse(app[EYE]);
+        if self.current_origin() == EYE {
+            return in_eye_level;
+        }
+        self.xr_time(now())
+            .and_then(|time| self.pose_in(link.eye_level_space, link.floor_space, time))
+            .map_or_else(
+                || {
+                    let eye_height = Posef {
+                        position: Vector3f {
+                            y: DEFAULT_EYE_HEIGHT,
+                            ..Default::default()
+                        },
+                        ..Posef::IDENTITY
+                    };
+                    transform(inverse(app[FLOOR]), eye_height)
+                },
+                |eye_level| transform(eye_level, in_eye_level),
+            )
+    }
+
+    /// The poses of the eyes in the head, live because the player can change the eye distance. While
+    /// OpenXR cannot tell, the last ones stay. SDKs before 1.17 know no eye rotation.
     pub fn eye_poses(&self) -> [Posef; 2] {
-        self.with_link(|link| {
-            if !self.tracker().running() {
-                return None;
+        let live = self
+            .with_link(|link| {
+                if !self.tracker().running() {
+                    return None;
+                }
+                let time = self.xr_time(now())?;
+                let views = self.xr.locate_views(link.session, link.view_space, time);
+                self.watch(views).ok()?.poses
+            })
+            .ok()
+            .flatten();
+        let mut poses = {
+            let mut eyes = self.eyes.lock().unwrap();
+            *eyes = live.unwrap_or(*eyes);
+            *eyes
+        };
+        if requested_minor() < 17 {
+            for pose in &mut poses {
+                pose.orientation = Posef::IDENTITY.orientation;
             }
-            let views = self
-                .xr
-                .to_xr_time(now())
-                .and_then(|time| self.xr.locate_views(link.session, link.view_space, time));
-            self.watch(views).ok()?.poses
-        })
-        .ok()
-        .flatten()
-        .unwrap_or(self.info.eye_poses)
+        }
+        poses
     }
 }
 

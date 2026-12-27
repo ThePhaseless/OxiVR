@@ -48,6 +48,7 @@ pub const ERROR_SERVICE_CONNECTION: OvrResult = -3003;
 pub const ERROR_DISPLAY_INIT: OvrResult = -3006;
 pub const ERROR_REINITIALIZATION: OvrResult = -3008;
 pub const ERROR_MISMATCHED_ADAPTERS: OvrResult = -3009;
+pub const ERROR_LEAKING_RESOURCES: OvrResult = -3010;
 pub const ERROR_LIB_SYMBOLS: OvrResult = -3023;
 pub const ERROR_INITIALIZE_VULKAN: OvrResult = -3025;
 pub const ERROR_DISPLAY_LOST: OvrResult = -6000;

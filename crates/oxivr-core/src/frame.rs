@@ -124,6 +124,13 @@ impl FrameLoop {
         time.display + f64::from(frames) * time.period
     }
 
+    /// Seconds between two frames, as of the last begun frame. `None` also when the runtime gave no
+    /// real period: a wait without a session would not sleep at all.
+    pub fn period(&self) -> Option<f64> {
+        let period = self.time_base?.1.period;
+        (period > 0.0).then_some(period)
+    }
+
     /// Index of the last waited frame.
     pub fn cur(&self) -> i64 {
         self.cur
@@ -310,6 +317,38 @@ mod tests {
         frames.ended();
         frames.wait_done(11, in_session(7.0));
         assert!((frames.predicted(10, 99.0) - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn period_follows_the_begun_frame() {
+        let mut frames = FrameLoop::default();
+        assert_eq!(frames.period(), None);
+        whole_frame(&mut frames, 1);
+        assert_eq!(frames.period(), Some(PERIOD));
+
+        let slower = FrameTime {
+            period: 0.02,
+            ..in_session(2.0)
+        };
+        frames.wait_done(2, slower);
+        assert_eq!(frames.period(), Some(PERIOD), "only waited");
+        frames.begin(2);
+        assert_eq!(frames.period(), Some(0.02));
+        assert!((frames.predicted(4, 99.0) - 2.04).abs() < 1e-9);
+        frames.ended();
+        frames.detach();
+        assert_eq!(frames.period(), Some(0.02), "kept while stopped");
+
+        for period in [0.0, -0.02] {
+            let time = FrameTime {
+                period,
+                ..in_session(3.0)
+            };
+            frames.wait_done(3, time);
+            frames.begin(3);
+            assert_eq!(frames.period(), None, "{period} is no period");
+            frames.ended();
+        }
     }
 
     #[test]

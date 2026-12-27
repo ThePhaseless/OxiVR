@@ -116,7 +116,7 @@ float4 ps_main(Pixel p, out float out_depth : SV_Depth) : SV_Target {
             z = depth.Load(int4(at * float2(w, h), 0, 0));
         } else if (distance_from == 2) {
             depth_ms.GetDimensions(w, h, n, s);
-            z = depth_ms.Load(int3(at * float2(w, h), 0), 0);
+            z = depth_ms.Load(int3(at * float2(w, h), 0), s / 2); // like the original
         } else {
             depth_24.GetDimensions(w, h, n);
             z = (depth_24.Load(int4(at * float2(w, h), 0, 0)) & 0xFFFFFF) / 16777215.0;

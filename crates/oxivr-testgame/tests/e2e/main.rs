@@ -529,6 +529,28 @@ mod judge {
             .collect()
     }
 
+    /// Checks the file that `--measure` writes: every verdict is good or left out, and the values that
+    /// one compares by eye are there.
+    pub fn measurement(text: &str) -> Result<(), String> {
+        let (verdicts, values) = text
+            .split_once("\n# verdicts, compare line by line\n")
+            .and_then(|(_, rest)| rest.split_once("\n# values, not to be compared line by line\n"))
+            .ok_or_else(|| format!("not both headings: {text}"))?;
+        let bad: Vec<_> = verdicts
+            .lines()
+            .filter(|line| !line.ends_with(" | ok") && !line.ends_with(" | left out"))
+            .collect();
+        if !bad.is_empty() {
+            return Err(bad.join("\n"));
+        }
+        for key in ["trackers: sensors = {", "status: start = {"] {
+            if !values.lines().any(|line| line.starts_with(key)) {
+                return Err(format!("no line \"{key}\""));
+            }
+        }
+        Ok(())
+    }
+
     /// The times in which `IsVisible` was 0 and then came back.
     pub fn hidden_times(report: &Value) -> Vec<[f64; 2]> {
         let changes = report["samples"]["visible_changes"].as_array();
@@ -774,6 +796,31 @@ mod judge {
             let names = ["textures: B8G8R8X8_UNORM", "depth: D24S8"];
             assert_eq!(refused(&report), names);
             assert!(refused(&json!({})).is_empty());
+        }
+
+        #[test]
+        fn measurement_file() {
+            let good = "\
+# library 1.110.0, minor 16, d3d11
+# verdicts, compare line by line
+trackers: count | ok
+sizes: every version | left out
+# values, not to be compared line by line
+trackers: count = 3
+trackers: sensors = {\"eye_level\":[]}
+status: start = {\"first_texture\":0.1}
+";
+            assert_eq!(measurement(good), Ok(()));
+            for (from, to) in [
+                ("count | ok", "count | expected 3, got 0"),
+                ("every version | left out", "| ended with exit code 0x7"),
+                ("trackers: sensors", "trackers: other"),
+                ("status: start", "status: other"),
+                ("# values", "values"),
+            ] {
+                assert!(measurement(&good.replace(from, to)).is_err(), "{to}");
+            }
+            assert!(measurement("").is_err());
         }
 
         #[test]
@@ -1062,6 +1109,18 @@ mod run {
         pub way: Option<(&'static str, bool)>,
     }
 
+    impl Graphics {
+        /// For a run in the folder of [`with_stand_in`]: what the stand-in loader does, see
+        /// `crates/oxivr-testloader`.
+        pub fn with_loader(self, mode: &'static str) -> Self {
+            let environment = [self.environment, &[("OXIVR_TEST_LOADER", mode)]].concat();
+            Self {
+                environment: environment.leak(),
+                ..self
+            }
+        }
+    }
+
     pub const D3D11: Graphics = Graphics {
         option: "d3d11",
         environment: &[],
@@ -1110,6 +1169,29 @@ mod run {
                 fs::copy(&source, folder.join(file))
                     .unwrap_or_else(|e| panic!("{}: {e}", source.display()));
             }
+        }
+        folder
+    }
+
+    /// Copies of the programs with the stand-in in the place of the OpenXR loader. All DLLs come too,
+    /// because Mesa's drivers are among them. The folder has a plain name: only our own files must
+    /// work in the other one.
+    pub fn with_stand_in(name: &str) -> PathBuf {
+        const STAND_IN: &str = "oxivr_testloader.dll";
+        assert!(target().join(STAND_IN).exists(), "{STAND_IN} is missing");
+        let folder = clean(target().join(r"e2e\stand-in").join(name));
+        for entry in fs::read_dir(target()).unwrap() {
+            let source = entry.unwrap().path();
+            let file = source.file_name().unwrap().to_str().unwrap();
+            let copy = match file {
+                "openxr_loader.dll" => "openxr_loader_real.dll",
+                STAND_IN => "openxr_loader.dll",
+                "oxivr-launch.exe" | "oxivr-testgame.exe" => file,
+                _ if file.ends_with(".dll") => file,
+                _ => continue,
+            };
+            fs::copy(&source, folder.join(copy))
+                .unwrap_or_else(|e| panic!("{}: {e}", source.display()));
         }
         folder
     }
@@ -1252,12 +1334,17 @@ mod run {
 
         /// Waits for the end of the program. Returns its exit code and its report.
         pub fn finish(&mut self) -> (i32, Value) {
+            self.finish_within(RUN_LIMIT)
+        }
+
+        /// The limit counts from the start of the program.
+        pub fn finish_within(&mut self, limit: Duration) -> (i32, Value) {
             let status = loop {
                 if let Some(status) = self.child.try_wait().unwrap() {
                     break status;
                 }
-                if self.started.elapsed() > RUN_LIMIT {
-                    self.fail(&format!("the program still ran after {RUN_LIMIT:?}"));
+                if self.started.elapsed() > limit {
+                    self.fail(&format!("the program still ran after {limit:?}"));
                 }
                 std::thread::sleep(LOOK_PERIOD);
             };
@@ -1318,6 +1405,18 @@ mod run {
     #[track_caller]
     pub fn calls(folder: &Path) -> Vec<Call> {
         trace::read(&read(folder, "trace.txt")).unwrap()
+    }
+
+    /// The validation layer was there and found no error.
+    #[track_caller]
+    pub fn assert_valid(folder: &Path) {
+        let log = read(folder, "validation.txt");
+        assert!(
+            log.contains("Core Validation Layer is initialized"),
+            "the validation layer was not loaded"
+        );
+        let errors: Vec<_> = log.lines().filter(|l| l.contains("[VALID_ERROR")).collect();
+        assert!(errors.is_empty(), "{errors:#?}");
     }
 
     /// Every test in the report has the result `pass`; `needs_human` is not enough.
@@ -1442,7 +1541,7 @@ mod swap {
 mod xr {
     use std::fs;
     use std::path::Path;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use oxivr_core::abi::{self, CONTROLLER_RTOUCH, CONTROLLER_TOUCH, FovPort, Quatf};
     use oxivr_core::optics;
@@ -1453,8 +1552,8 @@ mod xr {
         self, Hand, IDENTITY, compose, list, near, pose, same_pose, seen_from, tangents,
     };
     use crate::run::{
-        D3D11, Graphics, Program, arguments, assert_passed, calls, copied_programs, folder, read,
-        target,
+        D3D11, Graphics, Program, arguments, assert_passed, assert_valid, calls, copied_programs,
+        folder, read, target, with_stand_in,
     };
     use crate::trace::{self, Call};
 
@@ -1488,17 +1587,10 @@ extensions=
     /// The rules for every run on the simulator. Returns the trace.
     #[track_caller]
     fn assert_clean(program: &Program, code: i32, allowed: &[&str]) -> Vec<Call> {
-        let folder = &program.folder;
-        let calls = calls(folder);
+        let calls = calls(&program.folder);
         let broken = trace::audit(&calls, allowed);
         assert!(broken.is_empty(), "{broken:#?}");
-        let log = read(folder, "validation.txt");
-        assert!(
-            log.contains("Core Validation Layer is initialized"),
-            "the validation layer was not loaded"
-        );
-        let errors: Vec<_> = log.lines().filter(|l| l.contains("[VALID_ERROR")).collect();
-        assert!(errors.is_empty(), "{errors:#?}");
+        assert_valid(&program.folder);
         if let Some((api, shared)) = program.graphics.way {
             judge::travelled(&program.log(), api, shared).unwrap();
         }
@@ -1692,6 +1784,80 @@ extensions=
         );
     }
 
+    /// The runtime does not know the floor. The device has a play area, but nobody can tell where.
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn no_floor() {
+        const NAME: &str = "no_floor";
+        let (programs, graphics) = (with_stand_in(NAME), D3D11.with_loader("no-floor"));
+        let (report, _) = run(NAME, &programs, "core", 37, graphics, DEVICE, &[]);
+        let samples = &report["samples"];
+        let [floor, eye]: [[f64; 3]; 2] =
+            ["floor_level", "eye_level"].map(|origin| list(&samples["head"][origin]));
+        // The height that LibOVR takes for a player whom it does not know
+        assert_near("head height", &[floor[1] - eye[1]], &[1.675], 0.001);
+        // Null, and not only absent
+        assert_eq!(samples.get("boundary"), Some(&Value::Null));
+    }
+
+    /// The stand-in loader takes the session or the whole runtime away in the middle of a suite.
+    /// `first_code` is what the call gave that noticed it.
+    #[track_caller]
+    pub fn run_loss(name: &str, suite: &str, mode: &'static str, graphics: Graphics, code: i32) {
+        let (programs, graphics) = (with_stand_in(name), graphics.with_loader(mode));
+        let (report, _) = run(name, &programs, suite, 64, graphics, DEVICE, &[]);
+        assert_eq!(report["samples"]["first_code"], code);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn session_lost() {
+        let code = abi::ERROR_DISPLAY_LOST;
+        run_loss("session_lost", "session-lost", "session", D3D11, code);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn runtime_gone() {
+        let code = abi::ERROR_SERVICE_ERROR;
+        run_loss("runtime_gone", "runtime-gone", "instance", D3D11, code);
+    }
+
+    /// The runtime announces its end, and its calls go on.
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn runtime_going() {
+        let code = abi::ERROR_DISPLAY_LOST;
+        let suite = "runtime-gone-shutdown";
+        run_loss("runtime_going", suite, "event", D3D11, code);
+    }
+
+    /// The trace is not checked: a process per group writes into the one file, each with its own
+    /// clock and handles. `core_minor_16` checks it for the same groups.
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn measure() {
+        let folder = folder("measure");
+        let [file, report] = ["measured.txt", "report.json"].map(|name| folder.join(name));
+        let arguments = [
+            "--measure",
+            file.to_str().unwrap(),
+            "--minor",
+            "16",
+            "--report",
+            report.to_str().unwrap(),
+        ]
+        .map(str::to_owned);
+        let device = Some(DEVICE);
+        let mut program = Program::start(target(), true, folder, &arguments, D3D11, device);
+        let (code, report) = program.finish_within(Duration::from_secs(300));
+        // Each group ran to its end.
+        assert_passed(&report);
+        judge::measurement(&read(&program.folder, "measured.txt")).unwrap();
+        assert_valid(&program.folder);
+        assert_eq!(code, 0);
+    }
+
     /// Where the suite `follow` writes its frame lines.
     const FRAME_FILE: &str = "report.json.frames.jsonl";
 
@@ -1708,6 +1874,13 @@ extensions=
         /// session, and during `ovr_Create` that is the probe session. A hold or a script would
         /// stop `ovr_Create`. The probe sends no projection layer, so its `frames_shown` stays 0.
         fn start(name: &str, suite: &str, minor: u32, graphics: Graphics, device: &str) -> Self {
+            let mut driver = Self::launch(name, suite, minor, graphics, device);
+            driver.wait_for_frames(10);
+            driver
+        }
+
+        /// Starts the suite and waits only for the control API.
+        fn launch(name: &str, suite: &str, minor: u32, graphics: Graphics, device: &str) -> Self {
             let folder = folder(name);
             let mut arguments = arguments(suite, minor, graphics, &folder);
             // Far above the work of a driver, and below the limit of a run.
@@ -1720,12 +1893,19 @@ extensions=
                 let text = fs::read_to_string(&file).unwrap_or_default();
                 Ok(text.trim().parse().ok())
             });
-            let mut driver = Self {
+            Self {
                 program,
                 control: Control { address },
-            };
-            driver.wait_for_frames(10);
-            driver
+            }
+        }
+
+        /// Waits until the suite says where it is. No line of its report has the same words.
+        #[track_caller]
+        fn wait_for_words(&mut self, words: &str) {
+            let folder = self.program.folder.clone();
+            self.program.wait(words, SIGNAL_LIMIT, || {
+                Ok(read(&folder, "output.txt").contains(words).then_some(()))
+            });
         }
 
         #[track_caller]
@@ -1752,14 +1932,35 @@ extensions=
             });
         }
 
+        /// The game sends no frame for half a second, many times its rhythm.
+        #[track_caller]
+        fn wait_for_stillness(&mut self) {
+            let control = &self.control;
+            let (mut last, mut since) = (None, Instant::now());
+            let signal = "half a second without a frame";
+            self.program.wait(signal, SIGNAL_LIMIT, || {
+                let shown = Some(frames_shown(&control.session()?));
+                if shown != last {
+                    (last, since) = (shown, Instant::now());
+                }
+                Ok((since.elapsed() >= Duration::from_millis(500)).then_some(()))
+            });
+        }
+
+        /// Standby: the session has ended and does not start again.
+        #[track_caller]
+        fn stop(&mut self) {
+            self.control.limit("IDLE").unwrap();
+            self.wait_for_session("IDLE and not running", |session| {
+                session["state"] == "IDLE" && session["running"] == false
+            });
+        }
+
         /// Two long stops, and one after which `READY` comes in the same `xrEndSession` call.
         #[track_caller]
         fn stop_three_times(&mut self) {
             for _ in 0..2 {
-                self.control.limit("IDLE").unwrap();
-                self.wait_for_session("IDLE and not running", |session| {
-                    session["state"] == "IDLE" && session["running"] == false
-                });
+                self.stop();
                 std::thread::sleep(HOLD);
                 self.control.limit("FOCUSED").unwrap();
                 self.wait_for_picture();
@@ -1822,7 +2023,14 @@ extensions=
         /// Closes the headset; the game must leave through `ShouldQuit`. Returns the report and
         /// the calls of the game session.
         #[track_caller]
-        fn close(mut self) -> (Value, Vec<Call>) {
+        fn close(self) -> (Value, Vec<Call>) {
+            let (report, calls) = self.close_allowing(&[]);
+            (report, trace::game_session(&calls))
+        }
+
+        /// The same for a run that may contain these results. Returns the whole trace.
+        #[track_caller]
+        fn close_allowing(mut self, allowed: &[&str]) -> (Value, Vec<Call>) {
             self.control.close().unwrap();
             let (code, report) = self.program.finish();
             assert_passed(&report);
@@ -1830,8 +2038,8 @@ extensions=
                 report["ended_by"], "should_quit",
                 "the driver was too slow or ShouldQuit never came"
             );
-            let calls = assert_clean(&self.program, code, &[]);
-            (report, trace::game_session(&calls))
+            let calls = assert_clean(&self.program, code, allowed);
+            (report, calls)
         }
     }
 
@@ -1920,6 +2128,83 @@ extensions=
         }
     }
 
+    /// `DEVICE` with a sensor that sees whether somebody wears it.
+    fn with_presence() -> String {
+        DEVICE.replace("extensions=", "extensions=XR_EXT_user_presence")
+    }
+
+    /// A game that waits for `HmdMounted` starts its session again while nobody wears the headset,
+    /// sends the first frame, which the runtime needs, and then waits for the player.
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn mounted_gated() {
+        let device = with_presence();
+        let mut driver = Driver::start("mounted_gated", "visible-gated", 64, D3D11, &device);
+        driver.control.presence(false).unwrap();
+        driver.wait_for_stillness();
+        driver.stop();
+        driver.control.limit("FOCUSED").unwrap();
+        // Only the first frame that ends leads there.
+        driver.wait_for_session("VISIBLE", |session| session["state"] == "VISIBLE");
+        driver.wait_for_stillness();
+        driver.control.presence(true).unwrap();
+        driver.wait_for_picture();
+        driver.wait_for_frames(100);
+        let (_, game) = driver.close();
+        assert_starts(&game, 2);
+    }
+
+    /// The headset goes away twice in one run of the game; `loss.rs` of the test game tells what the
+    /// lines mean.
+    #[track_caller]
+    pub fn run_display_lost(name: &str, graphics: Graphics) {
+        // Not `start`: this suite waits by itself until we act.
+        let device = with_presence();
+        let mut driver = Driver::launch(name, "display-lost", 64, graphics, &device);
+
+        driver.wait_for_words("loss 1: blocked");
+        driver.control.presence(false).unwrap();
+        // Later the runtime tells nobody any more that the headset is off.
+        driver.wait_for_words("loss 1: headset off");
+        driver.control.device("headset=0").unwrap();
+        driver.control.limit("LOSS_PENDING").unwrap();
+        driver.wait_for_words("loss 1: waiting for the headset");
+        driver.control.device("headset=1").unwrap();
+        driver.wait_for_words("loss 1: put the headset on");
+        driver.control.presence(true).unwrap();
+
+        driver.wait_for_words("loss 2: blocked");
+        // Another headset, which only the next session shows
+        let other = "default_refresh=72\neye_width=640\nheadset=0";
+        driver.control.device(other).unwrap();
+        driver.control.limit("LOSS_PENDING").unwrap();
+        driver.wait_for_words("loss 2: no headset yet");
+        driver.control.device("headset=1").unwrap();
+        driver.wait_for_words("loss 2: over");
+
+        let (report, _) = driver.close_allowing(&["ERROR_FORM_FACTOR_UNAVAILABLE"]);
+        let sessions = &report["samples"]["sessions"];
+        for (i, expected) in [[90.0, 1024.0, 512.0], [72.0, 1280.0, 512.0]]
+            .iter()
+            .enumerate()
+        {
+            let rate = sessions[i]["refresh_rate"].as_f64().unwrap_or(f64::NAN);
+            let [width, height] = list(&sessions[i]["resolution"]);
+            assert_near(
+                "refresh rate and size",
+                &[rate, width, height],
+                expected,
+                0.01,
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn display_lost() {
+        run_display_lost("display_lost", D3D11);
+    }
+
     /// All status bits: orientation and position, valid and tracked
     const ALL: u64 = 0xF;
 
@@ -1956,7 +2241,7 @@ extensions=
         let calls = calls(&driver.program.folder);
         let end = *trace::shown(&calls).last().expect("a shown frame");
         let views = trace::views(end).unwrap();
-        assert_eq!(views.len(), 2);
+        assert_eq!(views.len(), 2, "{end:?}");
         let user = driver.user();
         for (eye, view) in views.iter().enumerate() {
             let actual = judge::Pose {
@@ -1967,6 +2252,33 @@ extensions=
             assert_pose("eye", actual, expected);
         }
         views
+    }
+
+    /// The head and the hands of the line and the last picture are where the simulator has the user.
+    /// `origin` is the origin of the game in STAGE, where the numbers of the user are.
+    #[track_caller]
+    fn assert_seen(driver: &Driver, line: &Value, origin: judge::Pose) {
+        let user = driver.user();
+        let seen = |value: &Value| seen_from(origin, pose(value));
+        assert_eq!(line["head"]["status"], ALL, "{line:#}");
+        assert_pose("head", pose(&line["head"]["pose"]), seen(&user["head"]));
+        let hands = [0, 1].map(|side| {
+            let aim = seen(&user["controllers"][side]["aim"]);
+            Some(hand_of(aim))
+        });
+        assert_hands(line, hands, abi::SUCCESS, CONTROLLER_TOUCH);
+        last_views(driver, origin);
+    }
+
+    /// The angles of both views are the FOV that the game got in this line. Returns its tangents.
+    #[track_caller]
+    fn assert_angles(views: &[trace::View], line: &Value) -> [[f64; 4]; 2] {
+        let fovs = [0, 1].map(|eye| tangents(&line["eyes"][eye]["fov"]));
+        for (view, [up, down, left, right]) in views.iter().zip(fovs) {
+            let angles = [-left.atan(), right.atan(), up.atan(), -down.atan()];
+            assert_near("angles", &view.angles, &angles, 0.001);
+        }
+        fovs
     }
 
     /// The script command that puts a controller down.
@@ -2014,11 +2326,7 @@ extensions=
         }
 
         // What the runtime got: finds wrong FOV signs, swapped eyes and a lost eye pose.
-        let fovs = [0, 1].map(|eye| tangents(&line["eyes"][eye]["fov"]));
-        for (view, [up, down, left, right]) in last_views(&driver, IDENTITY).iter().zip(fovs) {
-            let angles = [-left.atan(), right.atan(), up.atan(), -down.atan()];
-            assert_near("angles", &view.angles, &angles, 0.001);
-        }
+        let fovs = assert_angles(&last_views(&driver, IDENTITY), &line);
 
         // Picture: finds swapped, mirrored and upside-down pictures.
         let bmp = driver.control.eyes().unwrap();
@@ -2271,19 +2579,7 @@ extensions=
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn recenter() {
         let driver = Driver::start("recenter", "follow", 64, D3D11, DEVICE);
-        // `origin` is the origin of the game in STAGE, where the numbers of the user are.
-        let assert_seen = |line: &Value, origin: judge::Pose| {
-            let user = driver.user();
-            let seen = |value: &Value| seen_from(origin, pose(value));
-            assert_eq!(line["head"]["status"], ALL, "{line:#}");
-            assert_pose("head", pose(&line["head"]["pose"]), seen(&user["head"]));
-            let hands = [0, 1].map(|side| {
-                let aim = seen(&user["controllers"][side]["aim"]);
-                Some(hand_of(aim))
-            });
-            assert_hands(line, hands, abi::SUCCESS, CONTROLLER_TOUCH);
-            last_views(&driver, origin);
-        };
+        let assert_seen = |line: &Value, origin| assert_seen(&driver, line, origin);
         // The head is in the middle, and only its pitch is left.
         let assert_centred = |line: &Value, height: f64, pitch: f64| {
             let (x, w) = (pitch / 2.0).sin_cos();
@@ -2318,6 +2614,80 @@ extensions=
         assert_seen(&line, IDENTITY);
         assert_centred(&line, 1.6, 0.2);
 
+        driver.close();
+    }
+
+    /// The player takes the headset off, opens the menu, and the headset goes to standby. The game
+    /// stands where the player recentered, and that place must stay.
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn taken_off() {
+        let mut driver = Driver::start("taken_off", "follow", 64, D3D11, &with_presence());
+        let status = |line: &Value| {
+            let keys = [
+                "visible",
+                "present",
+                "mounted",
+                "input_focus",
+                "overlay_present",
+            ];
+            keys.map(|key| line["status"][key].as_i64().unwrap_or(-1))
+        };
+        driver.script("head(#{position: [0.6, 1.5, -0.4], yaw: 0.7, pitch: 0.2}); frames(3);");
+        let origin = judge::floor_origin(pose(&driver.user()["head"]));
+        let line = driver.script("recenter(); frames(5);");
+        assert_eq!(status(&line), [1, 1, 1, 1, 0]);
+        assert_seen(&driver, &line, origin);
+
+        // The game goes on to send frames, and OpenXR does not say why the focus is gone.
+        driver.control.presence(false).unwrap();
+        assert_eq!(status(&driver.script("frames(5);")), [1, 1, 0, 0, 1]);
+        driver.control.presence(true).unwrap();
+        assert_eq!(status(&driver.script("frames(5);")), [1, 1, 1, 1, 0]);
+
+        driver.control.limit("VISIBLE").unwrap();
+        assert_eq!(status(&driver.script("frames(5);")), [1, 1, 1, 0, 1]);
+        driver.control.limit("SYNCHRONIZED").unwrap();
+        assert_eq!(status(&driver.script("frames(5);")), [0, 1, 1, 0, 0]);
+
+        driver.stop();
+        // The last line may still be from before.
+        let frame = |line: &Value| line["frame"].as_i64().unwrap_or(0);
+        let last = frame(&driver.wait_for_line("a frame line", |_| true));
+        let signal = "two more frames without a session";
+        let line = driver.wait_for_line(signal, |line| frame(line) > last + 1);
+        assert_eq!(status(&line), [0, 1, 1, 0, 0]);
+        driver.control.limit("FOCUSED").unwrap();
+        driver.wait_for_picture();
+        let line = driver.script("frames(5);");
+        assert_eq!(status(&line), [1, 1, 1, 1, 0]);
+        assert_seen(&driver, &line, origin);
+
+        let (_, game) = driver.close();
+        assert_starts(&game, 2);
+    }
+
+    /// The player turns the wheel for the eye distance during the game, and the runtime reports
+    /// another view. The eyes follow; the FOV stays, because the textures of the game are made for it.
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn changed_headset() {
+        let driver = Driver::start("changed_headset", "follow", 64, D3D11, DEVICE);
+        let assert_eyes = |line: &Value, metres: f64| {
+            let [left, right] = [0, 1].map(|eye| pose(&line["eyes"][eye]["pose"]).position);
+            assert_near(
+                "eye distance",
+                &[judge::distance(left, right)],
+                &[metres],
+                1e-4,
+            );
+            assert_angles(&last_views(&driver, IDENTITY), line)
+        };
+        let fovs = assert_eyes(&driver.script("frames(3);"), 0.064);
+        driver.control.device("ipd_mm=70").unwrap();
+        assert_eq!(assert_eyes(&driver.script("frames(5);"), 0.070), fovs);
+        driver.control.device("fov_left=-55").unwrap();
+        assert_eq!(assert_eyes(&driver.script("frames(5);"), 0.070), fovs);
         driver.close();
     }
 
@@ -2380,7 +2750,27 @@ right_eye_yaw=-5
             right,
         };
 
+        // How far each eye is turned on the head, against the turn that the game must see
+        let assert_turned = |report: &Value, expected: [Quatf; 2]| {
+            for (eye, q) in expected.into_iter().enumerate() {
+                let actual = pose(&report["samples"]["eyes"][eye]["pose"]).orientation;
+                let expected = [q.x, q.y, q.z, q.w].map(f64::from);
+                let apart = judge::angle(actual, expected);
+                assert!(apart <= 0.1, "eye {eye}: {actual:?} is not {expected:?}");
+            }
+        };
+        let rotations = [5_f32, -5.0].map(|degrees| {
+            let (y, w) = (degrees.to_radians() / 2.0).sin_cos();
+            Quatf {
+                y,
+                w,
+                x: 0.0,
+                z: 0.0,
+            }
+        });
+
         let report = uneven(64);
+        assert_turned(&report, rotations);
         assert_fovs(
             &report,
             [fov(1.10, 1.16, 1.22, 0.97), fov(1.10, 1.16, 0.97, 1.22)],
@@ -2391,26 +2781,22 @@ right_eye_yaw=-5
         }
 
         let raw = [fov(1.10, 1.15, 1.20, 0.95), fov(1.08, 1.16, 0.97, 1.22)];
-        let rotations = [5_f32, -5.0].map(|degrees| {
-            let (y, w) = (degrees.to_radians() / 2.0).sin_cos();
-            Quatf {
-                y,
-                w,
-                x: 0.0,
-                z: 0.0,
-            }
-        });
+        let report = uneven(16);
+        // An SDK before 1.17 knows no turned eyes.
+        assert_turned(&report, [abi::Posef::IDENTITY.orientation; 2]);
         // Upright, mirrored, and contains the turned view of each eye.
-        assert_fovs(&uneven(16), optics::default_eye_fov(raw, rotations, 16));
+        assert_fovs(&report, optics::default_eye_fov(raw, rotations, 16));
     }
 }
 
 /// The suites in the other graphics APIs. CI runs the tests of each API on a machine of its own.
 #[cfg(windows)]
 mod graphics {
+    use oxivr_core::abi::ERROR_SERVICE_ERROR;
+
     use crate::judge;
     use crate::run::{Graphics, target};
-    use crate::xr::{PLAY_AREA, core, run_picture, run_room};
+    use crate::xr::{PLAY_AREA, core, run_display_lost, run_loss, run_picture, run_room};
 
     const D3D12: Graphics = Graphics {
         option: "d3d12",
@@ -2461,6 +2847,13 @@ mod graphics {
         assert_eq!(judge::refused(&report), expected);
     }
 
+    /// The runtime goes away, and `ovr_Shutdown` ends the session together with its textures.
+    #[track_caller]
+    fn runtime_gone(name: &str, graphics: Graphics) {
+        let suite = "runtime-gone-shutdown";
+        run_loss(name, suite, "instance", graphics, ERROR_SERVICE_ERROR);
+    }
+
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn d3d12_core() {
@@ -2480,6 +2873,18 @@ mod graphics {
     }
 
     #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn d3d12_display_lost() {
+        run_display_lost("d3d12_display_lost", D3D12);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn d3d12_runtime_gone() {
+        runtime_gone("d3d12_runtime_gone", D3D12);
+    }
+
+    #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
     fn opengl_core() {
         core("opengl_core", target(), 64, OPENGL, 90.0, PLAY_AREA);
@@ -2495,6 +2900,18 @@ mod graphics {
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
     fn opengl_room() {
         run_room("opengl_room", OPENGL);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
+    fn opengl_display_lost() {
+        run_display_lost("opengl_display_lost", OPENGL);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
+    fn opengl_runtime_gone() {
+        runtime_gone("opengl_runtime_gone", OPENGL);
     }
 
     #[test]
@@ -2519,6 +2936,18 @@ mod graphics {
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
     fn vulkan_room() {
         run_room("vulkan_room", VULKAN);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
+    fn vulkan_display_lost() {
+        run_display_lost("vulkan_display_lost", VULKAN);
+    }
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic and Mesa"]
+    fn vulkan_runtime_gone() {
+        runtime_gone("vulkan_runtime_gone", VULKAN);
     }
 
     #[test]

@@ -24,12 +24,9 @@ use crate::session::{Link, Session, display_lost, requested_minor};
 use crate::shared::Bring;
 use crate::xr::{now, pose_to_xr};
 
-fn alive(session: &Session) -> Result<()> {
-    if session.is_closing() || session.tracker().is_lost() {
-        return Err(display_lost());
-    }
-    Ok(())
-}
+/// How long a blocked call sleeps before it reads events: OpenXR has no way to wait for one, and
+/// maybe no other thread learns of a loss.
+const EVENT_PAUSE: Duration = Duration::from_millis(100);
 
 /// Like in the original, a frame needs a texture chain or a mirror texture: the first one brings
 /// the device, and after the last one is gone the next may bring another. So a frame call fails at
@@ -44,8 +41,8 @@ fn need_texture(session: &Session) -> Result<()> {
     Ok(())
 }
 
-/// Blocks until another frame call changes `frames`. The limit counts from `start`; the caller
-/// must hold no other lock.
+/// Blocks until another frame call changes `frames`, or for a short time. The limit counts from
+/// `start`; the caller must hold no other lock.
 fn sleep_until_changed(
     session: &Session,
     frames: MutexGuard<FrameLoop>,
@@ -60,16 +57,25 @@ fn sleep_until_changed(
             "a frame call waited 30 s for the call before it",
         ));
     }
-    drop(session.frame_changed.wait_timeout(frames, left).unwrap());
+    let (frames, pause) = session
+        .frame_changed
+        .wait_timeout(frames, left.min(EVENT_PAUSE))
+        .unwrap();
+    drop(frames);
+    if pause.timed_out() {
+        session.pump(true);
+    }
     Ok(())
 }
 
 /// `ovr_WaitToBeginFrame`
 pub fn wait(session: &Session, index: i64) -> Result<()> {
-    alive(session)?;
+    session.alive()?;
     need_texture(session)?;
     let mut last_wake = wait_turn(session)?;
     session.pump(false);
+    // `xrWaitFrame` could block for ever in a runtime that goes away.
+    session.alive()?;
     start_or_stop(session)?;
 
     // `wait_lock` keeps the session alive and running from here on.
@@ -85,7 +91,8 @@ pub fn wait(session: &Session, index: i64) -> Result<()> {
         let _ = session.with_link(|link| input::refresh(session, link));
         time
     } else {
-        let period = session.info.period;
+        let period = session.frames.lock().unwrap().period();
+        let period = period.unwrap_or(session.info.period);
         let now = now();
         let wake = (*last_wake + period).max(now);
         std::thread::sleep(Duration::from_secs_f64(wake - now));
@@ -95,7 +102,7 @@ pub fn wait(session: &Session, index: i64) -> Result<()> {
     };
 
     let mut frames = session.frames.lock().unwrap();
-    alive(session)?;
+    session.alive()?;
     frames.wait_done(index, time);
     session.wait_returned.lock().unwrap()[1] = now();
     session.frame_changed.notify_all();
@@ -108,7 +115,7 @@ fn wait_turn(session: &Session) -> Result<MutexGuard<'_, f64>> {
     loop {
         let wait = session.wait_lock.lock().unwrap();
         let frames = session.frames.lock().unwrap();
-        alive(session)?;
+        session.alive()?;
         if !frames.wait_blocked() {
             return Ok(wait);
         }
@@ -129,7 +136,7 @@ fn start_or_stop(session: &Session) -> Result<()> {
         return Ok(());
     }
     let _submit = session.submit_lock.lock().unwrap();
-    alive(session)?;
+    session.alive()?;
     let handle = session.with_link(|link| link.session)?;
     if session.tracker().must_end() {
         session.end_session(handle)?;
@@ -140,28 +147,32 @@ fn start_or_stop(session: &Session) -> Result<()> {
     Ok(())
 }
 
+/// Like in the original, this mistake counts before a loss and a missing texture.
+fn need_no_begun(frames: &FrameLoop) -> Result<()> {
+    if frames.begun_index().is_some() {
+        return Err(OvrError::new(
+            ERROR_INVALID_OPERATION,
+            "ovr_BeginFrame: a frame has begun already",
+        ));
+    }
+    Ok(())
+}
+
 /// `ovr_BeginFrame`
 pub fn begin(session: &Session, index: i64) -> Result<()> {
-    alive(session)?;
+    need_no_begun(&session.frames.lock().unwrap())?;
+    session.alive()?;
     need_texture(session)?;
     let start = Instant::now();
     loop {
         let submit = session.submit_lock.lock().unwrap();
         let frames = session.frames.lock().unwrap();
-        alive(session)?;
-        let time = match frames.can_begin() {
-            CanBegin::AlreadyBegun => {
-                return Err(OvrError::new(
-                    ERROR_INVALID_OPERATION,
-                    "ovr_BeginFrame: a frame has begun already",
-                ));
-            }
-            CanBegin::NeedsWait => {
-                drop(submit);
-                sleep_until_changed(session, frames, start)?;
-                continue;
-            }
-            CanBegin::Ready(time) => time,
+        need_no_begun(&frames)?;
+        session.alive()?;
+        let CanBegin::Ready(time) = frames.can_begin() else {
+            drop(submit);
+            sleep_until_changed(session, frames, start)?;
+            continue;
         };
         drop(frames);
         // `submit_lock` guarantees that the session of the frame still runs.
@@ -193,21 +204,33 @@ pub unsafe fn end(
     count: u32,
 ) -> Result<()> {
     let _submit = session.submit_lock.lock().unwrap();
-    alive(session)?;
+    if session.is_closing() {
+        return Err(display_lost());
+    }
     let time = session.frames.lock().unwrap().check_end(index);
     let time = time
         .map_err(|code| OvrError::new(code, "ovr_EndFrame: no frame with this index has begun"))?;
     // Also for a frame that is dropped, so a mistake shows with the headset off too.
     // SAFETY: the caller vouches for the list.
     let frame = unsafe { Frame::read(session, layers, count) }?;
+    // Like in the original, only after the mistakes of the game.
+    session.alive()?;
     need_queue(session, &frame)?;
 
     // Without a session the picture is dropped and its commit stays for the next frame.
     if time.in_session {
         // Now, because `eye_poses` takes the link itself.
+        let own = session.eye_poses();
         let (offsets, world_scale) = match view_scale {
-            Some(ViewScaleDesc { poses, scale }) => (poses.map(usable_pose), scale),
-            None => (session.eye_poses(), 1.0),
+            // Like in the original, only the position of the game counts.
+            Some(ViewScaleDesc { poses, scale }) => {
+                let offsets = [0, 1].map(|eye| Posef {
+                    position: usable_pose(poses[eye]).position,
+                    ..own[eye]
+                });
+                (offsets, scale)
+            }
+            None => (own, 1.0),
         };
         session
             .with_link(|link| show(session, link, &time, &frame, offsets, world_scale))

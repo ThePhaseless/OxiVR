@@ -350,14 +350,17 @@ fn without_boundary(game: &Game, r: &mut Report) {
         r.equal(&name("head"), (none, UNTOUCHED), result);
     }
     r.equal("no boundary, visible", (none, 9), visible(game));
+    if r.allows("no boundary, request") {
+        let result = unsafe { (api.request_boundary_visible)(session, 0) };
+        r.equal("no boundary, request", none, result);
+    }
     let answers = unsafe {
         [
-            (api.request_boundary_visible)(session, 0),
             (api.set_boundary_look)(session, &[1.0; 4]),
             (api.reset_boundary_look)(session),
         ]
     };
-    r.equal("no boundary, request and look", [none; 3], answers);
+    r.equal("no boundary, look", [none; 2], answers);
 }
 
 /// The corners and walls of the play area in the current origin, before and after a move of it.
@@ -488,9 +491,11 @@ fn devices(game: &Game, r: &mut Report) {
 fn look_and_visibility(game: &Game, r: &mut Report) -> Outcome {
     let (api, session) = (game.api, game.session());
     let request = |visible| unsafe { (api.request_boundary_visible)(session, visible) };
-    r.equal("request", SUCCESS, request(1));
-    r.equal("visible after a request", (SUCCESS, 1), visible(game));
-    r.equal("end of the request", SUCCESS, request(0));
+    if r.allows("request") {
+        r.equal("request", SUCCESS, request(1));
+        r.equal("visible after a request", (SUCCESS, 1), visible(game));
+        r.equal("end of the request", SUCCESS, request(0));
+    }
     let all = TRACKED_DEVICE_HMD | TRACKED_DEVICE_LTOUCH | TRACKED_DEVICE_RTOUCH;
     let (result, nearest) = test_devices(game, BOUNDARY_OUTER, all);
     api.ok("ovr_TestBoundary", result)?;

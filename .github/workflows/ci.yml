@@ -79,8 +79,9 @@ jobs:
             } | ForEach-Object { $_.executable })
           if ($programs.Count -ne 1) { throw "expected one program of the test e2e, got: $programs" }
           Copy-Item $programs[0] target/debug/e2e.exe
-          foreach ($file in 'target/debug/oxivr.dll', 'target/debug/oxivr-launch.exe',
-              'target/debug/oxivr-testgame.exe', 'target/debug/e2e.exe', 'xrmimic-dist/xrmimic_runtime.dll') {
+          foreach ($file in 'target/debug/oxivr.dll', 'target/debug/oxivr_testloader.dll',
+              'target/debug/oxivr-launch.exe', 'target/debug/oxivr-testgame.exe', 'target/debug/e2e.exe',
+              'xrmimic-dist/xrmimic_runtime.dll') {
             if (-not (Test-Path $file)) { throw "$file is missing" }
           }
       - name: Programs for the other graphics APIs
@@ -88,8 +89,10 @@ jobs:
         with:
           name: e2e-programs
           if-no-files-found: error
+          # oxivr_testloader.dll is a test tool, so the package above does not have it.
           path: |
             target/debug/oxivr.dll
+            target/debug/oxivr_testloader.dll
             target/debug/oxivr-launch.exe
             target/debug/oxivr-testgame.exe
             target/debug/e2e.exe

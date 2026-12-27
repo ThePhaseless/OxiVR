@@ -1141,7 +1141,15 @@ impl Vulkan {
         };
         let shader = with_shader.then(|| {
             let part = &chain.parts[0];
-            DepthShader::new(&self.device, &chain.images, chain.format, way.rows(), part)
+            let sample = chain.samples as u32 / 2;
+            DepthShader::new(
+                &self.device,
+                &chain.images,
+                chain.format,
+                way.rows(),
+                part,
+                sample,
+            )
         });
         Ok((way, shader.transpose()?))
     }
@@ -1749,8 +1757,8 @@ impl Drop for Vulkan {
 }
 
 /// Copies depth with more than one sample into a buffer. Vulkan has no copy for it, and the render
-/// pass that can resolve it is an extension that games do not enable. It takes sample 0, like the
-/// compositor does for the textures of a Direct3D 11 game.
+/// pass that can resolve it is an extension that games do not enable. It takes the middle sample, like
+/// the compositor does for the textures of a Direct3D 11 game.
 struct DepthShader {
     device: Arc<ash::Device>,
     /// One per image of the ring, like `sets`
@@ -1772,6 +1780,7 @@ impl DepthShader {
         format: vk::Format,
         rows: vk::Buffer,
         part: &Part,
+        sample: u32,
     ) -> Step<Self> {
         // Its drop cleans up after an error, and Vulkan ignores what is still NULL.
         let mut shader = Self {
@@ -1826,15 +1835,15 @@ impl DepthShader {
         shader.layout = step("vkCreatePipelineLayout", unsafe {
             device.create_pipeline_layout(&info, None)
         })?;
-        let width = part.row_texels.to_ne_bytes();
-        let entries = [vk::SpecializationMapEntry {
-            constant_id: 0,
-            offset: 0,
-            size: width.len(),
-        }];
+        let values = [part.row_texels, sample].map(u32::to_ne_bytes);
+        let entries = [0, 1].map(|index| vk::SpecializationMapEntry {
+            constant_id: index,
+            offset: index * 4,
+            size: 4,
+        });
         let constants = vk::SpecializationInfo::default()
             .map_entries(&entries)
-            .data(&width);
+            .data(values.as_flattened());
         let stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::COMPUTE)
             .module(shader.module)
@@ -1926,36 +1935,38 @@ impl Drop for DepthShader {
 /// ```glsl
 /// layout(local_size_x = 8, local_size_y = 8) in;
 /// layout(constant_id = 0) const uint width = 0;
+/// layout(constant_id = 1) const uint sample_index = 0;
 /// layout(binding = 0) uniform texture2DMS depth;
 /// layout(binding = 1) buffer Rows { float rows[]; };
 /// void main() {
 ///     uvec2 at = gl_GlobalInvocationID.xy;
-///     rows[at.y * width + at.x] = texelFetch(depth, ivec2(at), 0).x;
+///     rows[at.y * width + at.x] = texelFetch(depth, ivec2(at), int(sample_index)).x;
 /// }
 /// ```
 #[rustfmt::skip]
-const DEPTH_SHADER: [u32; 198] = [
-    0x07230203, 0x00010000, 0x00000000, 0x00000020, 0x00000000, 0x00020011, 0x00000001, 0x0003000e,
+const DEPTH_SHADER: [u32; 206] = [
+    0x07230203, 0x00010000, 0x00000000, 0x00000021, 0x00000000, 0x00020011, 0x00000001, 0x0003000e,
     0x00000000, 0x00000001, 0x0006000f, 0x00000005, 0x00000001, 0x6e69616d, 0x00000000, 0x00000002,
     0x00060010, 0x00000001, 0x00000011, 0x00000008, 0x00000008, 0x00000001, 0x00040047, 0x00000002,
     0x0000000b, 0x0000001c, 0x00040047, 0x00000003, 0x00000006, 0x00000004, 0x00050048, 0x00000004,
     0x00000000, 0x00000023, 0x00000000, 0x00030047, 0x00000004, 0x00000003, 0x00040047, 0x00000005,
     0x00000022, 0x00000000, 0x00040047, 0x00000005, 0x00000021, 0x00000000, 0x00040047, 0x00000006,
     0x00000022, 0x00000000, 0x00040047, 0x00000006, 0x00000021, 0x00000001, 0x00040047, 0x00000007,
-    0x00000001, 0x00000000, 0x00020013, 0x00000008, 0x00030021, 0x00000009, 0x00000008, 0x00040015,
-    0x0000000a, 0x00000020, 0x00000000, 0x00030016, 0x0000000b, 0x00000020, 0x00040017, 0x0000000c,
-    0x0000000a, 0x00000002, 0x00040017, 0x0000000d, 0x0000000a, 0x00000003, 0x00040017, 0x0000000e,
-    0x0000000b, 0x00000004, 0x00040020, 0x0000000f, 0x00000001, 0x0000000d, 0x0004003b, 0x0000000f,
-    0x00000002, 0x00000001, 0x00090019, 0x00000010, 0x0000000b, 0x00000001, 0x00000002, 0x00000000,
-    0x00000001, 0x00000001, 0x00000000, 0x00040020, 0x00000011, 0x00000000, 0x00000010, 0x0004003b,
-    0x00000011, 0x00000005, 0x00000000, 0x0003001d, 0x00000003, 0x0000000b, 0x0003001e, 0x00000004,
-    0x00000003, 0x00040020, 0x00000012, 0x00000002, 0x00000004, 0x0004003b, 0x00000012, 0x00000006,
-    0x00000002, 0x00040020, 0x00000013, 0x00000002, 0x0000000b, 0x0004002b, 0x0000000a, 0x00000014,
-    0x00000000, 0x00040032, 0x0000000a, 0x00000007, 0x00000000, 0x00050036, 0x00000008, 0x00000001,
+    0x00000001, 0x00000000, 0x00040047, 0x00000020, 0x00000001, 0x00000001, 0x00020013, 0x00000008,
+    0x00030021, 0x00000009, 0x00000008, 0x00040015, 0x0000000a, 0x00000020, 0x00000000, 0x00030016,
+    0x0000000b, 0x00000020, 0x00040017, 0x0000000c, 0x0000000a, 0x00000002, 0x00040017, 0x0000000d,
+    0x0000000a, 0x00000003, 0x00040017, 0x0000000e, 0x0000000b, 0x00000004, 0x00040020, 0x0000000f,
+    0x00000001, 0x0000000d, 0x0004003b, 0x0000000f, 0x00000002, 0x00000001, 0x00090019, 0x00000010,
+    0x0000000b, 0x00000001, 0x00000002, 0x00000000, 0x00000001, 0x00000001, 0x00000000, 0x00040020,
+    0x00000011, 0x00000000, 0x00000010, 0x0004003b, 0x00000011, 0x00000005, 0x00000000, 0x0003001d,
+    0x00000003, 0x0000000b, 0x0003001e, 0x00000004, 0x00000003, 0x00040020, 0x00000012, 0x00000002,
+    0x00000004, 0x0004003b, 0x00000012, 0x00000006, 0x00000002, 0x00040020, 0x00000013, 0x00000002,
+    0x0000000b, 0x0004002b, 0x0000000a, 0x00000014, 0x00000000, 0x00040032, 0x0000000a, 0x00000007,
+    0x00000000, 0x00040032, 0x0000000a, 0x00000020, 0x00000000, 0x00050036, 0x00000008, 0x00000001,
     0x00000000, 0x00000009, 0x000200f8, 0x00000015, 0x0004003d, 0x0000000d, 0x00000016, 0x00000002,
     0x0007004f, 0x0000000c, 0x00000017, 0x00000016, 0x00000016, 0x00000000, 0x00000001, 0x0004003d,
     0x00000010, 0x00000018, 0x00000005, 0x0007005f, 0x0000000e, 0x00000019, 0x00000018, 0x00000017,
-    0x00000040, 0x00000014, 0x00050051, 0x0000000b, 0x0000001a, 0x00000019, 0x00000000, 0x00050051,
+    0x00000040, 0x00000020, 0x00050051, 0x0000000b, 0x0000001a, 0x00000019, 0x00000000, 0x00050051,
     0x0000000a, 0x0000001b, 0x00000016, 0x00000000, 0x00050051, 0x0000000a, 0x0000001c, 0x00000016,
     0x00000001, 0x00050084, 0x0000000a, 0x0000001d, 0x0000001c, 0x00000007, 0x00050080, 0x0000000a,
     0x0000001e, 0x0000001d, 0x0000001b, 0x00060041, 0x00000013, 0x0000001f, 0x00000006, 0x00000014,
@@ -1963,7 +1974,7 @@ const DEPTH_SHADER: [u32; 198] = [
 ];
 
 // A mistyped word would show only at run time.
-const _: () = assert!(checksum(&DEPTH_SHADER) == 0x475e_1c12);
+const _: () = assert!(checksum(&DEPTH_SHADER) == 0xa5ac_3c4f);
 
 const fn checksum(words: &[u32]) -> u32 {
     let (mut sum, mut index) = (0u32, 0);

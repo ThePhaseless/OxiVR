@@ -1,12 +1,12 @@
 //! The automatic suites. Each check names the LibOVR rule it proves.
 
-use std::ffi::{CString, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::io::Write;
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Barrier, Mutex, OnceLock, PoisonError, mpsc};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use oxivr_core::abi::*;
@@ -32,9 +32,10 @@ use crate::graphics::{GREEN, Shape, Texture, ovr_luid, own};
 use crate::libovr::{
     Api, Chain, Eyes, FILE_NAME, Game, Layer, Library, color, detect, guid, plain,
 };
+use crate::math::{compose, invert};
 use crate::options::{Graphics, Options, Suite};
 use crate::report::{self, Report};
-use crate::{answers, controls, picture, room, space, stencil};
+use crate::{answers, controls, loss, picture, room, space, stencil};
 
 /// `Err` ends a group of checks early and counts as a failure.
 pub type Outcome = Result<(), String>;
@@ -50,6 +51,38 @@ pub fn sleep_ms(milliseconds: u32) {
     unsafe { Sleep(milliseconds) }
 }
 
+/// The groups of the suite `core` in the order in which they run.
+pub fn groups(graphics: Graphics) -> Vec<(&'static str, Check)> {
+    let checks: [(&str, Check); 19] = [
+        ("init", init),
+        ("log callback", log_callback),
+        ("errors", errors),
+        ("headset", headset),
+        ("trackers", trackers),
+        ("render description", render_description),
+        ("sizes", sizes),
+        ("status", status),
+        ("destroy", destroy_with_live_textures),
+        ("textures", textures),
+        ("second device", second_device),
+        ("another API", another_api),
+        ("buffer access", buffer_access),
+        ("layers", layers),
+        ("stencil", stencil::check),
+        ("device poses", device_poses),
+        ("frames", frames),
+        ("statistics", statistics),
+        ("time", time),
+    ];
+    checks
+        .into_iter()
+        .chain(answers::GROUPS)
+        .chain(controls::GROUPS)
+        .chain(space::GROUPS)
+        .chain(graphics.checks().iter().copied())
+        .collect()
+}
+
 pub fn run(suite: Suite, options: &Options, library: &Library, report: &mut Report) {
     let (api, minor) = (library.api, options.minor);
     let limit = Duration::from_secs(options.seconds);
@@ -62,34 +95,10 @@ pub fn run(suite: Suite, options: &Options, library: &Library, report: &mut Repo
     match suite {
         Suite::Load => group("load", &mut |r| load(library, r)),
         Suite::Core => {
-            let checks: [(&str, Check); 18] = [
-                ("init", init),
-                ("errors", errors),
-                ("headset", headset),
-                ("trackers", trackers),
-                ("render description", render_description),
-                ("sizes", sizes),
-                ("status", status),
-                ("destroy", destroy_with_live_textures),
-                ("textures", textures),
-                ("second device", second_device),
-                ("another API", another_api),
-                ("buffer access", buffer_access),
-                ("layers", layers),
-                ("stencil", stencil::check),
-                ("device poses", device_poses),
-                ("frames", frames),
-                ("statistics", statistics),
-                ("time", time),
-            ];
-            for (name, check) in checks
-                .into_iter()
-                .chain(answers::GROUPS)
-                .chain(controls::GROUPS)
-                .chain(space::GROUPS)
-                .chain(api.graphics.checks().iter().copied())
-            {
-                group(name, &mut |r| check(api, minor, r));
+            for (name, check) in groups(api.graphics) {
+                if options.group.as_deref().is_none_or(|only| only == name) {
+                    group(name, &mut |r| check(api, minor, r));
+                }
             }
         }
         Suite::Picture => {
@@ -115,6 +124,18 @@ pub fn run(suite: Suite, options: &Options, library: &Library, report: &mut Repo
             follow(api, minor, limit, report_file, r)
         }),
         Suite::Vibrate => group("vibrate", &mut |r| controls::vibrate(api, minor, limit, r)),
+        Suite::DisplayLost => {
+            group("display-lost", &mut |r| {
+                loss::display_lost(api, minor, limit, r)
+            });
+        }
+        Suite::SessionLost => group("session-lost", &mut |r| loss::session_lost(api, minor, r)),
+        Suite::RuntimeGone => group("runtime-gone", &mut |r| loss::runtime_gone(api, minor, r)),
+        Suite::RuntimeGoneShutdown => {
+            group("runtime-gone-shutdown", &mut |r| {
+                loss::runtime_gone_shutdown(api, minor, r)
+            });
+        }
     }
 }
 
@@ -195,7 +216,7 @@ fn load(library: &Library, r: &mut Report) -> Outcome {
 }
 
 /// `ovr_Create` that must fail: the code, and both outputs are zero.
-fn create_without_session(api: &Api, expected: OvrResult, r: &mut Report) {
+pub fn create_without_session(api: &Api, expected: OvrResult, r: &mut Report) {
     let mut session: Session = std::ptr::dangling_mut::<u64>().cast();
     let mut luid = GraphicsLuid { bytes: [7; 8] };
     let result = unsafe { (api.create)(&mut session, &mut luid) };
@@ -208,9 +229,15 @@ fn create_without_session(api: &Api, expected: OvrResult, r: &mut Report) {
 
 fn init(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let version = INIT_REQUEST_VERSION;
-    let other = if minor == 64 { 63 } else { 64 };
+    let other = other_minor(minor);
     let init = |flags, minor| api.initialize_with(flags, minor);
+    let unknown = (SUCCESS, "<unknown>".to_owned());
+    r.equal("last error before any start", unknown, api.last_error());
     r.equal("no RequestVersion", ERROR_LIB_VERSION, init(0, minor));
+    let (code, text) = api.last_error();
+    let ok = code == ERROR_LIB_VERSION && !text.is_empty();
+    let expected = "-3002 and a text";
+    r.check("last error of a failed start", ok, expected, (code, text));
     r.equal("minor 211", ERROR_LIB_VERSION, init(version, 211));
     r.equal("first call", SUCCESS, init(version, minor));
     r.equal("same minor again", SUCCESS, init(version, minor));
@@ -221,14 +248,221 @@ fn init(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         ERROR_REINITIALIZATION,
         init(version, other),
     );
+    // Nothing looks at the flags or the limit any more.
+    r.equal(
+        "no RequestVersion when initialised",
+        SUCCESS,
+        init(0, minor),
+    );
+    r.equal(
+        "minor 211 when initialised",
+        ERROR_REINITIALIZATION,
+        init(version, 211),
+    );
     unsafe { (api.shutdown)() };
+    let ended = (SUCCESS, "ovr_Initialize".to_owned());
+    r.equal("last error after the end", ended, api.last_error());
     // One shutdown ends any number of successful calls.
     create_without_session(api, ERROR_NOT_INITIALIZED, r);
-    for _ in 0..2 {
-        // Initialise, create, destroy, shut down.
-        drop(Game::start(api, minor)?);
+    two_starts(api, [minor, other], r)
+}
+
+/// An SDK version that is not this one.
+fn other_minor(minor: u32) -> u32 {
+    if minor == 64 { 63 } else { 64 }
+}
+
+/// Some games start the library only to ask a few questions, and later once more to play.
+fn two_starts(api: &'static Api, [first, second]: [u32; 2], r: &mut Report) -> Outcome {
+    take_lines();
+    let game = Game::start_with(api, &noting(INIT_FOCUS_AWARE, first, note, 1))?;
+    let mut speaker = Guid::default();
+    let found = unsafe { (api.get_audio_out_guid)(&mut speaker) };
+    r.check(
+        "first start: sound device",
+        [SUCCESS, ERROR_AUDIO_DEVICE_NOT_FOUND].contains(&found),
+        "0 or -2001",
+        found,
+    );
+    r.equal("first start: headset", HMD_CV1, game.hmd.hmd_type);
+    drop(game);
+    check_user_data(r, "first start", &take_lines(), 1);
+
+    let game = Game::start_with(api, &noting(INIT_MIXED_RENDERING, second, note, 2))?;
+    let chain = game.chain(&color(SMALL))?;
+    r.equal(
+        "second start: a frame",
+        Ok(SUCCESS),
+        show_chain(&game, &chain),
+    );
+    r.equal("second start: stencil", SUCCESS, stencil_code(&game));
+    drop(chain);
+    drop(game);
+    check_user_data(r, "second start", &take_lines(), 2);
+    Ok(())
+}
+
+/// The code of a question for the size of a stencil.
+pub fn stencil_code(game: &Game) -> OvrResult {
+    let desc = FovStencilDesc {
+        stencil_type: STENCIL_VISIBLE_AREA,
+        flags: 0,
+        eye: 0,
+        fov: game.hmd.default_eye_fov[0],
+        rotation: Quatf::IDENTITY,
+    };
+    let mut mesh = StencilMeshBuffer::default();
+    unsafe { (game.api.get_fov_stencil)(game.session(), &desc, &mut mesh) }
+}
+
+/// One call of a log callback.
+#[derive(Clone, Debug)]
+struct Line {
+    /// Tells which start gave the callback. A plain number, so a wrong one does no harm.
+    user_data: usize,
+    thread: ThreadId,
+    level: i32,
+    text: String,
+}
+
+static LINES: Mutex<Vec<Line>> = Mutex::new(Vec::new());
+
+/// All lines since the last call of this function.
+fn take_lines() -> Vec<Line> {
+    std::mem::take(&mut *LINES.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+unsafe extern "C" fn note(user_data: usize, level: i32, text: *const c_char) {
+    let text = if text.is_null() {
+        "NULL".into()
+    } else {
+        unsafe { CStr::from_ptr(text) }.to_string_lossy()
+    };
+    let line = Line {
+        user_data,
+        thread: std::thread::current().id(),
+        level,
+        text: text.into_owned(),
+    };
+    LINES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(line);
+}
+
+/// The library for [`note_and_ask`], which gets nothing but a number.
+static ASKED: OnceLock<&'static Api> = OnceLock::new();
+
+unsafe extern "C" fn note_and_ask(user_data: usize, level: i32, text: *const c_char) {
+    unsafe { note(user_data, level, text) };
+    if let Some(api) = ASKED.get() {
+        unsafe { (api.get_hmd_desc)(null_mut()) };
     }
-    r.equal("two full cycles", SUCCESS, SUCCESS);
+}
+
+/// The parameters of a start with a log callback.
+fn noting(flags: u32, minor: u32, callback: LogCallback, user_data: usize) -> InitParams {
+    InitParams {
+        flags: INIT_REQUEST_VERSION | flags,
+        requested_minor: minor,
+        log_callback: Some(callback),
+        user_data,
+        ..Default::default()
+    }
+}
+
+/// The lines for the report. The measuring mode writes them down, and the log of Meta's library may
+/// name files and devices of this PC, so there the texts are empty.
+fn shown(r: &Report, lines: &[Line]) -> Vec<Line> {
+    let mut lines = lines.to_vec();
+    if r.gentle {
+        lines.iter_mut().for_each(|line| line.text.clear());
+    }
+    lines
+}
+
+fn check_user_data(r: &mut Report, name: &str, lines: &[Line], user_data: usize) {
+    r.check(
+        &format!("{name}: its callback gets all lines"),
+        !lines.is_empty() && lines.iter().all(|line| line.user_data == user_data),
+        &format!("some lines, all with user data {user_data}"),
+        shown(r, lines),
+    );
+}
+
+fn log_callback(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
+    const TRACE: &CStr = c"OxiVR test game trace";
+    // Makes an error and returns its text.
+    let fail = || unsafe {
+        (api.get_session_status)(null_mut(), &mut SessionStatus::default());
+        api.last_error().1
+    };
+
+    take_lines();
+    let game = Game::start_with(api, &noting(0, minor, note, 11))?;
+    let error = fail();
+    unsafe { (api.trace_message)(LOG_ERROR, TRACE.as_ptr()) };
+    drop(game);
+    // The end of the library has waited for the last line.
+    let lines = take_lines();
+    check_user_data(r, "a whole run", &lines, 11);
+    let here = std::thread::current().id();
+    let mut threads: Vec<_> = lines.iter().map(|line| line.thread).collect();
+    threads.dedup();
+    let ok = matches!(threads[..], [thread] if thread != here);
+    let expected = format!("one thread that is not {here:?}");
+    r.check("thread of the calls", ok, &expected, threads);
+    let bad = |wrong: fn(&Line) -> bool| -> Vec<_> {
+        lines.iter().filter(|line| wrong(line)).cloned().collect()
+    };
+    let levels = bad(|line| !(LOG_DEBUG..=LOG_ERROR).contains(&line.level));
+    r.check("levels", levels.is_empty(), "0, 1 or 2", shown(r, &levels));
+    let ends = bad(|line| line.text.ends_with(['\n', '\r']));
+    r.check(
+        "end of the texts",
+        ends.is_empty(),
+        "no line break",
+        shown(r, &ends),
+    );
+    let ok = lines
+        .iter()
+        .any(|line| line.level == LOG_ERROR && line.text.contains(&error));
+    let expected = format!("a line of level 2 with {error:?}");
+    r.check("an error of the API", ok, &expected, shown(r, &lines));
+    let trace = lines
+        .iter()
+        .any(|line| line.text.contains(&*TRACE.to_string_lossy()));
+    r.equal("the text of ovr_TraceMessage arrives", false, trace);
+
+    let game = Game::start(api, minor)?;
+    fail();
+    drop(game);
+    let late = take_lines();
+    let name = "lines after ovr_Shutdown and in a start without a callback";
+    r.check(name, late.is_empty(), "none", shown(r, &late));
+
+    // The second one fails in the same way, and its callback must hear of it too.
+    for user_data in [12, 13] {
+        let params = noting(0, 211, note, user_data);
+        let result = unsafe { (api.initialize)(&params) };
+        let lines = take_lines();
+        let name = format!("failed start {}", user_data - 11);
+        r.equal(&name, ERROR_LIB_VERSION, result);
+        check_user_data(r, &name, &lines, user_data);
+        let ok = lines.iter().any(|line| line.level == LOG_ERROR);
+        let name = format!("{name}: its error comes before the call returns");
+        r.check(&name, ok, "a line of level 2", shown(r, &lines));
+    }
+
+    if !r.allows("a callback that calls LibOVR") {
+        return Ok(());
+    }
+    ASKED.get_or_init(|| api);
+    let game = Game::start_with(api, &noting(0, minor, note_and_ask, 14))?;
+    // Its callback may run while the library already ends.
+    fail();
+    drop(game);
+    check_user_data(r, "a callback that calls LibOVR", &take_lines(), 14);
     Ok(())
 }
 
@@ -268,11 +502,14 @@ fn errors(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         let here = api.last_error().0;
         r.equal("last error of this thread", ERROR_INVALID_SESSION, here);
 
-        let result = (api.get_hand_pose)(game.session(), 0, null_mut());
-        r.equal("function without support", ERROR_UNSUPPORTED, result);
-        let (code, text) = api.last_error();
-        let ok = code == ERROR_UNSUPPORTED && text.contains("ovr_GetHandPose");
-        r.check("its error text", ok, "-1009 and the function's name", text);
+        // Over Link the original supports it, and what it does with the NULL output is not known.
+        if r.allows("function without support") {
+            let result = (api.get_hand_pose)(game.session(), 0, null_mut());
+            r.equal("function without support", ERROR_UNSUPPORTED, result);
+            let (code, text) = api.last_error();
+            let ok = code == ERROR_UNSUPPORTED && text.contains("ovr_GetHandPose");
+            r.check("its error text", ok, "-1009 and the function's name", text);
+        }
 
         let trace = |length: usize| {
             let text = CString::new(vec![b'x'; length]).unwrap_or_default();
@@ -280,6 +517,8 @@ fn errors(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         };
         r.equal("trace message of 1023 bytes", 1023, trace(1023));
         r.equal("trace message of 1024 bytes", -1, trace(1024));
+        let odd = (api.trace_message)(7, c"level 7".as_ptr());
+        r.equal("trace message of level 7", 7, odd);
         r.equal(
             "NULL trace message",
             -1,
@@ -322,13 +561,39 @@ fn errors(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
             enable(game.session(), 1),
         );
     }
+
+    create_without_session(api, ERROR_SERVICE_ERROR, r);
+    std::thread::scope(|scope| {
+        let thread = scope.spawn(|| create_without_session(api, ERROR_SERVICE_ERROR, r));
+        thread.join().map_err(|_| "a thread panicked")
+    })?;
+    let result = game.status().0;
+    r.equal("the first session after ovr_Create again", SUCCESS, result);
+
+    std::mem::forget(game.chain(&color(SMALL))?);
+    game.destroy();
+    r.equal(
+        "last error of ovr_Destroy with a living texture",
+        ERROR_LEAKING_RESOURCES,
+        api.last_error().0,
+    );
     Ok(())
 }
 
 fn headset(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
+    let result = api.initialize_with(INIT_REQUEST_VERSION, minor);
+    api.ok("ovr_Initialize", result)?;
+    let before = unsafe { (api.get_hmd_desc)(null_mut()) };
     // `Game::start` also proves that a device of the graphics API can be made on the named adapter.
+    // Its `ovr_Initialize` is a second one, which changes nothing.
     let game = Game::start(api, minor)?;
     let hmd = &game.hmd;
+    r.check(
+        "description before the first session",
+        before == *hmd,
+        "the same as in the session",
+        before,
+    );
     let name = String::from_utf8_lossy(&hmd.product_name);
     r.equal("name", "Oculus Rift CV1", name.trim_end_matches('\0'));
     r.equal("type", HMD_CV1, hmd.hmd_type);
@@ -369,15 +634,13 @@ fn headset(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let detected = unsafe { (api.detect)(0) };
     r.equal("detect: service", 1, detected.service_running);
     r.equal("detect: headset", 1, detected.hmd_connected);
-    if minor < 17 {
-        for (eye, fov) in hmd.default_eye_fov.into_iter().enumerate() {
-            let desc = unsafe { (api.get_render_desc)(game.session(), eye as i32, fov) };
-            r.equal(
-                &format!("old render description keeps the FOV, eye {eye}"),
-                fov,
-                desc.fov,
-            );
-        }
+    for (eye, fov) in hmd.default_eye_fov.into_iter().enumerate() {
+        let desc = unsafe { (api.get_render_desc)(game.session(), eye as i32, fov) };
+        r.equal(
+            &format!("old render description keeps the FOV, eye {eye}"),
+            fov,
+            desc.fov,
+        );
     }
     samples(&game, r)
 }
@@ -410,6 +673,7 @@ fn samples(game: &Game, r: &mut Report) -> Outcome {
             "fov": report::fov(game.hmd.default_eye_fov[eye]),
             "viewport": { "x": pos.x, "y": pos.y, "w": size.w, "h": size.h },
             "pixels_per_tan": [desc.pixels_per_tan.x, desc.pixels_per_tan.y],
+            "pose": report::pose(desc.hmd_to_eye_pose),
         })
     });
     r.sample("eyes", json!(eyes));
@@ -497,6 +761,55 @@ fn trackers(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         let calibrated = game.tracking(0.0).calibrated_origin;
         r.equal("calibrated origin", Posef::IDENTITY, calibrated);
     }
+    sensors(&game, r)
+}
+
+/// The sensors stand still in the room, whatever the origin is. Leaves another origin.
+fn sensors(game: &Game, r: &mut Report) -> Outcome {
+    let api = game.api;
+    // The head and the sensors, all in one kind of origin.
+    let look = |origin| -> Result<(Posef, [Posef; 3]), String> {
+        api.ok("ovr_SetTrackingOriginType", game.set_origin(origin))?;
+        let pose = |i| unsafe { (api.get_tracker_pose)(game.session(), i).pose };
+        Ok((game.tracking(0.0).head.pose, [0, 1, 2].map(pose)))
+    };
+    let (eye_head, eye_level) = look(TRACKING_ORIGIN_EYE_LEVEL)?;
+    let (floor_head, floor_level) = look(TRACKING_ORIGIN_FLOOR_LEVEL)?;
+    r.sample(
+        "sensors",
+        json!({
+            "eye_level": eye_level.map(report::pose),
+            "floor_level": floor_level.map(report::pose),
+        }),
+    );
+    let height = floor_head.position.y - eye_head.position.y;
+    for (i, (low, high)) in eye_level.into_iter().zip(floor_level).enumerate() {
+        let actual = high.position.y - low.position.y;
+        r.check(
+            &format!("sensor {i} is higher in the floor origin"),
+            (actual - height).abs() < 0.02,
+            &format!("{height} within 0.02, like the head"),
+            actual,
+        );
+    }
+
+    let recentered = unsafe { (api.recenter)(game.session()) };
+    api.ok("ovr_RecenterTrackingOrigin", recentered)?;
+    let (head, after) = look(TRACKING_ORIGIN_FLOOR_LEVEL)?;
+    for (i, (before, after)) in floor_level.into_iter().zip(after).enumerate() {
+        let before = compose(invert(floor_head), before);
+        let after = compose(invert(head), after);
+        // The player may move a little between the calls, and a sensor is up to 2.5 m away.
+        let apart = compose(invert(before), after);
+        let (p, q) = (apart.position, apart.orientation);
+        let ok = p.x.hypot(p.y).hypot(p.z) < 0.05 && q.x.hypot(q.y).hypot(q.z) < 0.02;
+        r.check(
+            &format!("sensor {i} seen from the head after ovr_RecenterTrackingOrigin"),
+            ok,
+            &format!("{before:?}"),
+            after,
+        );
+    }
     Ok(())
 }
 
@@ -577,8 +890,16 @@ fn render_description(api: &'static Api, minor: u32, r: &mut Report) -> Outcome 
 /// Memory behind a struct that the library must not touch.
 const GUARD: u8 = 0xAA;
 
-fn sizes(api: &'static Api, _: u32, r: &mut Report) -> Outcome {
-    for minor in [3, 6, 7, 10, 11, 13, 14, 16, 17, 20, 21, 64] {
+/// Both sides of every threshold at which the SDK version changes an answer. It starts each version
+/// itself, so one run for each graphics API is enough.
+fn sizes(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
+    if minor != 64 {
+        r.left_out("every version");
+        return Ok(());
+    }
+    for minor in [
+        3, 6, 7, 8, 9, 10, 11, 13, 14, 16, 17, 20, 21, 24, 25, 36, 37, 42, 43, 52, 53, 64,
+    ] {
         let game = Game::start(api, minor)?;
         let expected = match minor {
             0..17 => 6,
@@ -621,8 +942,73 @@ fn sizes(api: &'static Api, _: u32, r: &mut Report) -> Outcome {
             &format!("{} bytes", stats_size(minor)),
             stats,
         );
+        version(&game, r)?;
     }
     Ok(())
+}
+
+/// What else depends on the SDK version in the original, or must not depend on it here.
+fn version(game: &Game, r: &mut Report) -> Outcome {
+    let (api, session, minor) = (game.api, game.session(), game.minor);
+    let name = |what: &str| format!("{what}, minor {minor}");
+    let product = String::from_utf8_lossy(&game.hmd.product_name);
+    r.equal(
+        &name("headset"),
+        ("Oculus Rift CV1", HMD_CV1),
+        (product.trim_end_matches('\0'), game.hmd.hmd_type),
+    );
+    let count = unsafe { (api.get_tracker_count)(session) };
+    r.equal(&name("sensors"), 3, count);
+    let haptics = unsafe { (api.get_haptics_desc)(session, CONTROLLER_LTOUCH as i32) };
+    r.equal(
+        &name("vibration samples per second"),
+        320,
+        haptics.sample_rate_hz,
+    );
+    let mut points = -1;
+    let result = unsafe {
+        (api.get_boundary_geometry)(session, BOUNDARY_PLAY_AREA, null_mut(), &mut points)
+    };
+    r.check(
+        &name("boundary points"),
+        result >= 0 && (0..=256).contains(&points),
+        "a success and at most 256",
+        (result, points),
+    );
+
+    let chain = game.chain(&color(SMALL))?;
+    r.equal(&name("eye layer"), Ok(SUCCESS), show_chain(game, &chain));
+    let index = game.begin_next()?;
+    let cylinder = Layer::new(minor, LAYER_CYLINDER, cylinder_body(&chain));
+    let expected = cylinder_result(minor);
+    r.equal(&name("cylinder"), expected, game.end(index, &[&cylinder]));
+    if expected < 0 {
+        let result = game.end(index, &[&chain.layer()]);
+        r.equal(&name("the same frame ends"), SUCCESS, result);
+    }
+    let result = api.initialize_with(INIT_REQUEST_VERSION, other_minor(minor));
+    r.equal(&name("another version"), ERROR_REINITIALIZATION, result);
+    Ok(())
+}
+
+fn cylinder_body(chain: &Chain) -> CylinderBody {
+    CylinderBody {
+        color: chain.handle(),
+        viewport: chain.body().viewport[0],
+        pose: Posef::IDENTITY,
+        radius: 1.0,
+        angle: 1.0,
+        aspect: 1.0,
+    }
+}
+
+/// The original does not know the short header with this type.
+fn cylinder_result(minor: u32) -> OvrResult {
+    if minor < 25 {
+        ERROR_INVALID_PARAMETER
+    } else {
+        SUCCESS
+    }
 }
 
 fn stats_size(minor: u32) -> usize {
@@ -635,8 +1021,8 @@ fn stats_size(minor: u32) -> usize {
 
 /// `ovr_GetPerfStats`, read with the layout of the requested SDK version.
 #[derive(Debug)]
-struct Stats {
-    result: OvrResult,
+pub struct Stats {
+    pub result: OvrResult,
     count: i32,
     dropped: u8,
     scale: f32,
@@ -646,7 +1032,7 @@ struct Stats {
 }
 
 impl Stats {
-    fn read(game: &Game) -> Self {
+    pub fn read(game: &Game) -> Self {
         // Aligned like the struct.
         let mut memory = [u32::from_ne_bytes([GUARD; 4]); 128];
         let result =
@@ -750,22 +1136,68 @@ fn status(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         let expected = "visible and present all the time";
         r.check(&format!("status, cycle {cycle}"), ok, expected, seen);
     }
+    sample_start(&game, r)
+}
+
+/// How the status of a new session changes until the player sees it.
+fn sample_start(game: &Game, r: &mut Report) -> Outcome {
+    game.destroy();
+    game.recreate()?;
+    let begin = game.api.now();
+    let since = || game.api.now() - begin;
+    let mut changes = Vec::new();
+    let mut last = None;
+    let mut note = |status: &SessionStatus| {
+        if last.replace(*status) != Some(*status) {
+            changes.push(json!({
+                "time": since(),
+                "visible": status.visible,
+                "present": status.present,
+                "mounted": status.mounted,
+                "input_focus": status.input_focus,
+                "overlay_present": status.overlay_present,
+            }));
+        }
+    };
+    note(&game.status().1);
+    let _first = game.chain(&color(SMALL))?;
+    let first_texture = since();
+    let mut first_frame = None;
+    let eyes = Eyes::new(game)?;
+    send_frames(game, &eyes, 90, |status| {
+        first_frame.get_or_insert_with(since);
+        note(status);
+    })?;
+    r.sample(
+        "start",
+        json!({ "first_texture": first_texture, "first_frame": first_frame, "status": changes }),
+    );
     Ok(())
 }
 
 /// Sends at least 10 frames. True when the session then has the focus or lies under an overlay;
 /// both mean that the player sees the game.
 pub fn start_picture(game: &Game) -> Result<bool, String> {
-    let eyes = Eyes::new(game)?;
+    send_frames(game, &Eyes::new(game)?, 10, |_| ())
+}
+
+/// [`start_picture`] with another smallest number of frames. `observe` gets the status after each.
+pub fn send_frames(
+    game: &Game,
+    eyes: &Eyes,
+    least: usize,
+    mut observe: impl FnMut(&SessionStatus),
+) -> Result<bool, String> {
     let begin = Instant::now();
     for sent in 1.. {
         eyes.draw()?;
         let result = game.frame(&[&eyes.layer([Posef::IDENTITY; 2])])?;
         game.api.ok("ovr_EndFrame", result)?;
         let (_, status) = game.status();
+        observe(&status);
         // SDKs before 1.17 have neither field.
         let shown = game.minor < 17 || status.input_focus != 0 || status.overlay_present != 0;
-        if sent >= 10 && shown {
+        if sent >= least && shown {
             return Ok(true);
         }
         if begin.elapsed() > Duration::from_secs(10) {
@@ -837,7 +1269,9 @@ fn destroy_with_live_textures(api: &'static Api, minor: u32, r: &mut Report) -> 
         } else {
             game.destroy();
         }
-        unsafe { (api.destroy_chain)(session, old) };
+        if r.allows(&format!("a destroyed texture after {name}")) {
+            unsafe { (api.destroy_chain)(session, old) };
+        }
         if shutdown {
             // First, because dropping a game shuts the library down.
             drop(game);
@@ -967,6 +1401,64 @@ fn textures(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     r.check("4 commits without a frame", ok, "below 1 s", time);
     r.equal("frame after them", Ok(SUCCESS), show_chain(&game, &ring));
 
+    if let Some(gpu) = d3d11 {
+        let desc = TEXTURE_BIND_RENDER_TARGET | TEXTURE_BIND_UNORDERED_ACCESS;
+        let chain = game.chain(&plain(FORMAT_R8G8B8A8_UNORM, desc, SMALL))?;
+        let texture = chain.texture(-1)?;
+        let mut view = None;
+        let made = unsafe {
+            gpu.device
+                .CreateUnorderedAccessView(d3d11::texture(&texture)?, None, Some(&mut view))
+        };
+        r.equal(
+            "unordered access view with a NULL description",
+            Ok(()),
+            made.map_err(at("CreateUnorderedAccessView")),
+        );
+        leftovers(&game, gpu, r)?;
+    }
+    Ok(())
+}
+
+/// Textures that are gone, whether shown or refused, hold nothing on the game's device. The caller
+/// has other textures, so the session stays and really shows the frames.
+fn leftovers(game: &Game, gpu: &d3d11::Gpu, r: &mut Report) -> Outcome {
+    const ROUNDS: usize = 12;
+    let mirror = MirrorTextureDesc {
+        format: FORMAT_R8G8B8A8_UNORM_SRGB,
+        width: SMALL.w,
+        height: SMALL.h,
+        ..Default::default()
+    };
+    let refused = TextureSwapChainDesc {
+        mips: 10,
+        ..color(SMALL)
+    };
+    let mut counts = Vec::new();
+    for _ in 0..ROUNDS {
+        let shown = game.chain(&color(SMALL))?;
+        let depth = game.chain(&plain(FORMAT_D32_FLOAT, TEXTURE_BIND_DEPTH_STENCIL, SMALL))?;
+        let mirror = game.mirror(&mirror, true)?;
+        if game.try_chain(game.gpu.as_ref(), &refused).is_ok() {
+            return Err("10 mips of 256 x 256 are not refused".into());
+        }
+        game.api.ok("ovr_EndFrame", show_chain(game, &shown)?)?;
+        drop((shown, depth, mirror));
+        // Direct3D 11 destroys objects late.
+        unsafe {
+            gpu.context.ClearState();
+            gpu.context.Flush();
+        }
+        counts.push(picture::references((&gpu.device).into()));
+    }
+    // The first round may make things that stay.
+    let rounds = ROUNDS - 2;
+    r.check(
+        "references to the device after each round of textures",
+        (counts[ROUNDS - 1] as usize) < counts[1] as usize + rounds,
+        &format!("less than {rounds} more from the second to the last"),
+        counts,
+    );
     Ok(())
 }
 
@@ -1132,8 +1624,8 @@ fn another_api(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let calls: [(&str, &dyn Fn() -> OvrResult); 3] =
         [("DX", &from_dx), ("GL", &from_gl), ("Vk", &from_vk)];
     for (suffix, call) in calls {
-        if suffix != api.graphics.suffix() {
-            let name = format!("its texture from ovr_GetTextureSwapChainBuffer{suffix}");
+        let name = format!("its texture from ovr_GetTextureSwapChainBuffer{suffix}");
+        if suffix != api.graphics.suffix() && r.allows(&name) {
             r.equal(&name, ERROR_INVALID_PARAMETER, call());
         }
     }
@@ -1347,16 +1839,18 @@ fn buffer_access(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         );
     }
 
-    let gone = game.chain(&color(SMALL))?;
-    let old = gone.handle();
-    drop(gone);
-    r.equal("buffer: destroyed chain", INVALID, buffer(session, old, 0));
-    for (name, ask) in questions {
-        let name = format!("{name}: destroyed chain");
-        r.equal(&name, ERROR_INVALID_PARAMETER, ask(session, old, true));
+    if r.allows("every call with a destroyed chain") {
+        let gone = game.chain(&color(SMALL))?;
+        let old = gone.handle();
+        drop(gone);
+        r.equal("buffer: destroyed chain", INVALID, buffer(session, old, 0));
+        for (name, ask) in questions {
+            let name = format!("{name}: destroyed chain");
+            r.equal(&name, ERROR_INVALID_PARAMETER, ask(session, old, true));
+        }
+        let commit = unsafe { (api.commit_chain)(session, old) };
+        r.equal("commit: destroyed chain", ERROR_INVALID_PARAMETER, commit);
     }
-    let commit = unsafe { (api.commit_chain)(session, old) };
-    r.equal("commit: destroyed chain", ERROR_INVALID_PARAMETER, commit);
 
     r.equal(
         "a normal frame after all errors",
@@ -1475,22 +1969,9 @@ fn layers(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         &Layer::new(minor, LAYER_DIRECT, direct),
     )?;
 
-    let cylinder = CylinderBody {
-        color: chain.handle(),
-        viewport: body.viewport[0],
-        pose: Posef::IDENTITY,
-        radius: 1.0,
-        angle: 1.0,
-        aspect: 1.0,
-    };
-    // The original does not know the short header with this type.
-    let expected = if minor < 25 {
-        ERROR_INVALID_PARAMETER
-    } else {
-        SUCCESS
-    };
+    let cylinder = cylinder_body(&chain);
     let layer = |body| Layer::new(minor, LAYER_CYLINDER, body);
-    show("cylinder", expected, &layer(cylinder))?;
+    show("cylinder", cylinder_result(minor), &layer(cylinder))?;
     for bad in [0.0, -1.0, f32::NAN] {
         let (radius, angle, aspect) = (bad, bad, bad);
         for (name, body) in [
@@ -1534,18 +2015,20 @@ fn layers(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         |index, count| unsafe { (api.end_frame)(game.session(), index, null(), null(), count) };
     let index = game.begin_next()?;
     r.equal("NULL list with count 0", SUCCESS, null_list(index, 0));
-    let index = game.begin_next()?;
-    r.equal(
-        "NULL list with count 1",
-        ERROR_INVALID_PARAMETER,
-        null_list(index, 1),
-    );
-    let result = game.end(index, &[&chain.layer()]);
-    r.equal(
-        "NULL list with count 1, then the same frame ends",
-        SUCCESS,
-        result,
-    );
+    if r.allows("NULL list with count 1") {
+        let index = game.begin_next()?;
+        r.equal(
+            "NULL list with count 1",
+            ERROR_INVALID_PARAMETER,
+            null_list(index, 1),
+        );
+        let result = game.end(index, &[&chain.layer()]);
+        r.equal(
+            "NULL list with count 1, then the same frame ends",
+            SUCCESS,
+            result,
+        );
+    }
 
     drop((chain, empty, depth, no_depth, faces));
     drop(game);
@@ -1561,6 +2044,8 @@ fn layers(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
 
 fn device_poses(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let game = Game::start(api, minor)?;
+    // Before everything else, because the library has no earlier pose to compare with yet.
+    let first = game.tracking(0.0);
     let get = |types: &[i32]| {
         // Not the identity, so the test sees that the library fills every entry.
         let mut poses = [PoseStatef::default(); 8];
@@ -1577,16 +2062,60 @@ fn device_poses(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         (result, poses)
     };
     let head = TRACKED_DEVICE_HMD;
-    let has_head = |poses: &[PoseStatef; 8]| {
-        let (a, b) = (poses[0].pose, game.tracking(0.0).head.pose);
-        let (p, q) = (a.position, a.orientation);
-        let turn = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
-        let apart = (p.x - b.position.x)
-            .hypot(p.y - b.position.y)
-            .hypot(p.z - b.position.z);
-        apart < 0.01 && (turn - 1.0).abs() < 0.01
+    let is_near = |a: Posef, b: Posef| {
+        let (p, q) = (a.position, b.position);
+        (p.x - q.x).hypot(p.y - q.y).hypot(p.z - q.z) < 0.01
     };
+    let has_head = |poses: &[PoseStatef; 8]| {
+        let pose = poses[0].pose;
+        let q = pose.orientation;
+        let turn = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+        is_near(pose, game.tracking(0.0).head.pose) && (turn - 1.0).abs() < 0.01
+    };
+    let [hand, other_hand] = first.hands;
+    let types = [head, TRACKED_DEVICE_LTOUCH, TRACKED_DEVICE_RTOUCH];
+    let (_, poses) = get(&types);
+    for (call, states) in [
+        ("ovr_GetTrackingState", [first.head, hand, other_hand]),
+        ("ovr_GetDevicePoses", [poses[0], poses[1], poses[2]]),
+    ] {
+        let moves = states.map(|state| {
+            [
+                state.angular_velocity,
+                state.linear_velocity,
+                state.angular_acceleration,
+                state.linear_acceleration,
+            ]
+        });
+        let ok = moves
+            .iter()
+            .flatten()
+            .all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite());
+        let name = format!("velocities and accelerations of the first {call}");
+        r.check(&name, ok, "finite", moves);
+    }
     let same = "the head pose of ovr_GetTrackingState";
+
+    // A little ahead, so that both calls get exactly this time.
+    let time = api.now() + 0.1;
+    let plain = game.tracking(time);
+    // The struct is not public, so there is more room than it can need.
+    let mut sensors = [0u64; 64];
+    let data = sensors.as_mut_ptr().cast();
+    let with_data =
+        unsafe { (api.get_tracking_state_with_sensor_data)(game.session(), time, 0, data) };
+    let states = |s: &TrackingState| [s.head, s.hands[0], s.hands[1]];
+    let ok = (plain.status, plain.hand_status) == (with_data.status, with_data.hand_status)
+        && states(&plain)
+            .iter()
+            .zip(&states(&with_data))
+            .all(|(a, b)| a.time == b.time && is_near(a.pose, b.pose));
+    r.check(
+        "ovr_GetTrackingStateWithSensorData",
+        ok,
+        &format!("the answer of ovr_GetTrackingState, {plain:?}"),
+        with_data,
+    );
 
     // No texture exists yet.
     let (result, poses) = get(&[head]);
@@ -1679,7 +2208,11 @@ fn frames(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     r.equal("5 frames with ovr_SubmitFrame", Ok(()), old);
     drop(eyes);
 
-    destroy_during_wait(&game, r)
+    // The original frees the session under the waiting thread.
+    if r.allows("destroy ends a blocked wait") {
+        destroy_during_wait(&game, r)?;
+    }
+    Ok(())
 }
 
 /// Waits on one thread; begins, draws and ends on this one, which also calls `after_end`.
@@ -1759,8 +2292,27 @@ fn statistics(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         "falling frame numbers",
         stats.app_frames,
     );
-    let null = unsafe { (api.get_perf_stats)(game.session(), null_mut()) };
-    r.equal("NULL statistics", ERROR_INVALID_PARAMETER, null);
+    let before = stats.app_frames[0];
+    let reset = |session| unsafe { (api.reset_perf_stats)(session) };
+    r.equal(
+        "ovr_ResetPerfStats: NULL session, good",
+        [ERROR_INVALID_SESSION, SUCCESS],
+        [reset(null_mut()), reset(game.session())],
+    );
+    show(1)?;
+    let stats = Stats::read(&game);
+    let ok = stats.is_sane() && stats.count > 0 && (1..before).contains(&stats.app_frames[0]);
+    r.check(
+        "the counters start again",
+        ok,
+        &format!("a frame number from 1 to below {before}"),
+        &stats,
+    );
+    // The original looks at the pointer only for SDK 1.14 and later.
+    if minor >= 14 || r.allows("NULL statistics") {
+        let null = unsafe { (api.get_perf_stats)(game.session(), null_mut()) };
+        r.equal("NULL statistics", ERROR_INVALID_PARAMETER, null);
+    }
     Ok(())
 }
 
@@ -1781,7 +2333,17 @@ fn median_sleep() -> f64 {
 
 fn time(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
     let game = Game::start(api, minor)?;
+    let clocks = || (api.now(), Instant::now());
+    let (before, begin) = clocks();
     r.sample("sleep_before_ms", json!(median_sleep()));
+    let (after, end) = clocks();
+    let (own, passed) = (after - before, (end - begin).as_secs_f64());
+    r.check(
+        "the clock runs on without a frame",
+        (own - passed).abs() < 0.01,
+        &format!("{passed} s within 0.01"),
+        own,
+    );
     let chain = game.chain(&color(SMALL))?;
     let after = median_sleep();
     r.check(
@@ -1893,7 +2455,7 @@ pub fn refresh_period_ms(game: &Game) -> u32 {
     (1000.0 / game.hmd.refresh_rate.clamp(1.0, 1000.0)) as u32
 }
 
-/// A game that sends frames only while `IsVisible` is 1.
+/// A game that sends frames only while `IsVisible` and `HmdMounted` are 1.
 fn visible_gated(api: &'static Api, minor: u32, limit: Duration, r: &mut Report) -> Outcome {
     let game = Game::start(api, minor)?;
     samples(&game, r)?;
@@ -1910,7 +2472,7 @@ fn visible_gated(api: &'static Api, minor: u32, limit: Duration, r: &mut Report)
             ended_by = "should_quit";
             return Ok(false);
         }
-        if status.visible == 0 {
+        if status.visible == 0 || status.mounted == 0 {
             sleep_ms(refresh_period_ms(&game));
             return Ok(true);
         }

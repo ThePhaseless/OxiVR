@@ -1,4 +1,4 @@
-//! Reading a game's layer list, and cleaning the poses in it for OpenXR.
+//! Reading a game's layer list, and cleaning the poses in it.
 
 use crate::abi::*;
 use std::f32::consts::TAU;
@@ -7,7 +7,7 @@ use std::f32::consts::TAU;
 const MAX_LAYERS: usize = 16;
 
 /// One layer of a frame. Its numbers are the game's own, except for the poses, which went through
-/// [`clean_pose`].
+/// [`layer_pose`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layer {
     pub layer_type: i32,
@@ -20,7 +20,7 @@ pub struct Layer {
     /// Only EyeFovDepth has it; same rule as `color`.
     pub depth: Option<[SwapChain; 2]>,
     pub shape: Shape,
-    /// A pose was unusable and had to be replaced.
+    /// A pose was unusable, so a part of it was replaced or the layer shows nothing.
     pub pose_replaced: bool,
 }
 
@@ -99,8 +99,8 @@ unsafe fn read_entry(layer: *const u8, minor: u32) -> Result<Option<Layer>, OvrR
     };
     let bottom_left = flags & LAYER_FLAG_BOTTOM_LEFT != 0;
     let mut pose_replaced = false;
-    let mut clean = |pose| {
-        let (pose, replaced) = clean_pose(pose);
+    let mut clean = |pose, panel| {
+        let (pose, replaced) = layer_pose(pose, panel);
         pose_replaced |= replaced;
         pose
     };
@@ -109,7 +109,7 @@ unsafe fn read_entry(layer: *const u8, minor: u32) -> Result<Option<Layer>, OvrR
         let shape = Shape::Eye {
             viewport: body.viewport,
             fov: body.fov,
-            pose: body.render_pose.map(&mut clean),
+            pose: body.render_pose.map(|pose| clean(pose, false)),
             projection,
             octilinear,
         };
@@ -143,7 +143,7 @@ unsafe fn read_entry(layer: *const u8, minor: u32) -> Result<Option<Layer>, OvrR
             let body = unsafe { read_body::<EyeMatrixBody>(layer, minor) };
             let shape = Shape::Matrix {
                 viewport: body.viewport,
-                pose: body.render_pose.map(clean),
+                pose: body.render_pose.map(|pose| clean(pose, false)),
                 matrix: body.matrix,
             };
             (body.color, shape)
@@ -159,7 +159,7 @@ unsafe fn read_entry(layer: *const u8, minor: u32) -> Result<Option<Layer>, OvrR
             let body = unsafe { read_body::<QuadBody>(layer, minor) };
             let shape = Shape::Quad {
                 viewport: body.viewport,
-                pose: clean(body.pose),
+                pose: clean(body.pose, true),
                 size: body.size,
             };
             ([body.color; 2], shape)
@@ -176,7 +176,7 @@ unsafe fn read_entry(layer: *const u8, minor: u32) -> Result<Option<Layer>, OvrR
             }
             let shape = Shape::Cylinder {
                 viewport: body.viewport,
-                pose: clean(body.pose),
+                pose: clean(body.pose, true),
                 radius: body.radius,
                 angle: body.angle,
                 aspect: body.aspect,
@@ -186,10 +186,13 @@ unsafe fn read_entry(layer: *const u8, minor: u32) -> Result<Option<Layer>, OvrR
         LAYER_CUBE if !bottom_left => {
             // SAFETY: the body belongs to the type.
             let body = unsafe { read_body::<CubeBody>(layer, minor) };
-            let Posef { orientation, .. } = clean(Posef {
-                orientation: body.orientation,
-                ..Posef::IDENTITY
-            });
+            let Posef { orientation, .. } = clean(
+                Posef {
+                    orientation: body.orientation,
+                    ..Posef::IDENTITY
+                },
+                false,
+            );
             ([body.color; 2], Shape::Cube { orientation })
         }
         // The original runtime takes 9 and 12 too, but nobody knows what is in them.
@@ -228,6 +231,20 @@ fn both_eyes([left, right]: [SwapChain; 2]) -> Result<[SwapChain; 2], OvrResult>
         return Err(ERROR_INVALID_PARAMETER);
     }
     Ok([left, if right.is_null() { left } else { right }])
+}
+
+/// Like [`clean_pose`], but numbers that are none stay where the picture needs them: like in the
+/// original, such a layer shows nothing. A `panel` needs its position too.
+fn layer_pose(pose: Posef, panel: bool) -> (Posef, bool) {
+    let (mut clean, replaced) = clean_pose(pose);
+    let Quatf { x, y, z, w } = pose.orientation;
+    if ![x, y, z, w].iter().all(|v| v.is_finite()) {
+        clean.orientation = pose.orientation;
+    }
+    if panel {
+        clean.position = pose.position;
+    }
+    (clean, replaced)
 }
 
 /// Makes a game's pose valid for OpenXR, which may refuse a rotation whose length is not 1. The
@@ -675,6 +692,72 @@ mod tests {
         let bytes = layer(10, 0, body, 64);
         assert!(!replaced(&bytes));
         assert_eq!(shape(&bytes, 64), Shape::Cube { orientation });
+    }
+
+    #[test]
+    fn a_pose_that_is_no_number_stays() {
+        let read = |bytes: &[u8]| {
+            let layer = item(bytes, 64).unwrap().unwrap();
+            assert!(layer.pose_replaced);
+            layer.shape
+        };
+        let good = eye_fov().render_pose[0];
+        for bad in [f32::NAN, f32::INFINITY] {
+            let rotation = Posef {
+                orientation: Quatf {
+                    x: bad,
+                    ..Quatf::IDENTITY
+                },
+                ..good
+            };
+            let mut position = good;
+            position.position.y = bad;
+
+            let mut eye = eye_fov();
+            eye.render_pose[1] = rotation;
+            let mut of_matrix = matrix();
+            of_matrix.render_pose[1] = rotation;
+            for shape in [
+                read(&layer(1, 0, eye, 64)),
+                read(&layer(5, 0, of_matrix, 64)),
+            ] {
+                let (Shape::Eye { pose, .. } | Shape::Matrix { pose, .. }) = shape else {
+                    panic!()
+                };
+                assert_eq!(pose[0], good);
+                assert!(!pose[1].orientation.x.is_finite());
+            }
+            // The place of an eye is not needed for its picture.
+            eye.render_pose[1] = position;
+            let Shape::Eye { pose, .. } = read(&layer(1, 0, eye, 64)) else {
+                panic!()
+            };
+            assert_eq!(pose, [good, Posef::IDENTITY]);
+
+            for pose in [rotation, position] {
+                for shape in [
+                    read(&layer(3, 0, QuadBody { pose, ..quad() }, 64)),
+                    read(&layer(8, 0, CylinderBody { pose, ..cylinder() }, 64)),
+                ] {
+                    let (Shape::Quad { pose: read, .. } | Shape::Cylinder { pose: read, .. }) =
+                        shape
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(
+                        (read.orientation.x.is_finite(), read.position.y.is_finite()),
+                        (pose.orientation.x.is_finite(), pose.position.y.is_finite())
+                    );
+                }
+            }
+
+            let mut body = cube();
+            body.orientation = rotation.orientation;
+            let Shape::Cube { orientation } = read(&layer(10, 0, body, 64)) else {
+                panic!()
+            };
+            assert!(!orientation.x.is_finite());
+        }
     }
 
     #[test]

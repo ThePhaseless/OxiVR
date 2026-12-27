@@ -690,6 +690,28 @@ mod tests {
         steps
     }
 
+    /// The runtime goes away while a frame is begun and the next one waited. Everything starts again
+    /// with a new instance, whose handles are new.
+    #[test]
+    fn good_log_with_a_loss() {
+        let first = good();
+        let mut steps = first[..at(&first, "xrEndSession", 1)].to_vec();
+        steps.extend(open(5, 60));
+        steps.extend(open(5, 70)[..2].iter().cloned());
+        steps.push(call(5, "xrDestroySession"));
+        for [name, arguments, result, outputs] in first {
+            let new = |text: String| {
+                text.replace("Session(3)", "Session(23)")
+                    .replace("Session(5)", "Session(25)")
+                    .replace("Swapchain(9)", "Swapchain(29)")
+            };
+            steps.push([name, new(arguments), result, new(outputs)]);
+        }
+        let calls = calls(&steps);
+        assert_eq!(audit(&calls, &[]), Vec::<String>::new());
+        assert_eq!(game_session(&calls)[0].session(), Some(25));
+    }
+
     /// Where the k-th call with this name stands.
     fn at(steps: &[Step], name: &str, k: usize) -> usize {
         let mut found = (0..steps.len()).filter(|&i| steps[i][0] == name);

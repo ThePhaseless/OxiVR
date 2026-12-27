@@ -111,6 +111,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxivr-testloader"
+version = "0.1.0"
+dependencies = [
+ "openxr-sys",
+ "windows",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"

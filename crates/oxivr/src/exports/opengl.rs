@@ -9,7 +9,7 @@ use oxivr_core::graphics::gl_desc;
 use super::{mirror, textures};
 use crate::d3d11::{self, Buffers};
 use crate::guard::{OvrError, Result, guard_result};
-use crate::session::find;
+use crate::session::find_alive;
 use crate::shared::GameDevice;
 
 const _: FnCreateTextureSwapChainGL = ovr_CreateTextureSwapChainGL;
@@ -28,7 +28,7 @@ pub unsafe extern "C" fn ovr_CreateTextureSwapChainGL(
             textures::invalid_parameter("ovr_CreateTextureSwapChainGL: the description is NULL")
         })?;
         textures::known_type(desc)?;
-        let session = find(session)?;
+        let session = find_alive(session)?;
         let desc = gl_desc(desc).map_err(|code| {
             OvrError::new(
                 code,

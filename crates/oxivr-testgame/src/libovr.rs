@@ -25,7 +25,7 @@ use windows::core::{GUID, HSTRING, PCSTR, PCWSTR, w};
 
 use crate::graphics::{GREEN, Gpu, Picture, RED, Texture, WHITE};
 use crate::math;
-use crate::options::Graphics;
+use crate::options::{Graphics, Options};
 use crate::report::Report;
 
 /// The one library file name a 64-bit game asks for.
@@ -71,6 +71,9 @@ api! {
     get_version_string: FnGetVersionString = "ovr_GetVersionString",
     get_last_error_info: FnGetLastErrorInfo = "ovr_GetLastErrorInfo",
     trace_message: FnTraceMessage = "ovr_TraceMessage",
+    identify_client: FnIdentifyClient = "ovr_IdentifyClient",
+    report_client_info: FnReportClientInfo = "ovr_ReportClientInfo",
+    report_compiler_info: FnReportCompilerInfo = "ovr_ReportCompilerInfo",
     detect: FnDetect = "ovr_Detect",
     create: FnCreate = "ovr_Create",
     destroy: FnDestroy = "ovr_Destroy",
@@ -85,6 +88,7 @@ api! {
     set_enabled_caps: FnSetEnabledCaps = "ovr_SetEnabledCaps",
     get_tracking_origin_type: FnGetTrackingOriginType = "ovr_GetTrackingOriginType",
     set_tracking_origin_type: FnSetTrackingOriginType = "ovr_SetTrackingOriginType",
+    clear_should_recenter: FnClearShouldRecenterFlag = "ovr_ClearShouldRecenterFlag",
     recenter: FnRecenterTrackingOrigin = "ovr_RecenterTrackingOrigin",
     specify_origin: FnSpecifyTrackingOrigin = "ovr_SpecifyTrackingOrigin",
     test_boundary: FnTestBoundary = "ovr_TestBoundary",
@@ -96,6 +100,8 @@ api! {
     set_boundary_look: FnSetBoundaryLookAndFeel = "ovr_SetBoundaryLookAndFeel",
     reset_boundary_look: FnResetBoundaryLookAndFeel = "ovr_ResetBoundaryLookAndFeel",
     get_tracking_state: FnGetTrackingState = "ovr_GetTrackingState",
+    get_tracking_state_with_sensor_data: FnGetTrackingStateWithSensorData =
+        "ovr_GetTrackingStateWithSensorData",
     get_device_poses: FnGetDevicePoses = "ovr_GetDevicePoses",
     get_connected_controller_types: FnGetConnectedControllerTypes =
         "ovr_GetConnectedControllerTypes",
@@ -124,6 +130,7 @@ api! {
     submit_frame2: FnSubmitFrame2 = "ovr_SubmitFrame2",
     get_predicted_display_time: FnGetPredictedDisplayTime = "ovr_GetPredictedDisplayTime",
     get_perf_stats: FnGetPerfStats = "ovr_GetPerfStats",
+    reset_perf_stats: FnResetPerfStats = "ovr_ResetPerfStats",
     create_mirror_dx: FnCreateMirrorTextureDX = "ovr_CreateMirrorTextureDX",
     create_mirror: FnCreateMirrorTextureWithOptionsDX = "ovr_CreateMirrorTextureWithOptionsDX",
     get_mirror_buffer: FnGetMirrorTextureBufferDX = "ovr_GetMirrorTextureBufferDX",
@@ -188,6 +195,8 @@ api! {
     get_hand_pose: FnHandFunction = "ovr_GetHandPose",
     get_hand_skeleton: FnHandFunction = "ovr_GetHandSkeleton",
     get_hand_mesh: FnHandFunction = "ovr_GetHandMesh",
+    lookup: FnHandFunction = "ovr_Lookup",
+    query_distortion: FnHandFunction = "ovr_QueryDistortion",
 }
 
 impl Api {
@@ -255,9 +264,9 @@ pub struct Library {
 }
 
 /// Finds and loads the library like the loader inside a game. `None`: the report says why.
-pub fn open(check_signature: bool, graphics: Graphics, report: &mut Report) -> Option<Library> {
+pub fn open(options: &Options, report: &mut Report) -> Option<Library> {
     report.group = "library";
-    match load(check_signature, graphics, report) {
+    match load(options, report) {
         Ok(library) => {
             report.equal("loads with all functions", SUCCESS, SUCCESS);
             Some(library)
@@ -274,15 +283,14 @@ pub fn open(check_signature: bool, graphics: Graphics, report: &mut Report) -> O
     }
 }
 
-fn load(
-    check_signature: bool,
-    graphics: Graphics,
-    report: &mut Report,
-) -> Result<Library, (OvrResult, String)> {
-    let asked = folder()
-        .map_err(|text| (ERROR_LIB_LOAD, text))?
-        .join(FILE_NAME);
-    if check_signature {
+fn load(options: &Options, report: &mut Report) -> Result<Library, (OvrResult, String)> {
+    let asked = match &options.library {
+        // Windows would look for a path that is not absolute in several folders.
+        Some(path) => std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display())),
+        None => folder().map(|folder| folder.join(FILE_NAME)),
+    }
+    .map_err(|text| (ERROR_LIB_LOAD, text))?;
+    if options.check_signature {
         report.equal("signature of the asked file", 0, signature(&asked));
     }
     let module = unsafe { LoadLibraryW(&HSTRING::from(asked.as_path())) }
@@ -301,7 +309,8 @@ fn load(
         let text = format!("{path} lacks {} functions, first {first}", missing.len());
         return Err((ERROR_LIB_SYMBOLS, text));
     }
-    let api = unsafe { Api::load(module, graphics) }.map_err(|name| (ERROR_LIB_SYMBOLS, name))?;
+    let api =
+        unsafe { Api::load(module, options.graphics) }.map_err(|name| (ERROR_LIB_SYMBOLS, name))?;
     // The library stays loaded until the process ends.
     let api: &'static Api = Box::leak(Box::new(api));
     let version = unsafe { CStr::from_ptr((api.get_version_string)()) }.to_string_lossy();
@@ -407,10 +416,16 @@ pub struct Game {
 
 impl Game {
     pub fn start(api: &'static Api, minor: u32) -> Result<Self, String> {
-        api.ok(
-            "ovr_Initialize",
-            api.initialize_with(INIT_REQUEST_VERSION, minor),
-        )?;
+        let params = InitParams {
+            flags: INIT_REQUEST_VERSION,
+            requested_minor: minor,
+            ..Default::default()
+        };
+        Self::start_with(api, &params)
+    }
+
+    pub fn start_with(api: &'static Api, params: &InitParams) -> Result<Self, String> {
+        api.ok("ovr_Initialize", unsafe { (api.initialize)(params) })?;
         let made = api.create_session().and_then(|(session, luid)| {
             let gpu = api.graphics.open(api, session, luid)?;
             gpu.attach(api, session)?;
@@ -421,7 +436,7 @@ impl Game {
                 api,
                 gpu,
                 hmd: unsafe { (api.get_hmd_desc)(session) },
-                minor,
+                minor: params.requested_minor,
                 session: AtomicPtr::new(session),
                 index: AtomicI64::new(0),
             }),

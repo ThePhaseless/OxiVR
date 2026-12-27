@@ -9,7 +9,7 @@ use oxivr_core::haptics;
 
 use crate::guard::{OvrError, Result, guard, guard_result};
 use crate::input::{Controllers, controllers};
-use crate::session::{self, find, requested_minor};
+use crate::session::{self, find, need_runtime, requested_minor};
 use crate::xr::now;
 
 /// The most samples of one `ovr_SubmitControllerVibration`.
@@ -31,6 +31,16 @@ pub unsafe extern "C" fn ovr_GetInputState(
         if state.is_null() {
             return Err(invalid_parameter("ovr_GetInputState: the output is NULL"));
         }
+        let write = |filled: &InputState| {
+            // SAFETY: the struct of the game has this size.
+            unsafe {
+                state.cast::<u8>().copy_from_nonoverlapping(
+                    (&raw const *filled).cast(),
+                    state_size(requested_minor()),
+                )
+            }
+        };
+        need_runtime().inspect_err(|_| write(&InputState::default()))?;
         let time = now();
         let answer = session.with_link(|link| {
             let controllers = controllers(&session, link);
@@ -44,12 +54,7 @@ pub unsafe extern "C" fn ovr_GetInputState(
             },
             |(_, state)| *state,
         );
-        // SAFETY: the struct of the game has this size.
-        unsafe {
-            state
-                .cast::<u8>()
-                .copy_from_nonoverlapping((&raw const filled).cast(), state_size(requested_minor()))
-        };
+        write(&filled);
         let (result, _) = answer?;
         if result < 0 {
             return Err(OvrError::new(
@@ -77,6 +82,7 @@ pub unsafe extern "C" fn ovr_SetControllerVibration(
                 "ovr_SetControllerVibration: both hands in one call",
             ));
         }
+        need_runtime()?;
         // The next `ovr_EndFrame` sends it.
         let mut controllers = session.controllers.lock().unwrap();
         if asked & CONTROLLER_LTOUCH != 0 {
@@ -139,6 +145,7 @@ pub unsafe extern "C" fn ovr_SubmitControllerVibration(
                 "ovr_SubmitControllerVibration: more than 256 samples",
             ));
         }
+        need_runtime()?;
         with_haptics(&session, hand, |controllers| {
             if buffer.count <= 0 {
                 return SUCCESS_DEVICE_UNAVAILABLE;
@@ -170,6 +177,7 @@ pub unsafe extern "C" fn ovr_GetControllerVibrationState(
             invalid_parameter("ovr_GetControllerVibrationState: the output is NULL")
         })?;
         *state = HapticsPlaybackState::default();
+        need_runtime()?;
         with_haptics(&session, hand, |controllers| {
             *state = controllers.hands[hand].state(now());
             SUCCESS
@@ -211,7 +219,9 @@ pub unsafe extern "C" fn ovr_GetTouchHapticsDesc(
     controller: i32,
 ) -> TouchHapticsDesc {
     guard(TouchHapticsDesc::default(), || {
-        find(session).map(|_| haptics::desc(controller))
+        find(session)?;
+        need_runtime()?;
+        Ok(haptics::desc(controller))
     })
 }
 

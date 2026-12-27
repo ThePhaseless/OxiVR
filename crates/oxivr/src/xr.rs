@@ -6,11 +6,12 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use openxr_sys::{self as sys, Handle, pfn};
 use oxivr_core::abi::{
     self, ERROR_DISPLAY_LOST, ERROR_MISMATCHED_ADAPTERS, ERROR_NO_HMD, ERROR_SERVICE_CONNECTION,
-    ERROR_SERVICE_ERROR, FovPort, LOG_INFO, Quatf, Sizei, Vector3f,
+    ERROR_SERVICE_ERROR, FovPort, LOG_ERROR, LOG_INFO, Quatf, Sizei, Vector3f,
 };
 use oxivr_core::frame::FrameTime;
 use oxivr_core::optics;
@@ -25,7 +26,7 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::core::{HSTRING, PCWSTR, s};
 
-use crate::guard::{OvrError, Result};
+use crate::guard::{OvrError, Result, log_once};
 use crate::swap::runtime_call;
 
 pub const VIEWS: sys::ViewConfigurationType = sys::ViewConfigurationType::PRIMARY_STEREO;
@@ -115,13 +116,29 @@ fn function(
     })
 }
 
+/// The runtime is gone. Then only the destroying functions of the instance work, and only the next
+/// `ovr_Initialize` helps. For the whole process, because there is one instance at a time.
+static INSTANCE_LOST: AtomicBool = AtomicBool::new(false);
+
+pub fn instance_lost() -> bool {
+    INSTANCE_LOST.load(Ordering::SeqCst)
+}
+
+pub fn set_instance_lost() {
+    INSTANCE_LOST.store(true, Ordering::SeqCst);
+}
+
 /// Only a negative result is a failure; OpenXR has several success codes.
 pub fn check(call: &str, result: sys::Result) -> Result<()> {
     if result.into_raw() >= 0 {
         return Ok(());
     }
     let code = match result {
-        sys::Result::ERROR_SESSION_LOST | sys::Result::ERROR_INSTANCE_LOST => ERROR_DISPLAY_LOST,
+        sys::Result::ERROR_SESSION_LOST => ERROR_DISPLAY_LOST,
+        sys::Result::ERROR_INSTANCE_LOST => {
+            set_instance_lost();
+            ERROR_SERVICE_ERROR
+        }
         sys::Result::ERROR_FORM_FACTOR_UNAVAILABLE => ERROR_NO_HMD,
         sys::Result::ERROR_GRAPHICS_DEVICE_INVALID => ERROR_MISMATCHED_ADAPTERS,
         _ => ERROR_SERVICE_ERROR,
@@ -213,6 +230,8 @@ pub struct Xr {
 
 impl Xr {
     pub fn create() -> Result<Self> {
+        // It tells about the instance before.
+        INSTANCE_LOST.store(false, Ordering::SeqCst);
         let _mark = runtime_call();
         let get = load_loader()?;
         let create = function(get, sys::Instance::NULL, "xrCreateInstance\0")?;
@@ -221,8 +240,8 @@ impl Xr {
             unsafe { std::mem::transmute::<pfn::VoidFunction, pfn::CreateInstance>(create) };
 
         // An error is in the log, and `xrCreateInstance` tells whether the runtime works at all.
-        let offers_mask =
-            has_extension(get, sys::KHR_VISIBILITY_MASK_EXTENSION_NAME).unwrap_or(false);
+        let offered = offered_extensions(get).unwrap_or_default();
+        let offers_mask = has_extension(&offered, sys::KHR_VISIBILITY_MASK_EXTENSION_NAME);
         let mut extensions = vec![
             sys::KHR_D3D11_ENABLE_EXTENSION_NAME.as_ptr().cast(),
             sys::KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME
@@ -231,6 +250,9 @@ impl Xr {
         ];
         if offers_mask {
             extensions.push(sys::KHR_VISIBILITY_MASK_EXTENSION_NAME.as_ptr().cast());
+        }
+        if has_extension(&offered, sys::EXT_USER_PRESENCE_EXTENSION_NAME) {
+            extensions.push(sys::EXT_USER_PRESENCE_EXTENSION_NAME.as_ptr().cast());
         }
         let info = sys::InstanceCreateInfo {
             ty: sys::InstanceCreateInfo::TYPE,
@@ -296,6 +318,32 @@ impl Xr {
 
     /// The headset. Without one the error is `ERROR_NO_HMD`.
     pub fn system(&self) -> Result<sys::SystemId> {
+        let (result, system) = self.ask_system();
+        check("xrGetSystem", result)?;
+        Ok(system)
+    }
+
+    /// Whether there is a headset. It makes no `OvrError`, because the question of a game must not
+    /// change its last error.
+    pub fn has_headset(&self) -> bool {
+        // After an announced loss OpenXR may still say yes.
+        if instance_lost() {
+            return false;
+        }
+        let (result, _) = self.ask_system();
+        if result.into_raw() >= 0 {
+            return true;
+        }
+        if result == sys::Result::ERROR_INSTANCE_LOST {
+            set_instance_lost();
+        }
+        if result != sys::Result::ERROR_FORM_FACTOR_UNAVAILABLE {
+            log_once(LOG_ERROR, format!("xrGetSystem failed: {result:?}"));
+        }
+        false
+    }
+
+    fn ask_system(&self) -> (sys::Result, sys::SystemId) {
         let info = sys::SystemGetInfo {
             ty: sys::SystemGetInfo::TYPE,
             next: ptr::null(),
@@ -303,10 +351,8 @@ impl Xr {
         };
         let mut system = sys::SystemId::NULL;
         let _mark = runtime_call();
-        check("xrGetSystem", unsafe {
-            (self.functions.get_system)(self.instance, &info, &mut system)
-        })?;
-        Ok(system)
+        let result = unsafe { (self.functions.get_system)(self.instance, &info, &mut system) };
+        (result, system)
     }
 
     /// OpenXR demands this call before the first session.
@@ -577,8 +623,8 @@ impl Xr {
     }
 }
 
-/// Whether the runtime offers an instance extension. `name` ends with a zero byte.
-fn has_extension(get: pfn::GetInstanceProcAddr, name: &[u8]) -> Result<bool> {
+/// The instance extensions that the runtime offers.
+fn offered_extensions(get: pfn::GetInstanceProcAddr) -> Result<Vec<sys::ExtensionProperties>> {
     let list = function(
         get,
         sys::Instance::NULL,
@@ -594,16 +640,20 @@ fn has_extension(get: pfn::GetInstanceProcAddr, name: &[u8]) -> Result<bool> {
         extension_name: [0; sys::MAX_EXTENSION_NAME_SIZE],
         extension_version: 0,
     };
-    let offered = enumerate(
+    enumerate(
         "xrEnumerateInstanceExtensionProperties",
         empty,
         |capacity, count, extensions| unsafe { list(ptr::null(), capacity, count, extensions) },
-    )?;
+    )
+}
+
+/// `name` ends with a zero byte.
+fn has_extension(offered: &[sys::ExtensionProperties], name: &[u8]) -> bool {
     // The zero byte is compared too, so a longer name does not match.
-    Ok(offered.iter().any(|extension| {
+    offered.iter().any(|extension| {
         let letters = extension.extension_name.iter().map(|&letter| letter as u8);
         letters.take(name.len()).eq(name.iter().copied())
-    }))
+    })
 }
 
 fn two_views(count: usize) -> OvrError {
@@ -673,4 +723,20 @@ fn own_path() -> windows::core::Result<PathBuf> {
         return Err(windows::core::Error::from_thread());
     }
     Ok(OsString::from_wide(&path[..length]).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The only test that sets the flag, because it counts for the whole process.
+    #[test]
+    fn lost_session_and_lost_instance() {
+        let code = |result| check("call", result).unwrap_err().code;
+        assert_eq!(code(sys::Result::ERROR_SESSION_LOST), ERROR_DISPLAY_LOST);
+        assert!(!instance_lost());
+        assert_eq!(code(sys::Result::ERROR_INSTANCE_LOST), ERROR_SERVICE_ERROR);
+        assert!(instance_lost());
+        INSTANCE_LOST.store(false, Ordering::SeqCst);
+    }
 }

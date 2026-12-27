@@ -180,44 +180,68 @@ fn properties(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         (values, error),
     );
 
-    // Read back. Each value then returns to its start, because it outlives the session.
-    r.equal("set an int", (1, NO_ERROR), set_int(c"PerfHudMode", 3));
-    r.equal("read it", (3, NO_ERROR), get_int(c"PerfHudMode", 7));
-    r.equal(
-        "read it with the prefix server:",
-        (3, NO_ERROR),
-        get_int(c"server:PerfHudMode", 7),
-    );
-    set_int(c"server:PerfHudMode", 0);
-    r.equal(
-        "the prefix server: also sets it",
-        (0, NO_ERROR),
-        get_int(c"PerfHudMode", 7),
-    );
-    r.equal("set a bool", (1, NO_ERROR), set_bool(c"LayerHudShowAll", 1));
-    r.equal("read it", (1, NO_ERROR), get_bool(c"LayerHudShowAll", 0));
-    set_bool(c"LayerHudShowAll", 0);
-    let pixels = c"PixelsPerDisplayPixelOverride";
-    r.equal("set a float", (1, NO_ERROR), set_float(pixels, 1.25));
-    r.equal("read it", (1.25, NO_ERROR), get_float(pixels, 7.0));
-    set_float(pixels, 0.0);
-    let color = c"DebugHudStereoGuideColor4f";
-    r.equal(
-        "set floats, one more than there are",
-        (1, NO_ERROR),
-        set_floats(color, &[0.1, 0.2, 0.3, 0.4, 0.5]),
-    );
-    r.equal(
-        "read them",
-        (4, [0.1, 0.2, 0.3, 0.4, 9.0, 9.0, 9.0, 9.0], NO_ERROR),
-        get_floats(color, 8),
-    );
-    r.equal(
-        "read them with room for two",
-        (2, [0.1, 0.2, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0], NO_ERROR),
-        get_floats(color, 2),
-    );
-    set_floats(color, &[0.0; 4]);
+    if r.allows("every setter, and the values after it") {
+        // Read back. Each value then returns to its start, because it outlives the session.
+        r.equal("set an int", (1, NO_ERROR), set_int(c"PerfHudMode", 3));
+        r.equal("read it", (3, NO_ERROR), get_int(c"PerfHudMode", 7));
+        r.equal(
+            "read it with the prefix server:",
+            (3, NO_ERROR),
+            get_int(c"server:PerfHudMode", 7),
+        );
+        set_int(c"server:PerfHudMode", 0);
+        r.equal(
+            "the prefix server: also sets it",
+            (0, NO_ERROR),
+            get_int(c"PerfHudMode", 7),
+        );
+        r.equal("set a bool", (1, NO_ERROR), set_bool(c"LayerHudShowAll", 1));
+        r.equal("read it", (1, NO_ERROR), get_bool(c"LayerHudShowAll", 0));
+        set_bool(c"LayerHudShowAll", 0);
+        let pixels = c"PixelsPerDisplayPixelOverride";
+        r.equal("set a float", (1, NO_ERROR), set_float(pixels, 1.25));
+        r.equal("read it", (1.25, NO_ERROR), get_float(pixels, 7.0));
+        set_float(pixels, 0.0);
+        let color = c"DebugHudStereoGuideColor4f";
+        r.equal(
+            "set floats, one more than there are",
+            (1, NO_ERROR),
+            set_floats(color, &[0.1, 0.2, 0.3, 0.4, 0.5]),
+        );
+        r.equal(
+            "read them",
+            (4, [0.1, 0.2, 0.3, 0.4, 9.0, 9.0, 9.0, 9.0], NO_ERROR),
+            get_floats(color, 8),
+        );
+        r.equal(
+            "read them with room for two",
+            (2, [0.1, 0.2, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0], NO_ERROR),
+            get_floats(color, 2),
+        );
+        set_floats(color, &[0.0; 4]);
+
+        // Refused
+        r.equal("set int IPD", (0, REFUSED), set_int(c"IPD", 7));
+        r.equal("set an unknown bool", (0, REFUSED), set_bool(UNKNOWN, 1));
+        r.equal(
+            "set a read-only float",
+            (0, REFUSED),
+            set_float(c"IPD", 0.07),
+        );
+        r.equal("it stays", (0.064, NO_ERROR), get_float(c"IPD", 7.0));
+        r.equal(
+            "set read-only floats",
+            (0, REFUSED),
+            set_floats(c"NeckEyeDistance", &[1.0, 1.0]),
+        );
+        r.equal(
+            "set a read-only string",
+            (0, REFUSED),
+            set_string(c"Gender", c"other"),
+        );
+        let set = noting(api, || unsafe { (api.set_int)(session, null(), 7) });
+        r.equal("set with a NULL name", (0, REFUSED), set);
+    }
 
     // Refused
     r.equal("int IPD", (7, REFUSED), get_int(c"IPD", 7));
@@ -226,7 +250,6 @@ fn properties(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         (7.0, REFUSED),
         get_float(c"PerfHudMode", 7.0),
     );
-    r.equal("set int IPD", (0, REFUSED), set_int(c"IPD", 7));
     r.equal("unknown bool", (1, REFUSED), get_bool(UNKNOWN, 1));
     r.equal("unknown int", (7, REFUSED), get_int(UNKNOWN, 7));
     r.equal("unknown float", (7.0, REFUSED), get_float(UNKNOWN, 7.0));
@@ -240,27 +263,8 @@ fn properties(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
         ("other".into(), REFUSED),
         get_string(UNKNOWN, c"other"),
     );
-    r.equal("set an unknown bool", (0, REFUSED), set_bool(UNKNOWN, 1));
-    r.equal(
-        "set a read-only float",
-        (0, REFUSED),
-        set_float(c"IPD", 0.07),
-    );
-    r.equal("it stays", (0.064, NO_ERROR), get_float(c"IPD", 7.0));
-    r.equal(
-        "set read-only floats",
-        (0, REFUSED),
-        set_floats(c"NeckEyeDistance", &[1.0, 1.0]),
-    );
-    r.equal(
-        "set a read-only string",
-        (0, REFUSED),
-        set_string(c"Gender", c"other"),
-    );
     let read = noting(api, || unsafe { (api.get_int)(session, null(), 7) });
     r.equal("get with a NULL name", (7, NO_ERROR), read);
-    let set = noting(api, || unsafe { (api.set_int)(session, null(), 7) });
-    r.equal("set with a NULL name", (0, REFUSED), set);
 
     // Of the session
     let near = |r: &mut Report, name: &CStr, expected: f32| {
@@ -748,11 +752,40 @@ fn small_answers(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
             ERROR_EXTERNAL_CAMERA_NAME_WRONG_SIZE,
             camera(session, long.as_ptr()),
         );
+        if r.allows("camera: name of 31 bytes") {
+            r.equal(
+                "camera: name of 31 bytes",
+                ERROR_UNSUPPORTED,
+                camera(session, short.as_ptr()),
+            );
+        }
+
+        (api.clear_should_recenter)(session);
+        let (result, status) = game.status();
         r.equal(
-            "camera: name of 31 bytes",
-            ERROR_UNSUPPORTED,
-            camera(session, short.as_ptr()),
+            "ShouldRecenter after ovr_ClearShouldRecenterFlag",
+            (SUCCESS, 0),
+            (result, status.should_recenter),
         );
+        if r.allows("the calls that tell Meta about the game") {
+            r.equal(
+                "ovr_IdentifyClient, ovr_ReportClientInfo, ovr_ReportCompilerInfo",
+                [SUCCESS; 3],
+                [
+                    (api.identify_client)(c"EngineName: OxiVR".as_ptr()),
+                    (api.report_client_info)(0, 0, 0, 0, 0, 0),
+                    (api.report_compiler_info)(0),
+                ],
+            );
+        }
+        // What the original wants to get here is not known.
+        if r.allows("ovr_Lookup and ovr_QueryDistortion") {
+            r.equal(
+                "ovr_Lookup, ovr_QueryDistortion",
+                [ERROR_UNSUPPORTED; 2],
+                [api.lookup, api.query_distortion].map(|call| call(null_mut(), 0, null_mut())),
+            );
+        }
 
         let hybrid: [(&str, FnHybridFunction); 7] = [
             ("ovr_InitDesktopWindow", api.init_desktop_window),
@@ -772,8 +805,11 @@ fn small_answers(api: &'static Api, minor: u32, r: &mut Report) -> Outcome {
             ("ovr_GetHandSkeleton", api.get_hand_skeleton),
             ("ovr_GetHandMesh", api.get_hand_mesh),
         ];
-        for (name, function) in hands {
-            r.equal(name, ERROR_UNSUPPORTED, function(session, 0, null_mut()));
+        // Over Link the original supports them, and what it does with the NULL output is not known.
+        if r.allows("the hand functions with a NULL output") {
+            for (name, function) in hands {
+                r.equal(name, ERROR_UNSUPPORTED, function(session, 0, null_mut()));
+            }
         }
     }
     Ok(())

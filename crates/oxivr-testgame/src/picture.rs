@@ -583,6 +583,43 @@ fn eye(stage: &Stage, r: &mut Report) -> Outcome {
         shot.check(r, &format!("turned by 20 degrees{name}"), &spots);
     }
 
+    let shot = stage.show(|look| {
+        let mut body = stage.eye_body(look, [&left; 2]);
+        body.render_pose[0].orientation.x = f32::NAN;
+        eye_fov(body)
+    })?;
+    let name = "NaN rotation for the left eye";
+    shot.check(r, name, &spots(&shot, [NOTHING, FOUR]));
+
+    // Of the eyes in the view scale only the position counts. The game draws from where its eyes
+    // really are, so a turn that the library believed would move the panel or the picture.
+    let turned = ViewScaleDesc {
+        poses: stage
+            .offsets()
+            .map(|eye| math::compose(eye, math::yaw(30.0))),
+        scale: 1.0,
+    };
+    let real = |look: &Look| Look {
+        offsets: stage.offsets(),
+        ..*look
+    };
+    for (name, scale) in [
+        ("view scale without a turn", stage.scale(1.0)),
+        ("view scale turned by 30 degrees", turned),
+    ] {
+        let shot = stage.show_slots(Some(&scale), |look| {
+            let look = real(look);
+            let panel = stage.quad(&blue, look.ahead(2.0), [0.3; 2]);
+            vec![Some(stage.eyes(&look, &left)), Some(panel)]
+        })?;
+        let shot = Shot {
+            look: real(&shot.look),
+            ..shot
+        };
+        shot.check_eyes(r, name, &in_quarters(FOUR));
+        shot.check_centre(r, &format!("{name}, panel"), BLUE);
+    }
+
     // The panel lies where only the headset sees, not the picture of the game.
     let mut narrow = game.hmd.default_eye_fov;
     narrow[1].right *= 0.4;
@@ -776,6 +813,23 @@ fn quad(stage: &Stage, r: &mut Report) -> Outcome {
         let nothing = [&in_quarters([BLACK; 4])[..], &[([0.5; 2], BLACK)]].concat();
         let name = format!("size {empty:?} shows nothing");
         shot.check_quad(r, &name, pose, size, &nothing);
+    }
+
+    let aside = math::compose(place, math::yaw(20.0));
+    for (name, by, colors) in [
+        ("rotation of length 2", 2.0, FOUR),
+        ("NaN rotation shows nothing", f32::NAN, [BLACK; 4]),
+    ] {
+        let shot = stage.show(|look| {
+            let mut pose = look.place(aside);
+            let Quatf { x, y, z, w } = &mut pose.orientation;
+            for part in [x, y, z, w] {
+                *part *= by;
+            }
+            vec![stage.quad(&chain, pose, size)]
+        })?;
+        let pose = shot.look.place(aside);
+        shot.check_quad(r, name, pose, size, &in_quarters(colors));
     }
 
     let [a, _, c, _] = FOUR;
@@ -1619,7 +1673,7 @@ fn textures(stage: &Stage, r: &mut Report) -> Outcome {
 }
 
 /// The number of references to an object.
-fn references(object: &IUnknown) -> u32 {
+pub fn references(object: &IUnknown) -> u32 {
     let table = object.vtable();
     unsafe {
         (table.AddRef)(object.as_raw());

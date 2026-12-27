@@ -6,13 +6,12 @@ use std::slice;
 use std::sync::atomic::Ordering;
 
 use oxivr_core::abi::{self, *};
-use oxivr_core::lifecycle::SessionState;
 use oxivr_core::optics;
 use oxivr_core::tracking::{self, DeviceKind, Location};
 
 use crate::guard::{OvrError, Result, guard, guard_result};
 use crate::input::controllers;
-use crate::session::{self, Link, find, headset_without_session, requested_minor};
+use crate::session::{self, Link, find, headset_without_session, need_runtime, requested_minor};
 use crate::xr::now;
 
 const TRACKING_CAPS: u32 =
@@ -60,19 +59,9 @@ pub unsafe extern "C" fn ovr_GetSessionStatus(
         session.pump(true);
         session.end_if_stopping();
 
-        let tracker = session.tracker();
-        let alive = !tracker.is_lost();
-        let filled = SessionStatus {
-            visible: tracker.is_visible().into(),
-            present: alive.into(),
-            mounted: alive.into(),
-            display_lost: (!alive).into(),
-            should_quit: (tracker.state() == SessionState::Exiting).into(),
-            should_recenter: 0,
-            input_focus: tracker.has_focus().into(),
-            overlay_present: (tracker.state() == SessionState::Visible).into(),
-            depth_requested: 0,
-        };
+        // A statement of its own: it locks the tracker itself, and `link` stands above that lock.
+        let headset = session.headset_there();
+        let filled = session.tracker().status(headset);
         // SAFETY: as above; every field is one byte.
         unsafe {
             status
@@ -101,8 +90,9 @@ const _: FnGetTrackerPose = ovr_GetTrackerPose;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ovr_GetTrackerPose(session: abi::Session, index: u32) -> TrackerPose {
     guard(TrackerPose::default(), || {
-        find(session)?;
-        let pose = tracking::tracker_pose(index);
+        let session = find(session)?;
+        let room = session.with_link(|link| session.room_origin(link));
+        let pose = tracking::tracker_pose(index, room.unwrap_or(Posef::IDENTITY));
         Ok(TrackerPose {
             flags: TRACKER_CONNECTED | TRACKER_POSE_TRACKED,
             pose,
@@ -296,6 +286,7 @@ pub unsafe extern "C" fn ovr_GetDevicePoses(
             pose: Posef::IDENTITY,
             ..Default::default()
         });
+        need_runtime()?;
 
         let seconds = tracking::clamp_time(time, now());
         // Without input focus the hands of an ordinary game are hidden, not missing.
@@ -335,6 +326,7 @@ const _: FnGetConnectedControllerTypes = ovr_GetConnectedControllerTypes;
 pub unsafe extern "C" fn ovr_GetConnectedControllerTypes(session: abi::Session) -> u32 {
     guard(0, || {
         let session = find(session)?;
+        need_runtime()?;
         session.with_link(|link| controllers(&session, link).state.connected())
     })
 }
@@ -374,13 +366,12 @@ pub unsafe extern "C" fn ovr_GetRenderDesc(
 ) -> EyeRenderDescOld {
     guard(EyeRenderDescOld::default(), || {
         let desc = render_desc(session, eye, fov)?;
-        let pose = desc.hmd_to_eye_pose;
         Ok(EyeRenderDescOld {
-            eye,
-            fov: optics::old_render_desc_fov(fov, pose.orientation, requested_minor()),
+            eye: desc.eye,
+            fov: desc.fov,
             viewport: desc.viewport,
             pixels_per_tan: desc.pixels_per_tan,
-            hmd_to_eye_offset: pose.position,
+            hmd_to_eye_offset: desc.hmd_to_eye_pose.position,
         })
     })
 }

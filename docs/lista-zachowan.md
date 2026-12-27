@@ -1,0 +1,261 @@
+# Zachowania, które gra widzi przez LibOVR
+
+Lista zbiera rodzaje zachowań, od których gra może zależeć, i testy, które je sprawdzają. Co dokładnie robi biblioteka Mety, opisuje [zachowanie-libovr.md](zachowanie-libovr.md), a czym OxiVR się od niej różni, [roznice-oxivr.md](roznice-oxivr.md).
+
+Jak czytać kolumnę „Testy”:
+
+- `core/…` i `picture/…` to grupy testów gry testowej. GitHub Actions uruchamia je na udawanych goglach we wszystkich czterech bibliotekach graficznych. Grupy z nazwą biblioteki działają tylko w niej.
+- `swap::…`, `xr::…` i `graphics::…` to testy całości z `crates/oxivr-testgame/tests/e2e`.
+- Pozostałe nazwy to testy pojedynczych reguł. Pierwsza część nazwy to plik.
+- „człowiek” oznacza, że resztę może ocenić tylko osoba w goglach albo z prawdziwą kartą graficzną. Kroki są w [README](../README.md#próba-na-goglach).
+
+Test `every_behaviour_names_its_tests` pilnuje, żeby każda nazwa z listy istniała i żeby żaden wiersz nie był pusty.
+
+## Wczytanie biblioteki
+
+| Zachowanie | Testy |
+|---|---|
+| Gra dostaje OxiVR zamiast pliku Mety, a sam plik zostaje bez zmian | `swap::swap_works`, `swap::without_launcher_fails` |
+| Podmiana działa dla każdego sposobu wczytania biblioteki i nie rusza innych bibliotek | `swap::swap_works`, `names::libovr_names`, `names::other_names` |
+| Gra uruchomiona przez inny program też dostaje OxiVR | `swap::follows_children` |
+| Ścieżki z polskimi i obcymi znakami, spacje i cudzysłowy w argumentach | `swap::unicode_path_and_quotes`, `xr::core_minor_64` |
+| Wykrywanie gogli wbudowane w grę | `swap::swap_works`, `swap::games_see_a_headset`, `names::event_names` |
+| Biblioteka ma wszystkie funkcje oryginału, a ich dane mają te same rozmiary | `swap::swap_works`, `abi::every_function_type_names_an_export`, `abi::basic_layouts`, `abi::headset_and_tracking_layouts`, `abi::frame_layouts`, `abi::mirror_and_stencil_layouts`, `abi::haptics_boundary_and_audio_layouts` |
+| Biblioteka działa bez doinstalowanych składników Visual C++ | `swap::no_vc_runtime_needed` |
+
+## Start, wersje, błędy i dziennik
+
+| Zachowanie | Testy |
+|---|---|
+| Start z poprawnymi, złymi i pustymi parametrami | `core/init` |
+| Drugi start bez zamknięcia: ta sama wersja, inna wersja, puste parametry | `core/init`, `core/sizes` |
+| Krótki pierwszy start, który tylko zadaje pytania, a po nim właściwy z innymi flagami i inną wersją | `core/init` |
+| Każda granica wersji SDK, po obu stronach: rozmiary danych, warstwy, model gogli, czujniki, wibracje, granica | `core/sizes`, `stats::encoded_size_and_layout_per_version`, `controls::sizes` |
+| Całe działanie ze starymi i nowymi wersjami SDK | `xr::core_minor_3`, `xr::core_minor_16`, `xr::core_minor_20`, `xr::core_minor_24`, `xr::core_minor_37`, `xr::core_minor_64`, `xr::picture_minor_24` |
+| Start bez podłączonych gogli | `xr::no_headset` |
+| Utworzenie drugiej sesji przy żywej pierwszej, także z innego wątku | `core/errors` |
+| Ostatni błąd: osobny dla wątku, zostaje po udanym wywołaniu, znany także przed startem i po nieudanym starcie | `core/errors`, `core/init`, `guard::errors_of_a_whole_run` |
+| Puste wskaźniki i zła sesja dają kod błędu, a nie awarię | `core/errors`, `core/buffer access`, `core/layers`, `core/origin`, `core/boundary`, `core/controllers`, `core/vibration`, `core/stencil` |
+| Funkcje bez obsługi dają kod błędu i tekst | `core/errors`, `core/small answers` |
+| Rozszerzenia LibOVR: pytanie i włączenie | `core/errors` |
+| Funkcja dziennika: jeden osobny wątek, poziomy, dane gry, błąd nieudanego startu, żadnego wywołania po zamknięciu | `core/log callback`, `log::callback_of_the_game` |
+| Funkcja dziennika, która sama woła LibOVR, nie blokuje zamknięcia | `core/log callback` |
+| Własne wiersze gry w dzienniku: długość, poziomy, brak tekstu | `core/errors`, `core/log callback` |
+| Wiele startów i zamknięć w jednym procesie | `core/init`, `core/sizes`, `core/log callback` |
+| Zamknięcie z żywymi teksturami i sesją | `core/destroy` |
+
+## Zegar i przewidywanie
+
+| Zachowanie | Testy |
+|---|---|
+| Zegar biblioteki idzie dalej, gdy gra nie wysyła klatek | `core/time` |
+| Zegar nie przeskakuje po utracie sesji ani po zmianie odświeżania | `xr::display_lost` |
+| Krótkie uśpienie wątku trwa krótko od pierwszej tekstury | `core/time` |
+| Przewidywany czas klatki rośnie równo, także dla numerów przeszłych i dalekich | `core/time`, `frame::predicted_time_is_linear`, `frame::predicted_time_uses_32_bit_indices` |
+| Przewidywany czas przed pierwszą klatką | `frame::predicted_before_the_first_begin_is_now`, `xr::display_lost` |
+| Przewidywany czas dla numeru, który się nie zmienia | `xr::stale_index` |
+| Pytanie o pozycję w przeszłości i daleko w przyszłości | `core/time`, `tracking::time_is_kept_between_now_and_a_quarter_second`, człowiek |
+
+## Stan sesji
+
+| Zachowanie | Testy |
+|---|---|
+| Gra jest widoczna od razu po utworzeniu sesji i przez cały start | `core/status`, `xr::visible_gated_default`, `lifecycle::normal_start_is_visible_all_the_time` |
+| Pytanie o stan nie czeka na klatkę i nie zabiera zdarzeń innym wątkom | `core/status` |
+| Zdjęcie i założenie gogli | `xr::taken_off`, `lifecycle::status_table`, człowiek |
+| Gra, która czeka na założenie gogli, startuje także po uśpieniu | `xr::mounted_gated`, `lifecycle::mounted_through_a_restart` |
+| Otwarcie menu systemu: gra widoczna, ale bez sterowania | `xr::taken_off`, `xr::poses_and_picture`, człowiek |
+| Gra ukryta i pokazana z powrotem | `xr::visible_gated_hidden`, `xr::taken_off` |
+| Uśpienie gogli i powrót obrazu, gdy gra czeka na widoczność | `xr::visible_gated_interrupted`, człowiek |
+| Uśpienie gogli, gdy gra wysyła klatki bez przerwy | `xr::always_sending_interrupted` |
+| Prośba o zamknięcie gry, także gdy zaraz po niej przepada sesja | `xr::visible_gated_default`, `lifecycle::exit_request_stays` |
+
+## Utrata gogli i środowiska OpenXR
+
+| Zachowanie | Testy |
+|---|---|
+| Odłączenie gogli: kody wszystkich wywołań i stan sesji | `xr::display_lost`, `graphics::d3d12_display_lost`, `graphics::opengl_display_lost`, `graphics::vulkan_display_lost` |
+| Utrata, gdy gogle są zdjęte, i ich powrót, zanim ktoś je założy | `xr::display_lost`, `lifecycle::lost_while_taken_off` |
+| Zablokowane wywołanie klatki samo zauważa utratę | `xr::display_lost` |
+| Gra, która wysyła klatki tylko wtedy, gdy ją widać, dowiaduje się o utracie | `xr::display_lost`, `lifecycle::visible_after_a_loss` |
+| Nowa sesja po powrocie gogli, z teksturami usuniętymi i z żywymi | `xr::display_lost`, `graphics::d3d12_display_lost`, `graphics::opengl_display_lost`, `graphics::vulkan_display_lost` |
+| Sesja przepada bez zapowiedzi | `xr::session_lost` |
+| Środowisko OpenXR znika: gra musi zamknąć bibliotekę i uruchomić ją od nowa | `xr::runtime_gone`, `xr::lost_session_and_lost_instance`, człowiek |
+| Środowisko OpenXR zapowiada, że zniknie | `xr::runtime_going` |
+| Zamknięcie biblioteki po utracie, z żywą sesją i teksturami | `xr::session_lost`, `xr::runtime_going`, `graphics::d3d12_runtime_gone`, `graphics::opengl_runtime_gone`, `graphics::vulkan_runtime_gone` |
+| Kolejne próby startu, gdy środowiska nie ma, i start po jego powrocie | `xr::runtime_gone`, `xr::runtime_going` |
+
+## Klatki i statystyki
+
+| Zachowanie | Testy |
+|---|---|
+| Kolejność wywołań klatki i kody za złą kolejność | `core/frames`, `frame::double_begin_and_wrong_end_change_nothing` |
+| Wywołania klatki z dwóch wątków, z klatkami na zakładkę | `core/frames`, `frame::next_frame_can_be_waited_while_one_is_begun` |
+| Wywołania klatki przed utworzeniem pierwszej tekstury | `core/frames`, `core/second device` |
+| Stary sposób wysyłania klatek jednym wywołaniem, w obu wersjach | `core/frames`, `frame::submit_path_ends_the_frame_it_began` |
+| Numer klatki równy 0, stojący w miejscu, cofnięty albo przeskakujący | `xr::stale_index`, `frame::index_zero_means_next`, `frame::index_may_go_back_repeat_and_jump` |
+| Gra trzyma rytm odświeżania, także z zatrzymaną sesją | `xr::always_sending_interrupted`, człowiek |
+| Usunięcie sesji, gdy inny wątek czeka na klatkę | `core/frames` |
+| Statystyki: kolejność, opróżnianie, najwyżej pięć wpisów, pominięte klatki, zerowanie | `core/statistics`, `stats::newest_first_and_drained`, `stats::at_most_five_and_the_dropped_flag`, `stats::gaps_count_as_dropped`, `stats::reset_moves_the_base_and_keeps_entries` |
+| Statystyki czytane po każdej klatce, gdy numer klatki stoi w miejscu | `xr::stale_index`, `stats::backward_game_index_does_not_touch_the_counters` |
+
+## Gogle i oczy
+
+| Zachowanie | Testy |
+|---|---|
+| Opis gogli: nazwa, model, rozdzielczość, odświeżanie, karta graficzna | `core/headset`, `xr::core_minor_3` |
+| Opis gogli, gdy gra pyta bez podania sesji: przed pierwszą sesją, w trakcie sesji i bez gogli | `core/headset`, `xr::no_headset`, `xr::display_lost` |
+| Pole widzenia każdego oka, także różnych i obróconych oczu | `xr::uneven_eyes`, `optics::mirrored_contains_both_uneven_eyes`, `optics::default_fov_of_canted_eyes` |
+| Pozycja i obrót oczu; stare SDK nie dostają obrotu | `xr::uneven_eyes`, `xr::poses_and_picture`, `core/headset` |
+| Zalecany rozmiar tekstur i gęstość pikseli | `core/render description`, `optics::texture_size_follows_the_scale_and_rounds_up`, `optics::pixel_density_takes_the_sharper_eye` |
+| Opis rysowania dla złego numeru oka i złej sesji | `core/render description` |
+| Zmiana rozstawu oczu podczas gry | `xr::changed_headset`, człowiek |
+| Zmiana pola widzenia podczas gry nie zmienia pola, które gra już dostała | `xr::changed_headset` |
+| Inne odświeżanie i inna rozdzielczość w następnej sesji | `xr::display_lost` |
+
+## Ruch i pokój
+
+| Zachowanie | Testy |
+|---|---|
+| Pozycja głowy i dłoni zgadza się z goglami, a obraz trafia tam, gdzie patrzy gracz | `xr::poses_and_picture`, człowiek |
+| Prędkości i ich osie | `xr::poses_and_picture`, `tracking::angular_velocity_is_along_the_axes_of_the_device`, `tracking::linear_velocity_stays_along_the_axes_of_the_origin` |
+| Prędkości i przyspieszenia są zwykłymi liczbami od pierwszego pytania | `core/device poses` |
+| Pozycje z wywołania, które podaje też dane czujników, są takie jak ze zwykłego | `core/device poses` |
+| Głowa po utracie śledzenia | `tracking::lost_head_keeps_its_last_pose` |
+| Dłoń z obrotem, ale bez położenia; dłoń, która znika i wraca | `tracking::hand_keeps_its_position_while_the_orientation_goes_on`, `tracking::hand_goes_away_and_comes_back`, `xr::controls` |
+| Zatrzymana pozycja dłoni po wycentrowaniu widoku | `tracking::held_poses_move_with_the_origin` |
+| Pytanie o wiele urządzeń naraz, także o nieznane i nieobecne | `core/device poses`, `tracking::device_list_results` |
+| Środek pokoju na wysokości oczu i na podłodze | `core/origin`, `core/trackers`, `xr::core_minor_16` |
+| Środowisko OpenXR, które nie zna podłogi | `xr::no_floor` |
+| Centrowanie przez grę, także z przechyloną głową i patrząc pionowo | `core/origin`, `origin::a_steep_look_has_no_yaw`, `origin::roll_disappears` |
+| Centrowanie w menu systemu | `xr::recenter`, człowiek |
+| Pierwsza tekstura nie przesuwa wybranego wcześniej środka pokoju | `core/origin` |
+| Miejsce w pokoju zostaje po uśpieniu i powrocie sesji | `xr::taken_off` |
+| Trzy czujniki stoją w miejscu w pokoju, także po wycentrowaniu i w obu środkach pokoju | `core/trackers`, `tracking::trackers_stand_still_in_the_room` |
+| Ustawienia śledzenia ze starych SDK | `core/trackers` |
+
+## Granica pokoju
+
+| Zachowanie | Testy |
+|---|---|
+| Punkty granicy, ich kolejność i wymiary, także po przesunięciu środka pokoju | `core/boundary`, `boundary::corners_go_clockwise_from_far_left`, `boundary::dimensions_do_not_turn` |
+| Odległość punktu, głowy i dłoni od granicy | `core/boundary`, `boundary::distance_is_positive_inside_and_negative_outside`, `boundary::a_quarter_of_a_metre_triggers` |
+| Brak granicy | `xr::core_minor_3`, `xr::no_floor` |
+| Prośba o pokazanie granicy i jej wygląd | `core/boundary` |
+| Granica leży tam, gdzie prawdziwy obszar gry | człowiek |
+
+## Kontrolery
+
+| Zachowanie | Testy |
+|---|---|
+| Każdy przycisk, dotyk, spust i gałka obu dłoni | `xr::controls`, `controls::every_hand_input_alone`, człowiek |
+| Martwe strefy gałek i spustów | `xr::controls`, `controls::stick_dead_zone`, `controls::trigger_dead_zone` |
+| Wskazywanie palcem i kciuk w górę | `xr::controls`, `controls::hands_without_data_make_no_gestures` |
+| Pytanie o jedną dłoń, obie, pada, pilota i nieznany rodzaj | `core/controllers`, `controls::types` |
+| Aktywny kontroler zmienia się z tym, czego używa gracz | `xr::controls`, `controls::touch_makes_a_hand_active`, `controls::missing_pad_gives_way_to_the_active_hands` |
+| Kontroler wyłączony i kontroler poza zasięgiem wzroku | `xr::controls` |
+| Kontrolery bez sterowania: gra dostaje zera, a oba są podłączone | `xr::controls`, `xr::poses_and_picture`, `controls::without_focus` |
+| Dłoń leży tam, gdzie w oryginale względem kontrolera | `xr::poses_and_picture`, człowiek |
+| Pad Xbox: przyciski, gałki, spusty, podłączanie | `controls::every_pad_button`, `controls::pad_axes`, `pad::empty_slots_are_asked_one_by_one`, `pad::only_the_slot_of_the_pad_is_asked`, człowiek |
+
+## Wibracje
+
+| Zachowanie | Testy |
+|---|---|
+| Stała wibracja: jeden impuls, powtarzanie, zatrzymanie, limit czasu | `xr::vibration`, `haptics::one_set_is_one_pulse`, `haptics::same_value_is_sent_once_per_second`, człowiek |
+| Wibracja z próbek: kolejka, brak miejsca, koniec, bardzo krótki impuls | `core/vibration`, `xr::vibration`, `haptics::queue_has_room_for_492_samples`, `haptics::short_tick_is_not_lost` |
+| Stała wartość opróżnia kolejkę próbek | `core/vibration`, `haptics::constant_empties_the_queue` |
+| Wibracje bez sterowania i bez kontrolera | `core/vibration` |
+| Wibracje pada Xbox i ich limit czasu | `haptics::motor_speeds`, `haptics::pad_pulse_ends_once`, człowiek |
+
+## Dźwięk
+
+| Zachowanie | Testy |
+|---|---|
+| Głośniki i mikrofon we wszystkich postaciach, które zna LibOVR, także ich brak | `core/audio`, `audio::a_whole_device_or_none`, `audio::the_first_name_that_fits`, `audio::a_name_that_windows_cut`, człowiek |
+| Wczytanie pliku WAV, także uszkodzonego i nieznanego | `core/helpers`, `wav::every_format`, `wav::bad_headers`, `wav::short_and_cut_files` |
+| Wibracje zrobione z dźwięku i zwalnianie obu | `core/helpers`, `wav::haptics_take_320_samples_per_second` |
+
+## Właściwości i drobne odpowiedzi
+
+| Zachowanie | Testy |
+|---|---|
+| Wartości początkowe wszystkich znanych właściwości | `core/properties`, `properties::start_values` |
+| Zapis i odczyt, zły rodzaj, nieznana nazwa, wartości tylko do odczytu | `core/properties`, `properties::wrong_names_and_kinds`, `properties::read_only` |
+| Przestrzeń kolorów i zewnętrzne kamery | `core/small answers`, `stubs::colors`, `stubs::camera_names` |
+| Kasowanie prośby o wycentrowanie widoku | `core/small answers` |
+| Wywołania, którymi gra podaje nazwę swojego silnika, kompilator i dane o sobie | `core/small answers` |
+| Macierze rzutowania, zmiana skrętności osi i pozycje oczu z funkcji pomocniczych | `core/helpers`, `helpers::projection_of_a_square_view`, `helpers::flip_mirrors_x`, `helpers::eyes_turn_with_the_head` |
+
+## Tekstury
+
+| Zachowanie | Testy |
+|---|---|
+| Wszystkie formaty koloru i ich jasność na ekranie | `picture/textures`, `textures::colour_formats`, człowiek |
+| Formaty głębi i widoki, które gra na nich tworzy | `core/textures`, `picture/depth`, `textures::depth_formats` |
+| Widok do zapisu bez podanego opisu (Direct3D 11) | `core/textures` |
+| Formaty skompresowane | `picture/textures`, `textures::compressed_formats` |
+| Wiele próbek na piksel | `picture/textures`, `picture/depth`, `compose::depth_with_samples_is_read_from_the_middle_one` |
+| Mniejsze poziomy tekstury, także tworzone przez bibliotekę | `picture/textures`, `picture/cube`, `textures::mips` |
+| Tablice i tekstury sześcienne | `picture/textures`, `picture/cube`, `textures::cubes` |
+| Odrzucone opisy tekstur i ich kody | `core/textures`, `textures::invalid_descriptions`, `textures::first_fault_wins`, `textures::protected_content` |
+| Kolejność tekstur, zatwierdzanie bez klatki i dwa zatwierdzenia w jednej klatce | `core/textures`, `core/buffer access`, `picture/textures`, `textures::ring_order` |
+| Tekstura statyczna | `core/textures`, `picture/textures`, `textures::static_image_is_full_once_shown` |
+| Użycie tekstury już usuniętej | `core/buffer access`, `core/destroy` |
+| Drugie urządzenie graficzne albo inna biblioteka graficzna w jednej sesji | `core/second device`, `core/another API` |
+| Tworzenie i usuwanie tekstur na różnych wątkach | `core/second device`, `core/OpenGL threads` |
+| Usunięte, odrzucone i pokazane tekstury niczego po sobie nie zostawiają (Direct3D 11, Direct3D 12 i OpenGL) | `core/textures`, `core/Direct3D 12 references`, `core/OpenGL names` |
+
+## Direct3D 12, OpenGL i Vulkan
+
+| Zachowanie | Testy |
+|---|---|
+| Direct3D 12: zła kolejka, inna karta, interfejsy i flagi tekstur | `core/Direct3D 12 devices`, `core/Direct3D 12 on another adapter`, `core/Direct3D 12 interfaces`, `core/Direct3D 12 textures`, `d3d12::queues_that_do_not_fit` |
+| Direct3D 12: tekstura usunięta zaraz po rysowaniu | `core/Direct3D 12 quick ends` |
+| OpenGL: opisy, cele i flagi tekstur | `core/OpenGL descriptions`, `core/OpenGL without bind flags`, `graphics::gl_refusals`, `graphics::gl_targets` |
+| OpenGL: wywołania bez kontekstu | `core/OpenGL without a context` |
+| OpenGL: stan gry po naszych wywołaniach jest taki jak przed nimi | `core/OpenGL state` |
+| Vulkan: listy rozszerzeń i pytanie o ich długość | `core/vulkan: extensions`, `graphics::extension_lists`, `vulkan::list_of_extensions` |
+| Vulkan: wybór karty i zła kolejność przygotowań | `core/vulkan: physical device`, `core/vulkan: NULL` |
+| Vulkan: brak kolejki i zmiana kolejki podczas gry | `core/vulkan: no queue`, `core/vulkan: another queue` |
+| Vulkan: gra usuwa swoje urządzenie przed końcem sesji albo zmienia je na inne | `core/vulkan: device gone before the session`, `core/vulkan: queue of the next device` |
+| Vulkan: formaty, których karta nie ma | `core/vulkan: BGRX`, `graphics::vulkan_picture` |
+| Cały zestaw pytań `core` w tych bibliotekach | `graphics::d3d12_core`, `graphics::opengl_core`, `graphics::vulkan_core` |
+| Obraz w tych bibliotekach jest taki jak w Direct3D 11 | `graphics::d3d12_picture`, `graphics::opengl_picture`, `graphics::vulkan_picture`, `graphics::d3d12_room`, `graphics::opengl_room`, `graphics::vulkan_room`, człowiek |
+| Sterownik, który nie udostępnia tekstur | `graphics::opengl_picture_through_memory`, `graphics::vulkan_picture_without_extensions` |
+
+## Warstwy obrazu
+
+| Zachowanie | Testy |
+|---|---|
+| Obraz oczu: jedna albo dwie tekstury, wycinki, obrót głowy między rysowaniem i pokazaniem | `picture/eye`, `compose::viewports` |
+| Panel: miejsce, rozmiar, widok z tyłu, wielkość ujemna i zerowa | `picture/quad`, `compose::quad_places` |
+| Walec, także z boku, z zewnątrz i ze złymi wymiarami | `picture/cylinder`, `core/layers`, `compose::cylinder_places` |
+| Sześcian z otoczeniem | `picture/cube`, `compose::cube_axes` |
+| Warstwa z własną macierzą, warstwa o zmiennej gęstości i warstwa bezpośrednia | `picture/matrix`, `compose::octilinear_places`, `compose::direct_fills_the_view` |
+| Kolejność warstw, puste miejsca na liście i nadmiar warstw | `picture/order`, `core/layers`, `layers::empty_and_refused_types` |
+| Przezroczystość | `picture/order`, `compose::premultiplied_blending` |
+| Zasłanianie według głębi, także z odwróconą głębią i skalą świata | `picture/depth`, `compose::layers_hide_each_other_by_distance`, `compose::world_scale_multiplies_the_distance_of_a_scene` |
+| Początek obrazu w lewym dolnym rogu | `picture/flags`, `compose::bottom_left_mirrors_the_rows_of_the_whole_texture` |
+| Warstwy przypięte do głowy | `picture/eye`, `picture/quad`, `compose::head_locked_frames`, człowiek |
+| Rozstaw oczu podany przez grę w klatce; jego obrót się nie liczy | `picture/eye`, `picture/quad`, `compose::eye_offsets_make_the_stereo_of_a_panel` |
+| Nieliczbowe i zerowe pozycje oraz obroty o złej długości | `picture/eye`, `picture/quad`, `core/layers`, `layers::a_pose_that_is_no_number_stays`, `compose::nan_in_the_shader` |
+| Warstwy z błędem: kod, a potem ta sama klatka kończy się dobrze | `core/layers` |
+| Wszystkie rodzaje warstw w jednej klatce, widziane z zewnątrz gry | `xr::room`, człowiek |
+| Wysoka jakość pod ostrym kątem | `picture/flags`, `compose::high_quality_is_sharper_at_a_steep_angle`, człowiek |
+| Stan Direct3D 11 gry po naszych wywołaniach jest taki jak przed nimi | `picture/state`, `compose::state_of_the_game` |
+
+## Podgląd na monitorze i siatka pola widzenia
+
+| Zachowanie | Testy |
+|---|---|
+| Podgląd obu oczu, jednego oka i z równymi bokami | `picture/mirror`, `compose::mirror_is_filled_and_cut_on_one_axis`, człowiek |
+| Podgląd zostaje, gdy gra nie wysyła klatek | `picture/mirror` |
+| Złe opisy podglądu, drugi podgląd i użycie po usunięciu | `picture/mirror errors`, `textures::mirror_formats` |
+| Siatka: cztery kształty, dwa kroki pytania, inne pole widzenia, za mały bufor | `core/stencil`, `picture/stencil`, `xr::picture`, `stencil::sources` |
+| Siatka dla obróconego oka i gogli bez maski | `stencil::an_upright_view_of_a_turned_eye`, `stencil::without_a_usable_mask_the_whole_view_is_visible`, `core/stencil` |
+
+## Czego nie sprawdza żaden test
+
+- Utrata sesji dokładnie w chwili tworzenia pierwszej tekstury. Udawane gogle nie potrafią jej wywołać.
+- Ślady po usuniętych teksturach w Vulkanie.

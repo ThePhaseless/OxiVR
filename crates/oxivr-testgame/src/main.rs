@@ -22,6 +22,10 @@ mod graphics;
 #[cfg(windows)]
 mod libovr;
 #[cfg(windows)]
+mod loss;
+#[cfg(any(windows, test))]
+mod measure;
+#[cfg(windows)]
 mod opengl;
 #[cfg(windows)]
 mod picture;
@@ -52,7 +56,7 @@ fn main() {
                 2
             }
         },
-        Ok(options) => play(&options, &arguments),
+        Ok(options) => start(&options, &arguments),
         Err(text) => {
             eprintln!("oxivr-testgame: {text}");
             2
@@ -64,10 +68,29 @@ fn main() {
 #[cfg(not(windows))]
 fn main() {}
 
+#[cfg(windows)]
+fn start(options: &options::Options, arguments: &[String]) -> i32 {
+    let groups: Vec<_> = checks::groups(options.graphics)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    if let Some(name) = options.group.as_deref()
+        && !groups.contains(&name)
+    {
+        eprintln!("oxivr-testgame: unknown group {name}, there are {groups:?}");
+        return 2;
+    }
+    match &options.mode {
+        options::Mode::Measure(file) => measure::run(options, file, &groups, arguments),
+        _ => play(options, arguments),
+    }
+}
+
 /// Runs a suite or one of the rooms for a person. Exit code: 0 no failure, 1 failures, 2 could not start.
 #[cfg(windows)]
 fn play(options: &options::Options, arguments: &[String]) -> i32 {
     let mut report = report::Report::new(arguments, options.minor);
+    report.gentle = options.gentle;
     report.set("graphics", options.graphics.name().into());
     if let Some(code) = options.child_code {
         report.group = "starts";
@@ -76,7 +99,7 @@ fn play(options: &options::Options, arguments: &[String]) -> i32 {
     if let Some(id) = options.left_running {
         report.sample("left_running", id.into());
     }
-    let started = match libovr::open(options.check_signature, options.graphics, &mut report) {
+    let started = match libovr::open(options, &mut report) {
         Some(library) => {
             match options.mode {
                 options::Mode::Suite(suite) => checks::run(suite, options, &library, &mut report),
@@ -203,15 +226,21 @@ mod options {
         NoHeadset,
         Follow,
         Vibrate,
+        DisplayLost,
+        SessionLost,
+        RuntimeGone,
+        RuntimeGoneShutdown,
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Debug, PartialEq)]
     pub enum Mode {
         Suite(Suite),
         Scene,
         Room,
         Play,
         ProbeGpu,
+        /// Compares the library with the original's rules and writes the answers to this file.
+        Measure(PathBuf),
     }
 
     /// The graphics API of the game.
@@ -255,6 +284,12 @@ mod options {
         /// Time limit of the suites that run until `ShouldQuit`.
         pub seconds: u64,
         pub check_signature: bool,
+        /// Load exactly this file instead of the one that a game finds.
+        pub library: Option<PathBuf>,
+        /// Only this group of the suite `core`.
+        pub group: Option<String>,
+        /// Leave out what the measuring mode must not do to Meta's library; see `Report::allows`.
+        pub gentle: bool,
         /// How many times the program starts itself before it does its work.
         pub starts: u32,
         /// Given by the starter before: the exit code of its 32-bit program.
@@ -266,7 +301,7 @@ mod options {
     pub fn parse(arguments: &[String]) -> Result<Options, String> {
         let (mut auto, mut scene, mut room) = (false, false, false);
         let (mut play, mut probe_gpu) = (false, false);
-        let mut suite = None;
+        let (mut suite, mut measure) = (None, None);
         let mut options = Options {
             mode: Mode::Scene,
             graphics: Graphics::D3D11,
@@ -274,6 +309,9 @@ mod options {
             report: None,
             seconds: 10,
             check_signature: false,
+            library: None,
+            group: None,
+            gentle: false,
             starts: 0,
             child_code: None,
             left_running: None,
@@ -289,6 +327,10 @@ mod options {
                 "--play" => play = true,
                 "--probe-gpu" => probe_gpu = true,
                 "--check-signature" => options.check_signature = true,
+                "--gentle" => options.gentle = true,
+                "--library" => options.library = Some(value()?.into()),
+                "--group" => options.group = Some(value()?.clone()),
+                "--measure" => measure = Some(value()?.into()),
                 "--suite" => suite = Some(parse_suite(value()?)?),
                 "--graphics" => {
                     let value = value()?;
@@ -308,18 +350,24 @@ mod options {
                 _ => return Err(format!("unknown option {name}")),
             }
         }
-        options.mode = match (auto, scene, room, play, probe_gpu, suite) {
-            (true, false, false, false, false, Some(suite)) => Mode::Suite(suite),
-            (false, true, false, false, false, None) => Mode::Scene,
-            (false, false, true, false, false, None) => Mode::Room,
-            (false, false, false, true, false, None) => Mode::Play,
-            (false, false, false, false, true, None) => Mode::ProbeGpu,
+        options.mode = match (auto, scene, room, play, probe_gpu, measure, suite) {
+            (true, false, false, false, false, None, Some(suite)) => Mode::Suite(suite),
+            (false, true, false, false, false, None, None) => Mode::Scene,
+            (false, false, true, false, false, None, None) => Mode::Room,
+            (false, false, false, true, false, None, None) => Mode::Play,
+            (false, false, false, false, true, None, None) => Mode::ProbeGpu,
+            (false, false, false, false, false, Some(file), None) => Mode::Measure(file),
             _ => {
                 return Err(
-                    "use --auto --suite <name>, --scene, --room, --play or --probe-gpu".into(),
+                    "use --auto --suite <name>, --scene, --room, --play, --probe-gpu or \
+                            --measure <file>"
+                        .into(),
                 );
             }
         };
+        if (options.group.is_some() || options.gentle) && options.mode != Mode::Suite(Suite::Core) {
+            return Err("--group and --gentle need the suite core".into());
+        }
         if options.mode == Mode::Suite(Suite::Follow) && options.report.is_none() {
             return Err("the suite follow needs --report".into());
         }
@@ -338,6 +386,10 @@ mod options {
             "no-headset" => Suite::NoHeadset,
             "follow" => Suite::Follow,
             "vibrate" => Suite::Vibrate,
+            "display-lost" => Suite::DisplayLost,
+            "session-lost" => Suite::SessionLost,
+            "runtime-gone" => Suite::RuntimeGone,
+            "runtime-gone-shutdown" => Suite::RuntimeGoneShutdown,
             _ => return Err(format!("unknown suite {name}")),
         })
     }
@@ -385,6 +437,9 @@ mod options {
                     report: Some("a b.json".into()),
                     seconds: 150,
                     check_signature: true,
+                    library: None,
+                    group: None,
+                    gentle: false,
                     starts: 0,
                     child_code: None,
                     left_running: None,
@@ -404,6 +459,21 @@ mod options {
         }
 
         #[test]
+        fn measuring() {
+            let line = ["--measure", "a b.txt", "--library", "C:\\x y.dll"];
+            let options = parse_line(&line).unwrap();
+            assert_eq!(options.mode, Mode::Measure("a b.txt".into()));
+            assert_eq!(options.library, Some("C:\\x y.dll".into()));
+            assert!(!options.gentle);
+
+            let one = ["--auto", "--suite", "core", "--group", "vulkan: NULL"];
+            let options = parse_line(&[&one[..], &["--gentle"]].concat()).unwrap();
+            assert_eq!(options.mode, Mode::Suite(Suite::Core));
+            assert_eq!(options.group.as_deref(), Some("vulkan: NULL"));
+            assert!(options.gentle);
+        }
+
+        #[test]
         fn other_modes() {
             let picture = parse_line(&["--auto", "--suite", "picture"]).unwrap();
             assert_eq!(picture.mode, Mode::Suite(Suite::Picture));
@@ -411,6 +481,15 @@ mod options {
             assert_eq!(room.mode, Mode::Suite(Suite::Room));
             let vibrate = parse_line(&["--auto", "--suite", "vibrate"]).unwrap();
             assert_eq!(vibrate.mode, Mode::Suite(Suite::Vibrate));
+            for (name, suite) in [
+                ("display-lost", Suite::DisplayLost),
+                ("session-lost", Suite::SessionLost),
+                ("runtime-gone", Suite::RuntimeGone),
+                ("runtime-gone-shutdown", Suite::RuntimeGoneShutdown),
+            ] {
+                let options = parse_line(&["--auto", "--suite", name]).unwrap();
+                assert_eq!(options.mode, Mode::Suite(suite));
+            }
             assert_eq!(parse_line(&["--room"]).unwrap().mode, Mode::Room);
             assert_eq!(parse_line(&["--play"]).unwrap().mode, Mode::Play);
             assert_eq!(parse_line(&["--scene"]).unwrap().mode, Mode::Scene);
@@ -447,6 +526,15 @@ mod options {
                 &["--room", "--play"],
                 &["--auto", "--suite", "follow"],
                 &["--scene", "--unknown"],
+                &["--measure"],
+                &["--measure", "a.txt", "--scene"],
+                &["--measure", "a.txt", "--auto", "--suite", "core"],
+                &["--measure", "a.txt", "--group", "time"],
+                &["--measure", "a.txt", "--gentle"],
+                &["--scene", "--gentle"],
+                &["--auto", "--suite", "picture", "--group", "time"],
+                &["--auto", "--suite", "core", "--group"],
+                &["--scene", "--library"],
                 &["--scene", "word"],
                 &["--scene", "--graphics"],
                 &["--scene", "--graphics", "D3D11"],

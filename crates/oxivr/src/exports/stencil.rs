@@ -40,6 +40,9 @@ unsafe fn fov_stencil<T>(
     // the log.
     let mask = session
         .with_link(|link| {
+            if session.tracker().is_lost() {
+                return Ok(None);
+            }
             let mask_type = sys::VisibilityMaskTypeKHR::from_raw(source);
             session.watch(
                 session
@@ -51,16 +54,22 @@ unsafe fn fov_stencil<T>(
         .ok()
         .flatten();
     let eye = desc.eye as usize;
-    let (asked, _) = clean_pose(Posef {
+    let own = session.info.eye_poses[eye].orientation;
+    // The original ignores the rotation of the game. On turned displays that would hide visible
+    // parts, so only a rotation that is none counts as the one of the eye.
+    let asked = match clean_pose(Posef {
         orientation: desc.rotation,
         ..Posef::IDENTITY
-    });
+    }) {
+        (_, true) => own,
+        (pose, false) => pose.orientation,
+    };
     let mesh = stencil::mesh(
         desc.stencil_type,
         mask.as_ref(),
         session.info.raw_fov[eye],
         desc.fov,
-        [session.info.eye_poses[eye].orientation, asked.orientation],
+        [own, asked],
         desc.flags & STENCIL_FLAG_BOTTOM_LEFT != 0,
     );
 
