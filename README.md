@@ -6,7 +6,7 @@ OxiVR uruchamia gry z biblioteki Oculusa na PC na goglach innych firm. Podstawia
 
 Trwa etap 1 z 8. Ten etap obsługuje tylko naszą grę testową: Direct3D 11, obraz obu oczu, pozycję głowy i dłoni. Nie ma jeszcze przycisków, wibracji, dźwięku ani instalatora, więc prawdziwe gry nie zadziałają.
 
-Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Testy na XRMimic jeszcze nie były uruchomione. Etap skończy się, gdy zadanie `windows` w GitHub Actions przejdzie. Do tego potrzebna jest wersja XRMimic, która spełnia [ci/XRMIMIC.md](ci/XRMIMIC.md).
+Kod etapu 1 działa na Windowsie 11 z goglami Steam Frame i SteamVR 2.19.7: podmiana biblioteki, test główny, test widoczności i scena przeszły 27 grudnia 2026. W goglach sprawdzona była wersja zbudowana na Linuksie. Gogle były zdjęte tylko na około 3 sekundy, więc powrót obrazu po dłuższej przerwie nie jest jeszcze sprawdzony. Wersja zbudowana na Windowsie przechodzi w GitHub Actions testy reguł i podmiany biblioteki. Na XRMimic, czyli udawanych goglach, przechodzi 12 z 14 testów obrazu, ruchu i stanu sesji. Dwa pozostałe (brak gogli i różne pola widzenia oczu) czekają na funkcje, których XRMimic jeszcze nie ma: [ci/XRMIMIC.md](ci/XRMIMIC.md). Do tego czasu zadanie `windows` jest czerwone. Etap skończy się, gdy przejdzie w całości.
 
 | Część | Zadanie |
 |---|---|
@@ -63,7 +63,7 @@ Testy całości uruchamia zadanie `windows` w `.github/workflows/ci.yml`. Testy 
 
 `ci/xrmimic.json` to jedyne miejsce, które wskazuje wersję XRMimic. Dopóki pola są puste, zadanie `windows` celowo kończy się błędem przed testami `xr::`.
 
-1. Znajdź wersję, która spełnia wymagania z [ci/XRMIMIC.md](ci/XRMIMIC.md). Do pierwszego uruchomienia wystarczy R1. Bez R2–R6 nie przejdą tylko testy wymienione w tamtej tabeli.
+1. Znajdź wersję, która spełnia wymagania z [ci/XRMIMIC.md](ci/XRMIMIC.md). Brak wymagania psuje tylko testy wymienione w tamtej tabeli.
 2. Wpisz w `repository` adres repozytorium, a w `commit` pełny, 40-znakowy skrót zapisany małymi literami.
 3. Sprawdź, czy ta wersja się buduje:
 
