@@ -27,9 +27,10 @@ impl Control {
         }
     }
 
-    /// Hides or stops the session, or gives it back: `none`, `hidden`, `stopped` or `restart`.
-    pub fn hold(&self, name: &str) -> Result<(), String> {
-        self.json("POST", "/v1/session", Some(json!({ "hold": name })))
+    /// The furthest state the session may reach: `SYNCHRONIZED` hides it, `IDLE` stops it,
+    /// `FOCUSED` gives it back.
+    pub fn limit(&self, state: &str) -> Result<(), String> {
+        self.json("POST", "/v1/session", Some(json!({ "limit": state })))
             .map(drop)
     }
 
@@ -145,9 +146,9 @@ mod tests {
 
     #[test]
     fn another_status_is_an_error_with_the_text_of_the_reply() {
-        let (control, thread) = server("HTTP/1.1 404 Not Found\r\n\r\n{\"error\": \"no hold\"}");
-        let text = control.hold("hidden").unwrap_err();
-        assert!(text.contains("404") && text.contains("no hold"), "{text}");
+        let (control, thread) = server("HTTP/1.1 404 Not Found\r\n\r\n{\"error\": \"no limit\"}");
+        let text = control.limit("IDLE").unwrap_err();
+        assert!(text.contains("404") && text.contains("no limit"), "{text}");
         thread.join().unwrap();
     }
 

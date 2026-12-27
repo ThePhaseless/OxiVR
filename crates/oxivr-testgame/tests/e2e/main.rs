@@ -483,7 +483,8 @@ mod run {
             command.env("XR_RUNTIME_JSON", target().join("xrmimic-runtime.json"));
             if let Some(device) = device {
                 fs::write(folder.join("device.ini"), device).unwrap();
-                command.env("XRMIMIC_HIDDEN", "1");
+                // No window and no graphics device of its own.
+                command.env("XRMIMIC_WINDOW", "off");
                 command.env("XRMIMIC_CONTROL", "127.0.0.1:0");
                 for (name, file) in [
                     ("XRMIMIC_DEVICE_FILE", "device.ini"),
@@ -900,19 +901,23 @@ extensions=
             });
         }
 
-        /// Two long stops, and one after which `READY` comes in the same `xrEndSession` call.
+        /// Two long stops, and one that ends as soon as it is seen.
         #[track_caller]
         fn stop_three_times(&mut self) {
             for _ in 0..2 {
-                self.control.hold("stopped").unwrap();
+                self.control.limit("IDLE").unwrap();
                 self.wait_for_session("IDLE and not running", |session| {
                     session["state"] == "IDLE" && session["running"] == false
                 });
                 std::thread::sleep(HOLD);
-                self.control.hold("none").unwrap();
+                self.control.limit("FOCUSED").unwrap();
                 self.wait_for_picture();
             }
-            self.control.hold("restart").unwrap();
+            self.control.limit("IDLE").unwrap();
+            self.wait_for_session("STOPPING or IDLE", |session| {
+                session["state"] == "STOPPING" || session["state"] == "IDLE"
+            });
+            self.control.limit("FOCUSED").unwrap();
             let folder = self.program.folder.clone();
             let signal = "the third xrEndSession and a new xrBeginSession";
             self.program.wait(signal, SIGNAL_LIMIT, || {
@@ -1000,10 +1005,10 @@ extensions=
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn visible_gated_hidden() {
         let mut driver = Driver::start("visible_gated_hidden", "visible-gated", 64, DEVICE);
-        driver.control.hold("hidden").unwrap();
+        driver.control.limit("SYNCHRONIZED").unwrap();
         driver.wait_for_session("SYNCHRONIZED", |session| session["state"] == "SYNCHRONIZED");
         std::thread::sleep(HOLD);
-        driver.control.hold("none").unwrap();
+        driver.control.limit("FOCUSED").unwrap();
         // Proves that shown frames follow the hidden time.
         driver.wait_for_picture();
         driver.wait_for_frames(100);
