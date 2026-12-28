@@ -1,11 +1,11 @@
-//! Checks `docs/lista-zachowan.md`: every kind of behaviour names tests that exist.
+//! Checks `docs/test-coverage.md`: every kind of behaviour names tests that exist.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
 /// The mark of a behaviour that only a person with a headset can judge.
-const PERSON: &str = "człowiek";
+const PERSON: &str = "person";
 
 /// All names that the list may use, as they stand there.
 #[derive(Default)]
@@ -87,7 +87,7 @@ fn rows(list: &str) -> Vec<(&str, &str)> {
                 .strip_suffix(" |")?
                 .split_once(" | ")
         })
-        .filter(|&row| row != ("Zachowanie", "Testy"))
+        .filter(|&row| row != ("Behaviour", "Tests"))
         .collect()
 }
 
@@ -116,7 +116,7 @@ fn faults(list: &str, names: &Names) -> Vec<String> {
 #[test]
 fn every_behaviour_names_its_tests() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let file = root.join("docs/lista-zachowan.md");
+    let file = root.join("docs/test-coverage.md");
     let list = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     assert!(!rows(&list).is_empty(), "the list has no rows");
     let faults = faults(&list, &Names::read(&root.join("crates")));
@@ -134,10 +134,10 @@ fn faults_are_found() {
     names.add_groups("checks", groups);
 
     let check = |tests: &str| {
-        let list = format!("| Zachowanie | Testy |\n|---|---|\n| obraz | {tests} |\n");
+        let list = format!("| Behaviour | Tests |\n|---|---|\n| picture | {tests} |\n");
         faults(&list, &names)
     };
-    let good = "`xr::room`, `core/time`, `core/vulkan: NULL`, człowiek";
+    let good = "`xr::room`, `core/time`, `core/vulkan: NULL`, person";
     assert_eq!(check(good), Vec::<String>::new());
     for bad in [
         "",
@@ -147,8 +147,8 @@ fn faults_are_found() {
         "xr::room",
         "`core/no group`",
         "`picture/time`",
-        "`core/time`, nikt",
-        "`core/time` | człowiek",
+        "`core/time`, nobody",
+        "`core/time` | person",
     ] {
         assert!(!check(bad).is_empty(), "{bad:?} passed");
     }

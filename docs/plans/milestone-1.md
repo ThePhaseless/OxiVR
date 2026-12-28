@@ -1,6 +1,6 @@
 # OxiVR: roadmap to 1.0 and detailed plan for milestone 1
 
-Binding source: `docs/opis.md`. Behaviour reference: `docs/zachowanie-libovr.md` (called "the behaviour doc" below). "Bug N" means row N of our list of Revived defects, which is not part of this repo. "XRMimic" is the OpenXR simulator that CI uses as runtime: https://github.com/rdeioris/XRMimic (Rust, MIT OR Apache-2.0). Everything said about it here was read or run at commit `ffcbb569c7990d449bf7c3b7a937a12c0b02f596` (release 0.1.0, 15 December 2026).
+Binding source: `docs/project.md`. Behaviour reference: `docs/libovr-behaviour.md` (called "the behaviour doc" below). "Bug N" means row N of our own list of cases to get right, which is not part of this repo. "XRMimic" is the OpenXR simulator that CI uses as runtime: https://github.com/rdeioris/XRMimic (Rust, MIT OR Apache-2.0). Everything said about it here was read or run at commit `ffcbb569c7990d449bf7c3b7a937a12c0b02f596` (release 0.1.0, 15 December 2026).
 
 ## 0. Roadmap to version 1.0
 
@@ -14,8 +14,8 @@ Each milestone gets its own detailed plan when it starts. Every milestone keeps 
 | M4 | D3D12, OpenGL, Vulkan | The test game passes the same rooms with every graphics API | The automatic suite passes with all four APIs (software adapters in CI: WARP, Mesa) | M2 | One short run per API on a real GPU |
 | M5 | States, old SDKs, full test game | Headset removed, SteamVR menu open, connection lost, refresh rate or IPD changed in game, log callback, SDK 1.3-1.64 profiles. Measuring mode for Meta's runtime. Every bug from the list that is visible through LibOVR calls has a test. | Suite passes for all version thresholds; a checklist maps each LibOVR-visible bug number to a test | M3, M4 | Take the headset off and on, open the menu, switch SteamVR off. If someone has a Meta headset: run measuring mode. |
 | M6 | Game list, launcher window, SteamVR library | The player sees owned games with name and cover in SteamVR and in our window, adds an `.exe`, starts one copy only, reads errors and the log. The window shows whether SteamVR and the Meta software are ready. Oculus library games that do not use LibOVR are listed too and start normally, without the swap. A public list names the games that block the swap; they get a clear message, never a bypass. | Tests on made-up Oculus libraries, including other disks, moved, removed or updated games, and a game without LibOVR that starts and in which the swap does nothing. Tests of the state display with SteamVR or the Meta software missing. | M3 | Start a game from the SteamVR library and from the window; double-click once; start one game without LibOVR; close SteamVR and look at the state display |
-| M6b | New window: shelf with covers, steps of a start, choice of the OpenXR runtime (`docs/plan-okno.md`) | The player starts a game with one click and sees how far it has come, ends or retries it there, chooses the OpenXR runtime for all games, for one game or for one start, and sees whether a headset is connected. Games start without Meta's software where their SDK allows it. | The tests `window::` and `runtime::` are green on the runtime files that the package holds, and the pictures of the artifact `window` match the approved design | M6 | Look at the window in Windows 11; start games on SteamVR, Virtual Desktop and Meta's runtime; plug the headset in and out; play a VR game that OxiVR does not know while its window is open |
-| M7 | Installer, uninstaller, move from Revive or Revived (`docs/plan-etap-7.md`) | `OxiVR-Setup.exe` installs for one user with one click and opens the window. It updates only when no file of OxiVR is in use. A page in the window lists what the move adds and removes, and changes nothing before a click. The uninstaller asks about the player's data and leaves no other trace, except one path on SteamVR's list when SteamVR is off. | CI builds the installer from release programs, installs, updates, uninstalls and compares registry and files before and after (`install::`). The move runs on a made-up Revive (`takeover::`). | M6, M6b | Install, update and uninstall with SteamVR on and off, note the SmartScreen warning, move on a machine that has Revive or Revived |
+| M6b | New window: shelf with covers, steps of a start, choice of the OpenXR runtime (`docs/plans/window.md`) | The player starts a game with one click and sees how far it has come, ends or retries it there, chooses the OpenXR runtime for all games, for one game or for one start, and sees whether a headset is connected. Games start without Meta's software where their SDK allows it. | The tests `window::` and `runtime::` are green on the runtime files that the package holds, and the pictures of the artifact `window` match the approved design | M6 | Look at the window in Windows 11; start games on SteamVR, Virtual Desktop and Meta's runtime; plug the headset in and out; play a VR game that OxiVR does not know while its window is open |
+| M7 | Installer, uninstaller, move from Revive or Revived (`docs/plans/milestone-7.md`) | `OxiVR-Setup.exe` installs for one user with one click and opens the window. It updates only when no file of OxiVR is in use. A page in the window lists what the move adds and removes, and changes nothing before a click. The uninstaller asks about the player's data and leaves no other trace, except one path on SteamVR's list when SteamVR is off. | CI builds the installer from release programs, installs, updates, uninstalls and compares registry and files before and after (`install::`). The move runs on a made-up Revive (`takeover::`). | M6, M6b | Install, update and uninstall with SteamVR on and off, note the SmartScreen warning, move on a machine that has Revive or Revived |
 | M8 | 1.0 | The agreed game list works at least as well as in Revived through OpenVR | 30 minutes per game, or an entry in the public list of open problems | M5, M7 | Play the agreed games |
 
 Facts found while planning that shape later milestones:
@@ -55,7 +55,7 @@ LibOVR and OpenXR differ in three ways that decide the design:
 
 For the missing device, `ovr_Create` starts a **probe session** with our own small D3D11 device on the adapter the runtime names. It waits for `READY`, begins the session, runs one empty frame and reads FOV, eye poses and the frame period. The probe stays alive, so poses work before the first texture (bug 146). The first `ovr_CreateTextureSwapChainDX` replaces it with a session on the game's device. That needs no name check and no extra extension.
 
-`XR_MND_headless` was checked and rejected for M1. With it a session needs no graphics device. But it is optional, so the D3D11 probe would still be needed as the way that always works (rule 4 of `docs/opis.md`). The spec also ignores the view configuration in a headless session, so FOV from `xrLocateViews` is not promised.
+`XR_MND_headless` was checked and rejected for M1. With it a session needs no graphics device. But it is optional, so the D3D11 probe would still be needed as the way that always works (rule 4 of `docs/project.md`). The spec also ignores the view configuration in a headless session, so FOV from `xrLocateViews` is not promised.
 
 ### 1.2 Swapping the library in memory
 
@@ -214,7 +214,7 @@ External crates: `windows` 0.101, `openxr-sys` 0.15, `minhook` 0.9, `serde_json`
 
 ## 2. Files
 
-All files are new, except `docs/zachowanie-libovr.md`, which gets one correction and one new section (step 10). `docs/opis.md` and `docs/eksporty-libovr.txt` stay unchanged. `docs/plan-etap-1.md` holds an earlier version of this plan; the orchestrator replaces its text when this version is approved, no unit edits it.
+All files are new, except `docs/libovr-behaviour.md`, which gets one correction and one new section (step 10). `docs/project.md` and `docs/libovr-exports.txt` stay unchanged. `docs/plans/milestone-1.md` holds an earlier version of this plan; the orchestrator replaces its text when this version is approved, no unit edits it.
 
 | File | Content |
 |---|---|
@@ -249,10 +249,10 @@ All files are new, except `docs/zachowanie-libovr.md`, which gets one correction
 | `ci/XRMIMIC.md` | What OxiVR needs from XRMimic (section 1.5) |
 | `ci/build-xrmimic.ps1` | Fetches the pinned commit and builds the runtime DLL |
 | `ci/setup-windows.ps1` | Downloads the loader and validation layer, writes manifests and CI registry keys |
-| `ci/check-exports.sh` | Compares the DLL's exports with `docs/eksporty-libovr.txt` |
+| `ci/check-exports.sh` | Compares the DLL's exports with `docs/libovr-exports.txt` |
 | `.github/workflows/ci.yml` | Linux and Windows jobs |
-| `README.md`, `docs/roznice-oxivr.md` | How to build and test; list of deviations (in Polish, like `docs/opis.md`) |
-| `docs/zachowanie-libovr.md` (changed) | Corrected tracker line in section 4; new section 9 with the facts of steps 3, 6 and 7 |
+| `README.md`, `docs/differences.md` | How to build and test; list of deviations |
+| `docs/libovr-behaviour.md` (changed) | Corrected tracker line in section 4; new section 9 with the facts of steps 3, 6 and 7 |
 
 ## 3. Steps
 
@@ -431,7 +431,7 @@ Special (12):
 | `ovr_GetEyePoses` | `(S, i64, B, *const Vector3f, *mut Posef, *mut f64)` |
 | `ovr_ReleaseAudioChannelData`, `ovr_ReleaseHapticsClip` | `(*mut c_void)` |
 
-The other 61 exports are not supported in M1 and need no type (step 6, `stubs.rs`). 46 + 10 + 12 + 61 = 129, counted against `docs/eksporty-libovr.txt`.
+The other 61 exports are not supported in M1 and need no type (step 6, `stubs.rs`). 46 + 10 + 12 + 61 = 129, counted against `docs/libovr-exports.txt`.
 
 ### Step 3. Pure rules
 
@@ -769,7 +769,7 @@ Both parts are needed. Write the reasons as a comment:
   - `ovr_GetTouchHapticsDesc` (320, 1, 6, 1, 256, 20), `ovr_GetHmdColorDesc` (zero), `ovr_DestroyMirrorTexture` (nothing), `ovr_IsExtensionSupported` (NULL output -> -1005, otherwise writes false and returns 0).
   - The four matrix and pose helpers, the two eye pose helpers and the two release helpers use the types of step 2c, because Windows returns large structs through a hidden pointer. In M1 they return zero or identity and set the last error to -1009. They write only to output pointers that are not NULL.
 
-**`ci/check-exports.sh <dll>`**: lists the exports with `x86_64-w64-mingw32-objdump -p` and compares them with `docs/eksporty-libovr.txt`. Missing names fail. The only allowed extra name is `DllMain`. The script passes only after U9.
+**`ci/check-exports.sh <dll>`**: lists the exports with `x86_64-w64-mingw32-objdump -p` and compares them with `docs/libovr-exports.txt`. Missing names fail. The only allowed extra name is `DllMain`. The script passes only after U9.
 
 ### Step 7. The DLL: D3D11 textures and frames (U9)
 
@@ -857,7 +857,7 @@ The test game knows only LibOVR. It does not know XRMimic, the control API or th
 
 1. Folder from `LIBOVR_DLL_DIR` when not elevated, otherwise the 32-bit registry view of `HKLM\Software\Oculus VR, LLC\Oculus`, value `Base`, plus `Support\oculus-runtime\`.
 2. With `--check-signature`: `WinVerifyTrust` on the file.
-3. `LoadLibraryW` on the full path, then `GetProcAddress` for all names in `docs/eksporty-libovr.txt` (`include_str!`, read with `lines()`). A missing name -> report `-3023`. The calls use the function types of `oxivr-core::abi`.
+3. `LoadLibraryW` on the full path, then `GetProcAddress` for all names in `docs/libovr-exports.txt` (`include_str!`, read with `lines()`). A missing name -> report `-3023`. The calls use the function types of `oxivr-core::abi`.
 
 It never links to `oxivr`. The report contains `GetModuleFileNameW` of the module it got.
 
@@ -1086,8 +1086,8 @@ It passes when the suite passes, the module path in the report lies in the new f
 
 ### Step 10. Documents (U12)
 
-- `README.md` (Polish): what OxiVR is, state, how to build, how to run the checks, how to fill in `ci/xrmimic.json`, how to do the human test.
-- `docs/zachowanie-libovr.md`, in the style and language of that file, label [O], in our own words:
+- `README.md`: what OxiVR is, state, how to build, how to run the checks, how to fill in `ci/xrmimic.json`, how to do the human test.
+- `docs/libovr-behaviour.md`, in the style and language of that file, label [O], in our own words:
   - *Correction in section 4, trackers.* The file says that every index gets the same synthetic pose. The code (180155560; 18005a7c0 passes the index on) uses yaw 45, -45 and 135 degrees for index 0, 1 and the rest. Write the table of step 3. Add that an index of 4 and more gives an all-zero description (180155bd0).
   - *New last section, "9. Textures, render description, device poses, trace messages"*:
     - *Texture descriptions* (1801b2970, 1801ac910): the rules marked O in the part `textures.rs` of step 3; the mip count is passed on unchanged; a failed `CreateTexture2D` gives -3000.
@@ -1099,7 +1099,7 @@ It passes when the suite passes, the module path in the report lies in the new f
     - *Enabled caps and tracking origin* (1801709b0, 180059f70): the mask 0x3400; -1005 for an origin above 1.
     - *`ovr_TraceMessage`* (180066e90, 180072b70): NULL or 1024 bytes and more -> -1, otherwise the length; the text goes only to Windows event tracing, not to the log callback, although the public header says so. *Log callback* (180057290, 18013a7c0): it receives the runtime's own log lines.
     - *NULL layer list with count > 0* (180062b00, 180171f00): no check, the pointer is read.
-- `docs/roznice-oxivr.md` (Polish): every deviation from Meta's runtime in M1. Say for each which milestone closes it, or "original unknown". The list:
+- `docs/differences.md`: every deviation from Meta's runtime in M1. Say for each which milestone closes it, or "original unknown". The list:
   - neutral statistics fields; one statistics entry per finished frame; NULL statistics pointer for old SDKs
   - prediction done by the runtime; accelerations zero
   - `calibrated_origin` is always the identity (M3); height of the artificial trackers in floor-level origin (original unknown)
@@ -1264,6 +1264,6 @@ In Meta's runtime this state cannot come from a single failed call, because its 
 | U9 | DLL part 2: swapchain functions in the table, D3D11 textures, the chain map and its emptying in `ovr_Destroy` before the session goes away, chain access with the check order of step 7, session on the game's device, frame loop, statistics; all 129 exports present, `ci/check-exports.sh` passes (step 7) | `crates/oxivr/src/d3d11.rs`, `crates/oxivr/src/frame_loop.rs`, `crates/oxivr/src/xr.rs`, `crates/oxivr/src/session.rs`, `crates/oxivr/src/exports/textures.rs`, `crates/oxivr/src/exports/frame.rs` | U5, U8 |
 | U10 | Test game, first part: all seven suites including `load`, the device pose, tracker, buffer access, render description and destroy-with-live-textures checks, the `--probe-gpu` mode, the `--echo` option, report with `arguments` and `ended_by`, and scene (step 8) | `crates/oxivr-testgame/src/main.rs`, `crates/oxivr-testgame/src/libovr.rs`, `crates/oxivr-testgame/src/d3d11.rs`, `crates/oxivr-testgame/src/checks.rs`, `crates/oxivr-testgame/src/report.rs`, `crates/oxivr-testgame/src/scene.rs` | U2 |
 | U11 | End-to-end tests in the modules `swap::` and `xr::` with a clean folder for each run, HTTP control client, trace reader that drops the simulator's own notes, the audit rules, the velocity judgement as a plain function, unit tests for these, the start rule for every driver, Windows setup script, CI workflow (step 9) | `crates/oxivr-testgame/tests/e2e/main.rs`, `crates/oxivr-testgame/tests/e2e/control.rs`, `crates/oxivr-testgame/tests/e2e/trace.rs`, `ci/setup-windows.ps1`, `.github/workflows/ci.yml` | U4, U6, U7, U9, U10 |
-| U12 | README, deviations document, and in the behaviour doc the tracker correction and the new section 9 (step 10) | `README.md`, `docs/roznice-oxivr.md`, `docs/zachowanie-libovr.md` | U9, U11 |
+| U12 | README, deviations document, and in the behaviour doc the tracker correction and the new section 9 (step 10) | `README.md`, `docs/differences.md`, `docs/libovr-behaviour.md` | U9, U11 |
 
 U1 and U7 start at once. After U1, units U2 and U6 run at once. After U2, units U3, U4, U5 and U10 run at once. A unit that finds a missing dependency or `windows` feature reports it to the orchestrator instead of editing a manifest while other units run. No unit waits for the new XRMimic version; filling in `ci/xrmimic.json` is a later one-line change.

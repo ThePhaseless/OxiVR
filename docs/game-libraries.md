@@ -291,7 +291,7 @@ between were not checked [O]. OxiVR changes nothing about that check, so such a 
 
 ## 10. What Revive and Revived leave
 
-All of it is [O]. OxiVR reads it to offer the move, and section "Migrator" of `opis.md` says what it changes.
+All of it is [O]. OxiVR reads it to offer the move, and section "Migrator" of `project.md` says what it changes.
 
 | Trace | Where |
 |---|---|

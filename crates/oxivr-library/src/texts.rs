@@ -153,13 +153,13 @@ impl Problem {
                     "OxiVR nie może wejść do gry „{game}”. Nie pozwala na to sama gra albo program \
                      antywirusowy. OxiVR nie omija żadnych zabezpieczeń, więc na razie ta gra z \
                      nim nie działa. Jeśli jej okno jest otwarte, możesz je zamknąć. Więcej w \
-                     pliku gry-nieobslugiwane.md w folderze OxiVR."
+                     pliku unsupported-games.md w folderze OxiVR."
                 ),
                 format!(
                     "OxiVR cannot get into the game “{game}”. The game itself or an antivirus \
                      program does not allow it. OxiVR does not bypass any protection, so for now \
                      the game does not work with it. If the game's window is open, you can close \
-                     it. See the file gry-nieobslugiwane.md in the OxiVR folder."
+                     it. See the file unsupported-games.md in the OxiVR folder."
                 ),
             ),
             Self::Incomplete => (
@@ -479,7 +479,7 @@ mod tests {
                 assert!(
                     texts
                         .iter()
-                        .all(|text| text.contains("gry-nieobslugiwane.md"))
+                        .all(|text| text.contains("unsupported-games.md"))
                 );
             }
             assert!(!seen.contains(&texts), "{problem:?}");

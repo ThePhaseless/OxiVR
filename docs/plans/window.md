@@ -1,6 +1,6 @@
 # OxiVR: detailed plan for milestone 6b, the new window
 
-Binding source: `docs/opis.md`. Milestone 6 with the list view, the launcher and `--sync` is on `main`; its plan is `docs/plan-etap-6.md`. Facts about the OpenXR runtimes, their clients and Meta's libraries are in `docs/biblioteki-gier.md`.
+Binding source: `docs/project.md`. Milestone 6 with the list view, the launcher and `--sync` is on `main`; its plan is `docs/plans/milestone-6.md`. Facts about the OpenXR runtimes, their clients and Meta's libraries are in `docs/game-libraries.md`.
 
 The look follows a page that the owner approved. "The design" means that page. It is not part of this repo, so everything that matters is written here: the table of measures in 3.5 and the deviations in 1.3.
 
@@ -63,7 +63,7 @@ The look follows a page that the owner approved. "The design" means that page. I
 |---|---|
 | Card and title bar are dark also under light Windows while a game is open | Theme only per window (decision 2) |
 | Kill needs the second click, and Show appears, as soon as the starting game has shown a window, not only after the first picture | Such a game may be one that the player plays on the monitor (decision 11). A start without a window is still ended by one click |
-| Menu of a game: no icons beside Rename and Remove. Its submenu "Środowisko": no tooltip on cut names, no headset mark on the shared choice | `MenuItem` has only a text (decision 1). The shared name stands in the title bar |
+| Menu of a game: no icons beside Rename and Remove. Its submenu "Runtime": no tooltip on cut names, no headset mark on the shared choice | `MenuItem` has only a text (decision 1). The shared name stands in the title bar |
 | Four and more columns from a width of 1240 DIP on | The design has always three, and two up to 560. Ours has the same up to that width. In a maximised window three covers in a row would leave room for only one or two rows of games |
 | A broken runtime in the title bar shows the warning glyph, not the small dot | The owner asked for a warning icon |
 | Small motions left out: the plus does not turn on hover; play circle, arrow and badges fade but do not grow or slide; a new tile does not fade in and a removed one does not fade out; the card changes its height at once | A `Border` of reactor 0.101 animates opacity, scale and translation, so neither a turn nor a height. The fades are enough for circle, arrow and badges. For tiles the grid has a native add and remove transition, but the grid leaves the tree while a game is open, and it was not tried whether that transition then plays on every tile below the returning cover |
@@ -114,8 +114,8 @@ The look follows a page that the owner approved. "The design" means that page. I
 | `ci/windows-app-sdk/license.txt`, `ci/windows-app-sdk/NOTICE.txt` (new) | Microsoft's texts for the package, unchanged |
 | `.gitattributes` | The two texts keep their bytes; they have CRLF, and the file turns every text into LF today |
 | `ci/app-sdk.ps1` (new), `.github/workflows/ci.yml` | Check and trim of the runtime files, cache, package, pictures |
-| `docs/lista-zachowan.md` | The names of the tests; `tests/checklist.rs` fails for every listed test that does not exist |
-| `docs/plan-okno.md`, `docs/licencje.md` (new), `docs/opis.md`, `docs/biblioteki-gier.md`, `docs/gry-nieobslugiwane.md`, `docs/plan-etap-1.md`, `README.md`, `ci/XRMIMIC.md` | Documents |
+| `docs/test-coverage.md` | The names of the tests; `tests/checklist.rs` fails for every listed test that does not exist |
+| `docs/plans/window.md`, `docs/licenses.md` (new), `docs/project.md`, `docs/game-libraries.md`, `docs/unsupported-games.md`, `docs/plans/milestone-1.md`, `README.md`, `ci/XRMIMIC.md` | Documents |
 
 `sync.rs`, `steamvr.rs`, `openvr.rs`, `games.rs`, `manifest.rs`, `xr.rs`, `ci/setup-windows.ps1` and the job `graphics` stay as they are.
 
@@ -198,45 +198,45 @@ Tests:
 
 The drawing uses half steps: `target(done) = if done == 4 { 7 } else { 2 * done }`; `next(shown, target)` goes one up, or down at once. Circle `i` is filled from `2i + 1`, line `i` from `2i + 2`, and the ring is at `done` once `shown == 2 * done`. Test that nothing is ever drawn ahead of `done`.
 
-**`texts.rs`**: `Problem::code(self) -> i32` (10 and up, one each) and `Problem::from_code`. The words of the window, Polish / English:
+**`texts.rs`**: `Problem::code(self) -> i32` (10 and up, one each) and `Problem::from_code`. The words of the window (the Polish ones are in the code):
 
-| Label | Polish | English |
-|---|---|---|
-| Add | Dodaj grę | Add game |
-| Rename / Remove | Zmień nazwę / Usuń | Rename / Remove |
-| Play | Graj | Play |
-| PlayOn | Graj raz na… | Play once on… |
-| More | Więcej | More |
-| Runtime | Środowisko | Runtime |
-| Kill, KillGame | Zabij, Zabij grę | Kill, Kill the game |
-| Show | Pokaż | Show |
-| Retry, RetryOn | Ponów, Ponów na innym środowisku | Retry, Retry on another runtime |
-| Copy / LogFolder / Log | Kopiuj / Folder dziennika / Dziennik | Copy / Log folder / Log |
-| WindowsDefault | Domyślne w Windows | Default in Windows |
-| RuntimeBroken | To środowisko nie działa. Brakuje jego plików. | This runtime does not work. Its files are missing. |
-| NoRuntime | W Windows nie wybrano środowiska OpenXR. | No OpenXR runtime is chosen in Windows. |
-| HeadsetOn / HeadsetOut | Gogle podpięte / Gogle niepodpięte | Headset connected / Headset not connected |
-| RunsNow / StartsNow | Działa / Startuje | Running / Starting |
-| StepGame / StepHeadset | Gra / Gogle | Game / Headset |
-| StepDone / StepNow / StepWaits / StepFailed | Gotowe / Trwa / Czeka / Nie udało się | Done / In progress / Waiting / Failed |
-| MetaRunning / MetaStopped / MetaMissing | Meta działa / Meta jest zainstalowana, ale jej usługa nie działa / Meta nie jest zainstalowana | Meta is running / Meta is installed, but its service is not running / Meta is not installed |
-| NoLibOvr | Gra działa i nie poprosiła o LibOVR. | The game runs and has not asked for LibOVR. |
-| NoWindow | Gra nie ma okna na pulpicie. | The game has no window on the desktop. |
-| NotKilled | Windows nie pozwolił zakończyć gry. | Windows did not allow the game to be ended. |
-| Administrator | OxiVR działa jako administrator, więc gry pominą wybrane środowisko. Uruchom OxiVR zwykłym kliknięciem. | OxiVR runs as administrator, so games ignore the chosen runtime. Start OxiVR normally. |
-| SyncFailed | Nie udało się wpisać gier do biblioteki SteamVR. | The games could not be entered into SteamVR's library. |
+| Label | English |
+|---|---|
+| Add | Add game |
+| Rename / Remove | Rename / Remove |
+| Play | Play |
+| PlayOn | Play once on… |
+| More | More |
+| Runtime | Runtime |
+| Kill, KillGame | Kill, Kill the game |
+| Show | Show |
+| Retry, RetryOn | Retry, Retry on another runtime |
+| Copy / LogFolder / Log | Copy / Log folder / Log |
+| WindowsDefault | Default in Windows |
+| RuntimeBroken | This runtime does not work. Its files are missing. |
+| NoRuntime | No OpenXR runtime is chosen in Windows. |
+| HeadsetOn / HeadsetOut | Headset connected / Headset not connected |
+| RunsNow / StartsNow | Running / Starting |
+| StepGame / StepHeadset | Game / Headset |
+| StepDone / StepNow / StepWaits / StepFailed | Done / In progress / Waiting / Failed |
+| MetaRunning / MetaStopped / MetaMissing | Meta is running / Meta is installed, but its service is not running / Meta is not installed |
+| NoLibOvr | The game runs and has not asked for LibOVR. |
+| NoWindow | The game has no window on the desktop. |
+| NotKilled | Windows did not allow the game to be ended. |
+| Administrator | OxiVR runs as administrator, so games ignore the chosen runtime. Start OxiVR normally. |
+| SyncFailed | The games could not be entered into SteamVR's library. |
 
 `state_name` is the tooltip of the badge:
 
-| State | Polish | English |
-|---|---|---|
-| Ready | Gotowa | Ready |
-| Away | Dysk odłączony | Disk not connected |
-| Updating | W trakcie aktualizacji | Being updated |
-| FileMissing | Brak pliku programu | Program file missing |
-| Not64Bit | 32-bitowa, nieobsługiwana | 32-bit, not supported |
+| State | English |
+|---|---|
+| Ready | Ready |
+| Away | Disk not connected |
+| Updating | Being updated |
+| FileMissing | Program file missing |
+| Not64Bit | 32-bit, not supported |
 
-Plus `play_name(game)`: „{gra}, uruchom” / “{game}, start”, and `cut(name, 40)` with an ellipsis for the native menu.
+Plus `play_name(game)`: “{game}, start”, and `cut(name, 40)` with an ellipsis for the native menu.
 
 **`layout.rs`** (DIP, from the design):
 
@@ -402,16 +402,16 @@ The pale headset has half of the opacity. The dashed outline of the skeleton is 
 - the library has neither arrow keys for the grid nor a file dialog, so both are ours, the dialog in a thread of its own;
 - its transitions ignore Windows' setting for animations, so we read `SPI_GETCLIENTAREAANIMATION`.
 
-Order in one `Grid`, from below: shelf (margin top 48), `Canvas` with the cover, veil (an SVG gradient, stretched), card, `InfoBar`, `TitleBar` (Tall). Title bar: back button while a game is open, headset in accent as the left header, title, and on the right one subtle button with headset icon, name (max 200, ellipsis), warning when broken, chevron, and the list as its flyout. Its tooltip is the state of the headset, and its name for screen readers is „{środowisko}, {gogle}”; both leave the headset out while the icon is pale. A warning takes the place of the headset in both. While a game is open the button shows that game's runtime: `once` when it is set, else the stored choice. The list below it always holds the common choice, as in the design.
+Order in one `Grid`, from below: shelf (margin top 48), `Canvas` with the cover, veil (an SVG gradient, stretched), card, `InfoBar`, `TitleBar` (Tall). Title bar: back button while a game is open, headset in accent as the left header, title, and on the right one subtle button with headset icon, name (max 200, ellipsis), warning when broken, chevron, and the list as its flyout. Its tooltip is the state of the headset, and its name for screen readers is "{runtime}, {headset}"; both leave the headset out while the icon is pale. A warning takes the place of the headset in both. While a game is open the button shows that game's runtime: `once` when it is set, else the stored choice. The list below it always holds the common choice, as in the design.
 
 **`shelf.rs`**
 
 - A cell is a `Border` with pointer, focus and `.menu()` handlers. In it: the tile button (picture and name), play circle, arrow button, three dots, badge, pill, and while renaming a `TextBox` over the name. Hover sets the key on *entered* and *moved*, and clears it on *exited* only for the same key. Play circle, arrow and badge fade with `opacity_transition(150 ms)`. Hidden buttons are not hit by the pointer but take the keyboard focus, which shows them.
 - **Play circle and arrow exist only for a `Ready` game that does not run**, as in the design.
 - Badge, each with its tooltip and name: accent circle with headset and `RunsNow` when `start::plays(..)`, `ProgressRing` and `StartsNow` for any other running game, or the icon of the state with `state_name`. Pill: headset and runtime name when the stored choice differs from the common one.
-- Menu: `Środowisko: {name}` with the submenu (`shown` with the game's choice), separator, rename, and remove for added games.
+- Menu: `Runtime: {name}` with the submenu (`shown` with the game's choice), separator, rename, and remove for added games.
 - Rename: focus into the field, Enter or a lost focus saves, Esc gives up. F2 starts it, as today.
-- **Last cell: the skeleton** with the dashed outline, the plus and its own name, "Dodaj grę", below. (It had a bone there at first, but that looked as if something were loading.) While a game is added the outline and the plus go, a bone takes the place of the name, and **a light band runs over the picture and over the bone** (decision 18). Each of the two is a `Border` with a corner radius; in it an `Image` of the same size holds the SVG gradient. Its translation goes from minus one width to plus one width in 1.1 s. One timer drives it with two messages in turn: *run* (`translation_transition` 1.1 s, to the right end) and, when that time is over, *back* (transition `ZERO`, to the left end), 16 ms later *run* again. Outside of the `Border` the band is clipped, so the jump back is not seen. Without animations there is no band. The new tile gets the focus, which scrolls it into view.
+- **Last cell: the skeleton** with the dashed outline, the plus and its own name, "Add game", below. (It had a bone there at first, but that looked as if something were loading.) While a game is added the outline and the plus go, a bone takes the place of the name, and **a light band runs over the picture and over the bone** (decision 18). Each of the two is a `Border` with a corner radius; in it an `Image` of the same size holds the SVG gradient. Its translation goes from minus one width to plus one width in 1.1 s. One timer drives it with two messages in turn: *run* (`translation_transition` 1.1 s, to the right end) and, when that time is over, *back* (transition `ZERO`, to the left end), 16 ms later *run* again. Outside of the `Border` the band is clipped, so the jump back is not seen. Without animations there is no band. The new tile gets the focus, which scrolls it into view.
 - Click or Enter opens the game, and sends `Start(key, None)` unless `run.is_running()`. So a click on a game that runs, also on a blocked one whose process is still there, only opens its card, and a game whose start failed and that is gone starts anew on its stored choice. The arrow beside Play sends `Start(key, Some(runtime))`. A tile that is not `Ready` starts too; the launcher then names the reason.
 - `runtime_list(chosen, mark, starts)`: `Flyout::rich` with a `ScrollView` of subtle buttons, one for each of `runtimes::shown(all, chosen)`: name with ellipsis and tooltip, mark, warning, and a play icon on hover where a click starts. In the title bar the chosen runtime has the accent bar and the default of Windows has the Windows icon. In a list that starts a game the stored choice has a headset instead of the bar. Below it in the title bar: Meta with a check, or with a cross that is grey when the software is missing, a line, `Dziennik` with its icon. After a choice the button gets a new key and then the focus.
 
@@ -429,7 +429,7 @@ Order in one `Grid`, from below: shelf (margin top 48), `Canvas` with the cover,
 - After a kill the window goes back to the shelf when the worker reports `Idle`.
 - Every change of a step is also an `AutomationNotification` with name and state, and every icon has a tooltip and a name.
 
-**Clean-up:** `Add`, `Rename`, `Remove` and `state_name` get the texts of 3.1. What goes: the list view code, `state_lines`, `Facts`, `Runtime` and the `SteamVr` states of `texts.rs` with `system::steamvr` (the worker needs only `steamvr_runs`), `log_label`, `remove_question`, unused labels, `log_to_show`, `system::runtime`, unused `windows` features, and the tests that only checked these: `access_keys_are_unique`, `state_of_the_system`, `which_log`, `errors_in_a_log`, `text_for_the_log_field`. `docs/lista-zachowan.md` names their successors.
+**Clean-up:** `Add`, `Rename`, `Remove` and `state_name` get the texts of 3.1. What goes: the list view code, `state_lines`, `Facts`, `Runtime` and the `SteamVr` states of `texts.rs` with `system::steamvr` (the worker needs only `steamvr_runs`), `log_label`, `remove_question`, unused labels, `log_to_show`, `system::runtime`, unused `windows` features, and the tests that only checked these: `access_keys_are_unique`, `state_of_the_system`, `which_log`, `errors_in_a_log`, `text_for_the_log_field`. `docs/test-coverage.md` names their successors.
 
 ### 3.6 Test tools
 
@@ -446,7 +446,7 @@ Order in one `Grid`, from below: shelf (margin top 48), `Canvas` with the cover,
 
 | Test | Proves |
 |---|---|
-| `window::shelf` | Names, covers, badges with their words (`Dysk odłączony`), pill, skeleton; no arrow on a game whose disk is away; a second start shows this window; pictures in light and dark |
+| `window::shelf` | Names, covers, badges with their words (`Disk not connected`), pill, skeleton; no arrow on a game whose disk is away; a second start shows this window; pictures in light and dark |
 | `window::one_click_starts` | Click and Enter start; a game without LibOVR ends in "running" with Show and Kill; back and again |
 | `window::steps_of_a_game_that_loads_libovr` | `--reach library`: two steps done, ring at the third, whose name is the runtime's. The game has a window, so Show appears and the badge on the shelf is the one of a running game. The first click on Kill shows only its word and the game lives on. The test then closes the game's window: the game is `Idle`, without an error in the card |
 | `window::steps_without_the_launcher` | The same game started by `--game` outside of the window, then its launcher is killed: the window, also one opened afterwards, still shows two steps done; its end gives `Idle` |
@@ -473,7 +473,7 @@ Order in one `Grid`, from below: shelf (margin top 48), `Canvas` with the cover,
 
 **How `kill_that_windows_refuses` makes the refusal.** Different integrity levels are not enough: Windows lets a lower process end a higher one when the access list allows it. So the test sets the list itself. A helper in `window.rs` opens the game's process with `PROCESS_WRITE_DAC` and replaces its list by one entry that allows everyone (`WinWorldSid`) `PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION`. What a list does not name is denied, so `PROCESS_TERMINATE` is. The functions are `InitializeAcl`, `AddAccessAllowedAce`, `InitializeSecurityDescriptor`, `SetSecurityDescriptorDacl` and `SetKernelObjectSecurity`, all in the feature `Win32_Security` that is on already. The window comes from `--as-user` and has no debug privilege, so its `OpenProcess` is refused. Launcher and game run with `--as-user` like in the other tests. The test itself may hold the debug privilege from its shell, so it must not try the refusal on its own. The clean-up of the sandbox ends the game through its job and is not touched by the list.
 
-`library::state_display`, `library::window` and `library::keyboard` go; the others that use `App` get its new form. `failed_starts_are_shown` and all `swap::`, `xr::` and `graphics::` tests stay unchanged. `docs/lista-zachowan.md` has these names.
+`library::state_display`, `library::window` and `library::keyboard` go; the others that use `App` get its new form. `failed_starts_are_shown` and all `swap::`, `xr::` and `graphics::` tests stay unchanged. `docs/test-coverage.md` has these names.
 
 **The two texts of Microsoft** lie in `ci/windows-app-sdk/`, byte for byte as in the package `Microsoft.WindowsAppSDK.Runtime` 2.6.4. Their SHA-256 are `5b11e6347756e40fe0274bc08c97f89201b94f0d50181a09a00f1f4740840501` (`license.txt`) and `572b43d41dea717dae7dc5de69acb20a74df025e8f5a3c0aa6f7bca02615e23c` (`NOTICE.txt`). `.gitattributes` has `-text` for both, because they have CRLF and the rule there would change them. No step reads these texts from the cache of the setup crate.
 
@@ -502,15 +502,15 @@ CI, job `windows`:
    | `narrow-light` | The shelf in the narrowest window |
 
    An open game is always dark (1.3). The tests switch the theme in HKCU and broadcast `ImmersiveColorSet`, and turn animations off except in one test.
-5. Package: `ci/app-sdk.ps1 -Target target/debug -Package package`; also `docs/licencje.md`.
+5. Package: `ci/app-sdk.ps1 -Target target/debug -Package package`; also `docs/licenses.md`.
 
 ### 3.8 Documents
 
-- `docs/opis.md`: what the player sees, the choice of the runtime, the headset icon, the start without Meta's software, the new requirements.
-- `docs/biblioteki-gier.md`: runtimes in the registry, their clients, the question about the headset, the runtime of each kind of start, and how Meta's OpenXR library loads LibOVR.
-- `docs/gry-nieobslugiwane.md`: what the window shows for a game that ends too early.
-- `docs/licencje.md`: what in the package is not ours, and its terms. An update of the SDK replaces the list and both texts together; the window tests then prove that the short list is still enough.
-- `README.md`: use of the window, the package as a folder, build, tests, the checks for a person. `ci/XRMIMIC.md`: what the new tests use. `docs/plan-etap-1.md`: a row M6b.
+- `docs/project.md`: what the player sees, the choice of the runtime, the headset icon, the start without Meta's software, the new requirements.
+- `docs/game-libraries.md`: runtimes in the registry, their clients, the question about the headset, the runtime of each kind of start, and how Meta's OpenXR library loads LibOVR.
+- `docs/unsupported-games.md`: what the window shows for a game that ends too early.
+- `docs/licenses.md`: what in the package is not ours, and its terms. An update of the SDK replaces the list and both texts together; the window tests then prove that the short list is still enough.
+- `README.md`: use of the window, the package as a folder, build, tests, the checks for a person. `ci/XRMIMIC.md`: what the new tests use. `docs/plans/milestone-1.md`: a row M6b.
 
 ## 4. Verification
 
@@ -568,4 +568,4 @@ For a person with Windows 11: Mica, smooth growth, shimmer and beating cross, hi
 | U7 | 3.7 | U2 to U6 |
 | U8 | 3.8, written from the finished code and tests | U4 to U7 |
 
-U7 and U8 land in one push, because the package step copies `docs/licencje.md`.
+U7 and U8 land in one push, because the package step copies `docs/licenses.md`.

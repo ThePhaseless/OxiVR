@@ -1,27 +1,27 @@
-# Licencje
+# Licenses
 
-Kod OxiVR jest na licencji MIT, opisanej w pliku [LICENSE](https://github.com/ThePhaseless/OxiVR/blob/main/LICENSE). Instalator zawiera też cudze pliki i kod. Ten dokument mówi, co to jest i na jakich warunkach wolno tego używać.
+The code of OxiVR is under the MIT license, given in the file [LICENSE](https://github.com/ThePhaseless/OxiVR/blob/main/LICENSE). The installer also contains files and code of others. This document says what they are and on what terms they may be used.
 
-## Pliki Windows App SDK
+## Windows App SDK files
 
-**Te pliki nie są na licencji MIT.** Okno OxiVR używa kontrolek WinUI 3 firmy Microsoft. Instalator kładzie ich 34 pliki obok `oxivr.exe`, bez zmian. Pochodzą z pakietu NuGet `Microsoft.WindowsAppSDK.Runtime` 2.6.4, a ich pełną listę z sumami SHA-256 zawiera [files.txt](https://github.com/ThePhaseless/OxiVR/blob/main/ci/windows-app-sdk/files.txt).
+**These files are not under the MIT license.** The OxiVR window uses the WinUI 3 controls by Microsoft. The installer puts 34 of their files next to `oxivr.exe`, unchanged. They come from the NuGet package `Microsoft.WindowsAppSDK.Runtime` 2.6.4, and [files.txt](https://github.com/ThePhaseless/OxiVR/blob/main/ci/windows-app-sdk/files.txt) has the full list with SHA-256 sums.
 
-Obowiązują dla nich warunki Microsoftu. Po instalacji leżą obok `oxivr.exe` w folderze `Windows App SDK`:
+Microsoft's terms apply to them. After installation they are next to `oxivr.exe`, in the folder `Windows App SDK`:
 
-- `license.txt`: umowa licencyjna Windows App SDK;
-- `NOTICE.txt`: noty o cudzym kodzie w tych plikach.
+- `license.txt`: the license agreement of the Windows App SDK;
+- `NOTICE.txt`: notices about third-party code in these files.
 
-Oba teksty też należą do Microsoftu i nie są na licencji MIT. W repozytorium są w folderze `ci/windows-app-sdk`.
+Both texts also belong to Microsoft and are not under the MIT license. In the repository they are in the folder `ci/windows-app-sdk`.
 
-Kto używa OxiVR albo przekazuje dalej jego instalator lub zainstalowane pliki, musi przyjąć warunki, które chronią te pliki i Microsoft co najmniej tak jak `license.txt`. Zainstalowane pliki przekazuj razem z oboma tekstami; w instalatorze już są. OxiVR nie jest produktem Microsoftu i Microsoft go nie poleca.
+Anyone who uses OxiVR, or passes on its installer or the installed files, must accept terms that protect these files and Microsoft at least as much as `license.txt` does. Pass on the installed files together with both texts; the installer already contains them. OxiVR is not a Microsoft product and Microsoft does not endorse it.
 
-### Aktualizacja
+### Updating
 
-Nowa wersja Windows App SDK to jedna zmiana w trzech plikach z tego samego pakietu: `files.txt`, `license.txt` i `NOTICE.txt`. Lista jest krótsza niż to, co SDK kładzie obok programu. Czy nadal wystarcza, sprawdzają testy `window::` w GitHub Actions, które działają tylko na plikach z listy. Gdy brakuje im pliku, dopisz go do listy z sumą, po sprawdzeniu, czy licencja pozwala go rozpowszechniać.
+A new version of the Windows App SDK is one change to three files from the same package: `files.txt`, `license.txt` and `NOTICE.txt`. The list is shorter than what the SDK puts next to a program. The `window::` tests in GitHub Actions, which run only on the files from the list, check whether it is still enough. When they miss a file, add it to the list with its sum, after checking that the license allows distributing it.
 
-## Program ładujący OpenXR
+## OpenXR loader
 
-`openxr_loader.dll` to niezmieniony plik z wydania 1.1.65 [OpenXR SDK](https://github.com/KhronosGroup/OpenXR-SDK-Source) grupy Khronos. Jest na licencji Apache-2.0 albo MIT, do wyboru. OxiVR rozpowszechnia go na licencji MIT.
+`openxr_loader.dll` is an unchanged file from release 1.1.65 of the [OpenXR SDK](https://github.com/KhronosGroup/OpenXR-SDK-Source) by the Khronos Group. It is under the Apache-2.0 or the MIT license, at your choice. OxiVR distributes it under the MIT license.
 
 - Copyright (c) 2017-2026 The Khronos Group Inc.
 - Copyright (c) 2017-2019 Valve Corporation
@@ -29,39 +29,39 @@ Nowa wersja Windows App SDK to jedna zmiana w trzech plikach z tego samego pakie
 - Copyright (c) 2019-2021 Collabora, Ltd.
 - Copyright (c) 2016 Oculus VR, LLC
 
-Zawiera bibliotekę JsonCpp na licencji MIT:
+It contains the JsonCpp library under the MIT license:
 
 - Copyright (c) 2007-2010 Baptiste Lepilleur and The JsonCpp Authors
 
 ## Inno Setup
 
-Instalator `OxiVR-Setup.exe` i dezinstalator `unins000.exe` powstają w programie [Inno Setup](https://jrsoftware.org/isinfo.php) i zawierają jego kod. Wolno go używać do każdego celu, a noty w tych plikach muszą zostać. Całe warunki są w [licencji Inno Setup](https://jrsoftware.org/files/is/license.txt). Jasny i ciemny wygląd okien instalatora i dezinstalatora też pochodzi z Inno Setup. Nasza jest w nich tylko ikona.
+The installer `OxiVR-Setup.exe` and the uninstaller `unins000.exe` are made with [Inno Setup](https://jrsoftware.org/isinfo.php) and contain its code. It may be used for any purpose, and the notices in these files must stay. The full terms are in the [Inno Setup license](https://jrsoftware.org/files/is/license.txt). The light and dark look of the installer's and uninstaller's windows also comes from Inno Setup. Only the icon in them is ours.
 
 - Copyright (C) 1997-2026 Jordan Russell. All rights reserved.
 - Portions Copyright (C) 2000-2026 Martijn Laan. All rights reserved.
 
-## Biblioteki wbudowane w programy
+## Libraries built into the programs
 
-Programy OxiVR zawierają kod z tych bibliotek. Gdy licencji jest kilka do wyboru, OxiVR używa ich na licencji MIT.
+The programs of OxiVR contain code from these libraries. Where there is a choice of licenses, OxiVR uses them under the MIT license.
 
-| Biblioteka | Licencja | Prawa autorskie |
+| Library | License | Copyright |
 |---|---|---|
-| windows-reactor i pozostałe pakiety `windows-*` 0.101 | MIT albo Apache-2.0 | Copyright (c) Microsoft Corporation. |
+| windows-reactor and the other `windows-*` 0.101 packages | MIT or Apache-2.0 | Copyright (c) Microsoft Corporation. |
 | minhook 0.9 | MIT | Copyright (c) 2025 Jakobzs |
-| MinHook, wewnątrz pakietu minhook | BSD z dwoma warunkami | pełny tekst niżej |
-| ash 0.38 | MIT albo Apache-2.0 | Copyright (c) 2016 ASH |
-| openxr-sys 0.15 | MIT albo Apache-2.0 | Benjamin Saunders; definicje OpenXR: Copyright (c) 2017-2026 The Khronos Group Inc. |
-| serde_core, serde_json, itoa, zmij | MIT albo Apache-2.0, a zmij tylko MIT | Erick Tryzelaar i David Tolnay |
-| memchr | MIT albo Unlicense | Copyright (c) 2015 Andrew Gallant |
+| MinHook, inside the minhook package | BSD with two clauses | full text below |
+| ash 0.38 | MIT or Apache-2.0 | Copyright (c) 2016 ASH |
+| openxr-sys 0.15 | MIT or Apache-2.0 | Benjamin Saunders; OpenXR definitions: Copyright (c) 2017-2026 The Khronos Group Inc. |
+| serde_core, serde_json, itoa, zmij | MIT or Apache-2.0, zmij only MIT | Erick Tryzelaar and David Tolnay |
+| memchr | MIT or Unlicense | Copyright (c) 2015 Andrew Gallant |
 | tracing, tracing-core | MIT | Copyright (c) 2019 Tokio Contributors |
-| pin-project-lite | MIT albo Apache-2.0 | autorzy pin-project-lite |
-| log | MIT albo Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
-| libc | MIT albo Apache-2.0 | Copyright (c) The Rust Project Developers |
-| biblioteka standardowa Rusta | MIT albo Apache-2.0 | The Rust Project Contributors |
+| pin-project-lite | MIT or Apache-2.0 | the authors of pin-project-lite |
+| log | MIT or Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
+| libc | MIT or Apache-2.0 | Copyright (c) The Rust Project Developers |
+| the Rust standard library | MIT or Apache-2.0 | The Rust Project Contributors |
 
-## Tekst licencji MIT
+## Text of the MIT license
 
-Dotyczy OxiVR (Copyright (c) 2026 ThePhaseless) i wszystkiego, co jest wyżej oznaczone jako MIT:
+It applies to OxiVR (Copyright (c) 2026 ThePhaseless) and to everything marked as MIT above:
 
 ```text
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -83,7 +83,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Tekst licencji MinHook
+## Text of the MinHook license
 
 ```text
 MinHook - The Minimalistic API Hooking Library for x64/x86

@@ -1,6 +1,6 @@
 # OxiVR: detailed plan for milestone 6, game list, desktop window, SteamVR library
 
-Binding source: `docs/opis.md`. Facts about the Oculus libraries and SteamVR are in `docs/biblioteki-gier.md`, in our own words. M1-M5 are on `main` (`edd5d36`).
+Binding source: `docs/project.md`. Facts about the Oculus libraries and SteamVR are in `docs/game-libraries.md`, in our own words. M1-M5 are on `main` (`edd5d36`).
 
 Marks: [O] observed in files or strings, [D] documented, [3] measured by another project, [I] inferred, [U] unknown, [H] built or run on the Linux host while planning.
 
@@ -90,8 +90,8 @@ A is the smallest: one manifest line replaces B's rewrite and C's extra process.
 | `crates/oxivr-testgame/tests/e2e/main.rs` | `mod library; mod screen;`, more files in `no_vc_runtime_needed`, a comment in `follows_children`, a folder helper |
 | `crates/oxivr-testgame/tests/e2e/library.rs`, `crates/oxivr-testgame/tests/e2e/screen.rs` | New end-to-end tests and the UI Automation helper |
 | `.github/workflows/ci.yml` | Test step, package folder, screenshot artifact |
-| `docs/plan-etap-6.md`, `docs/biblioteki-gier.md`, `docs/gry-nieobslugiwane.md` | This plan, the facts, the public list |
-| `docs/opis.md`, `docs/plan-etap-1.md`, `docs/lista-zachowan.md`, `docs/roznice-oxivr.md`, `README.md` | Corrections, tests, instructions |
+| `docs/plans/milestone-6.md`, `docs/game-libraries.md`, `docs/unsupported-games.md` | This plan, the facts, the public list |
+| `docs/project.md`, `docs/plans/milestone-1.md`, `docs/test-coverage.md`, `docs/differences.md`, `README.md` | Corrections, tests, instructions |
 
 `ci/setup-windows.ps1` needs no change: it already sets `Base` in the 32-bit view of HKLM to `target\debug\e2e\Oculus\`. The crate `oxivr-testloader` stays as it is.
 
@@ -179,7 +179,7 @@ pub fn volume_and_rest(path: &str) -> Option<(String, &str)>;
 
 - `pub enum Language { Polish, English }` with `pub fn of(id: u16) -> Self` (primary language `0x15` is Polish) and `fn pick`.
 - `pub enum Problem { NotListed, Away, Updating, FileMissing, Not64Bit, NotAProgram, NeedsAdministrator, Blocked, Incomplete, Windows, Running }` with `pub fn text(&self, game: &str, language) -> String`. Two or three short sentences each: what happened, what the player can do.
-  - `Blocked` must be true for both places of decision 7: OxiVR could not get into the game; the game itself or an antivirus program does not allow it; OxiVR bypasses no protection, so for now the game does not work with it; if its window is open, it can be closed. It names `gry-nieobslugiwane.md` beside the program.
+  - `Blocked` must be true for both places of decision 7: OxiVR could not get into the game; the game itself or an antivirus program does not allow it; OxiVR bypasses no protection, so for now the game does not work with it; if its window is open, it can be closed. It names `unsupported-games.md` beside the program.
   - `Running` says that the game is already starting or running.
 - `Facts { steamvr: SteamVr { Missing, Stopped, Running }, runtime: Runtime { None, SteamVr, Other(String) }, meta: Meta { Missing, Stopped, Running }, sync: Sync { Done, Waiting, Failed } }` and `pub fn state_lines(&Facts, Language) -> [String; 3]`. SteamVR stopped: "installed, not running", and that the list there is refreshed at its next start. SteamVR running with `Waiting`: OxiVR is still connecting to it, the games appear after that. `Failed`: the games could not be entered, the reason is in the log below. Meta stopped: "the game may refuse to start". Never call that a fault.
 - State names for the list, all labels of the window, and the texts for the empty list, the file dialog and the message boxes.
@@ -355,16 +355,16 @@ In the job `windows`, after the swap tests:
 
 1. `cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 library::`
 2. With `if: always()`: turn `target/debug/e2e/runs/window/window.bmp` into a PNG with `System.Drawing` when it exists, and upload it as the artifact `window`.
-3. Package: make the folder `package` with `oxivr-app.exe` as `oxivr.exe`, `oxivr-launch.exe`, `oxivr.dll`, `openxr_loader.dll`, `oxivr-testgame.exe` and `docs/gry-nieobslugiwane.md`; upload that folder as the artifact `oxivr`.
+3. Package: make the folder `package` with `oxivr-app.exe` as `oxivr.exe`, `oxivr-launch.exe`, `oxivr.dll`, `openxr_loader.dll`, `oxivr-testgame.exe` and `docs/unsupported-games.md`; upload that folder as the artifact `oxivr`.
 
 The job `graphics` and the artifact `e2e-programs` stay as they are.
 
 ### 3.11 Documents
 
-- `docs/plan-etap-6.md`: this plan, with section 7 for M7.
-- `docs/biblioteki-gier.md` (English, like `zachowanie-libovr.md`): registry, folders, manifest fields, what Meta's app changes and in which order, locking, covers, SteamVR manifest and app keys, with the marks. No location of private files, no code of others.
-- `docs/gry-nieobslugiwane.md` (Polish): what the list is for, the empty table (game, version, what happens, date, proof), and the rule. A game gets on it when it does not start or closes itself with OxiVR on two machines, starts with Meta's own software, and the log shows that OxiVR could not enter or that the game ended right after it. The game's own message counts as proof. OxiVR never bypasses a protection. The program does not read this list. A game leaves it when a new version works.
-- `docs/opis.md`, plainly:
+- `docs/plans/milestone-6.md`: this plan, with section 7 for M7.
+- `docs/game-libraries.md` (English, like `libovr-behaviour.md`): registry, folders, manifest fields, what Meta's app changes and in which order, locking, covers, SteamVR manifest and app keys, with the marks. No location of private files, no code of others.
+- `docs/unsupported-games.md`: what the list is for, the empty table (game, version, what happens, date, proof), and the rule. A game gets on it when it does not start or closes itself with OxiVR on two machines, starts with Meta's own software, and the log shows that OxiVR could not enter or that the game ended right after it. The game's own message counts as proof. OxiVR never bypasses a protection. The program does not read this list. A game leaves it when a new version works.
+- `docs/project.md`, plainly:
   1. Meta stores no title for store games in files we may read, so some names are odd and the player can change them.
   2. SteamVR shows no cover for such entries on the Steam Frame, as another project measured; we cannot change that.
   3. A hidden SteamVR entry runs OxiVR for a moment at each SteamVR start. The window must be opened once while SteamVR runs; changes show at the latest after the next SteamVR start.
@@ -373,14 +373,14 @@ The job `graphics` and the artifact `e2e-programs` stay as they are.
   6. "One copy" holds for starts through OxiVR, not for the Meta app or Explorer.
   7. The list of unsupported games is a document; the message appears when the swap fails, also when a starter program came first. In that case the game may run without the swap.
   8. After quitting a game started from the SteamVR library, SteamVR may close.
-- `docs/plan-etap-1.md`, row M6: replace "without `oxivr.dll` in its process" by "in which the swap does nothing".
-- `docs/lista-zachowan.md`: a section on the game list, the start and SteamVR that names the tests above and the pure ones; adjust its title sentence. `every_behaviour_names_its_tests` checks the names.
-- `docs/roznice-oxivr.md`: "Stan: etap 6" and the link; no new difference.
-- `README.md`: stage 6 of 8; the new crates; "Jak używać" in short steps (unpack to a folder that stays, start SteamVR, open `oxivr.exe`, check the state, start; add, rename, where the log is); the development name `oxivr-app.exe`; the console window on Windows older than 24H2; "Próba listy gier" with the list from section 4; the new documents. In "Uruchamianie gry" two texts become wrong and are replaced:
+- `docs/plans/milestone-1.md`, row M6: replace "without `oxivr.dll` in its process" by "in which the swap does nothing".
+- `docs/test-coverage.md`: a section on the game list, the start and SteamVR that names the tests above and the pure ones; adjust its title sentence. `every_behaviour_names_its_tests` checks the names.
+- `docs/differences.md`: "State: milestone 6" and the link; no new difference.
+- `README.md`: stage 6 of 8; the new crates; "Using OxiVR" in short steps (unpack to a folder that stays, start SteamVR, open `oxivr.exe`, check the state, start; add, rename, where the log is); the development name `oxivr-app.exe`; the console window on Windows older than 24H2; "Game list trial" with the list from section 4; the new documents. In "Starting a game" two texts become wrong and are replaced:
   - `oxivr-launch.exe` waits for the programs from the game's folder, no longer for every program with OxiVR;
   - the browser line: a program from another folder, such as a browser, keeps neither the launcher waiting nor a new start of the game from working.
 
-  Run the humanizer over Polish prose.
+  Run the humanizer over the prose.
 
 ## 4. Verification
 
@@ -396,7 +396,7 @@ The Linux host cannot run Windows programs, so code that is only for Windows is 
 
 In GitHub Actions: `linux`, `windows` with `swap::`, `library::` and `xr::`, and the three `graphics` jobs are green. Look at the artifact `window`: nothing cut off, covers there, text readable.
 
-| Defect kind of the old program | Test |
+| Case | Test |
 |---|---|
 | Stale entry after a move or update; library id or exe frozen in SteamVR's entry | `follows_the_disk`, `finds_games_and_registers` |
 | The same game twice; overlapping scans | pure scan tests, `one_running_copy` |
@@ -469,13 +469,13 @@ For a person with Windows and a headset, package `oxivr`:
 - dependsOn: U1
 
 ### U7: end-to-end tests and CI
-- goal: sections 3.9 and 3.10. The package step copies `docs/gry-nieobslugiwane.md` from U8; both land in the same push.
+- goal: sections 3.9 and 3.10. The package step copies `docs/unsupported-games.md` from U8; both land in the same push.
 - files: `crates/oxivr-testgame/tests/e2e/main.rs`, `crates/oxivr-testgame/tests/e2e/library.rs`, `crates/oxivr-testgame/tests/e2e/screen.rs`, `.github/workflows/ci.yml`
 - dependsOn: U4, U5, U6
 
 ### U8: documents
 - goal: section 3.11; `cargo test -p oxivr-testgame --test checklist` passes with the new names.
-- files: `docs/plan-etap-6.md`, `docs/biblioteki-gier.md`, `docs/gry-nieobslugiwane.md`, `docs/opis.md`, `docs/plan-etap-1.md`, `docs/lista-zachowan.md`, `docs/roznice-oxivr.md`, `README.md`
+- files: `docs/plans/milestone-6.md`, `docs/game-libraries.md`, `docs/unsupported-games.md`, `docs/project.md`, `docs/plans/milestone-1.md`, `docs/test-coverage.md`, `docs/differences.md`, `README.md`
 - dependsOn: U7
 
 ## 7. For M7: what must be undone

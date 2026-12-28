@@ -1,6 +1,6 @@
 # OxiVR: detailed plan for milestone 2, the complete Direct3D 11 picture
 
-Binding source: `docs/opis.md`. Reference: Meta's runtime 210. "The behaviour doc" is `docs/zachowanie-libovr.md`, "the deviation list" is `docs/roznice-oxivr.md`. M1 is done and the pinned XRMimic is on `main` (`5c88d09`). This plan starts there.
+Binding source: `docs/project.md`. Reference: Meta's runtime 210. "The behaviour doc" is `docs/libovr-behaviour.md`, "the deviation list" is `docs/differences.md`. M1 is done and the pinned XRMimic is on `main` (`5c88d09`). This plan starts there.
 
 Marks: [O] read in Meta's machine code, [I] inferred, [U] unknown.
 
@@ -138,9 +138,9 @@ Four more decisions:
 | `crates/oxivr-testgame/src/libovr.rs`, `d3d11.rs`, `checks.rs` | New calls, larger layer memory, picture read-back; M1 checks that hold old assumptions |
 | `crates/oxivr-testgame/src/picture.rs`, `stencil.rs`, `room.rs` (new), `scene.rs`, `main.rs` | Automatic picture suite, stencil checks, the room, options |
 | `crates/oxivr-testgame/tests/e2e/main.rs` | Tests `picture`, `picture_minor_24`, `room`; judge for expected points |
-| `docs/zachowanie-libovr.md`, `docs/roznice-oxivr.md`, `docs/opis.md`, `docs/plan-etap-2.md` (new), `README.md`, `ci/XRMIMIC.md` | See step 9 |
+| `docs/libovr-behaviour.md`, `docs/differences.md`, `docs/project.md`, `docs/plans/milestone-2.md` (new), `README.md`, `ci/XRMIMIC.md` | See step 9 |
 
-Unchanged: `Cargo.toml`, `Cargo.lock`, `.github/workflows/ci.yml` (the filters `xr::` and `cargo test --workspace` already reach every new test), `ci/xrmimic.json` (a new pinned version is a separate change, see section 4), `docs/eksporty-libovr.txt`.
+Unchanged: `Cargo.toml`, `Cargo.lock`, `.github/workflows/ci.yml` (the filters `xr::` and `cargo test --workspace` already reach every new test), `ci/xrmimic.json` (a new pinned version is a separate change, see section 4), `docs/libovr-exports.txt`.
 
 ## 3. Steps
 
@@ -537,12 +537,12 @@ A live desktop window was considered and left out: the pixel checks cover the co
 **U13, e2e.** `xr::picture` and `xr::picture_minor_24` run the suite with `extensions=XR_KHR_visibility_mask`; for minor 64 the hidden area is above 0.05 and its centre lies right of the middle for the left eye and left of it for the right eye. `xr::room` starts the suite with the driver, waits for frames, takes `/v1/capture/eyes`, closes the headset and compares the picture with the sample. All three demand a clean trace, and every shown `xrEndFrame` has exactly one projection layer with two views. `judge::points` gets unit tests with a made-up picture.
 
 **U14, documents.**
-- `zachowanie-libovr.md`: sections 0.1 above in its style with the marks and addresses, as a new section 10; correct sections 6 (layers, zero viewport, FOV stencil), 8 and 9 where they say "unknown" or differ.
-- `roznice-oxivr.md` (Polish): state "etap 2". Remove the rows that are gone: mirror and stencil, unknown formats, BC and cube, AutoGenerateMips, arrays, second device, samples below 1, unsupported layer types, unused depth, HighQuality, unused `ovrViewScaleDesc`, viewport rule, `ovr_IsExtensionSupported`. The row about -6001 says that only a static image gives it. The count of unsupported functions becomes 55. `DepthRequested` becomes "oryginał nieznany". New rows, "stała" unless noted: all layers become one picture, so late frames move panels by rotation only; PostDistortion gives the flat picture; the system options of the mirror show nothing extra; Direct is shown undistorted; ProtectedContent always -6005; types 9 and 12 -1005 and undocumented flags ignored; wrong texture kind in a layer shows nothing (oryginał nieznany); depth is read without smoothing; cylinder with bottom-left and a partial viewport follows the common rule; several multires layers all work; stencil shapes come from the runtime's mask and the rectangle is our own calculation; a failed mirror creation does not hold the device.
-- **`opis.md`: an edit to the binding document, which the orchestrator reports to the owner.** Reason: runtime 210 was read, and it draws nothing for an empty size, so the present text contradicts the reference that `opis.md` itself names. Two places, nothing else: (1) the row about Defense Grid 2 (line 84): solution "tak jak oryginał: pusty rozmiar niczego nie pokazuje, a dziennik to zapisuje", cause "nieustalona"; (2) the first point of "Ryzyka" (line 149): "obraz o zerowym rozmiarze" leaves the list of things that only real hardware can show.
-- `README.md` (Polish): state, commands for `--suite picture` and `--room`, what to look at; the sentence about the allowed `needs_human` goes away. The sentence about the two tests that wait for XRMimic stays while R2 and R5 are missing.
+- `libovr-behaviour.md`: sections 0.1 above in its style with the marks and addresses, as a new section 10; correct sections 6 (layers, zero viewport, FOV stencil), 8 and 9 where they say "unknown" or differ.
+- `differences.md`: state "milestone 2". Remove the rows that are gone: mirror and stencil, unknown formats, BC and cube, AutoGenerateMips, arrays, second device, samples below 1, unsupported layer types, unused depth, HighQuality, unused `ovrViewScaleDesc`, viewport rule, `ovr_IsExtensionSupported`. The row about -6001 says that only a static image gives it. The count of unsupported functions becomes 55. `DepthRequested` becomes "original unknown". New rows, "permanent" unless noted: all layers become one picture, so late frames move panels by rotation only; PostDistortion gives the flat picture; the system options of the mirror show nothing extra; Direct is shown undistorted; ProtectedContent always -6005; types 9 and 12 -1005 and undocumented flags ignored; wrong texture kind in a layer shows nothing (original unknown); depth is read without smoothing; cylinder with bottom-left and a partial viewport follows the common rule; several multires layers all work; stencil shapes come from the runtime's mask and the rectangle is our own calculation; a failed mirror creation does not hold the device.
+- **`project.md`: an edit to the binding document, which the orchestrator reports to the owner.** Reason: runtime 210 was read, and it draws nothing for an empty size, so the present text contradicts the reference that `project.md` itself names. Two places, nothing else: (1) the row about Defense Grid 2 (line 84): solution "like the original: an empty size shows nothing, and the log records it", cause "not established"; (2) the first point of "Risks" (line 149): "a picture of zero size" leaves the list of things that only real hardware can show.
+- `README.md`: state, commands for `--suite picture` and `--room`, what to look at; the sentence about the allowed `needs_human` goes away. The sentence about the two tests that wait for XRMimic stays while R2 and R5 are missing.
 - `ci/XRMIMIC.md`: `XR_KHR_visibility_mask` joins "What must stay as it is". The row about exact swapchain formats now says that the render-target views of our output name the format. **M2 adds no requirement for XRMimic**; R2 and R5 stay open M1 requirements.
-- `plan-etap-2.md`: this plan.
+- `plans/milestone-2.md`: this plan.
 
 ### Assumptions
 - A1. The depth conversion multiplies by `HmdSpaceToWorldScaleInMeters`; the header describes it that way, the code was not followed to the end.
@@ -622,7 +622,7 @@ Every unit follows the test-first order of step 0, keeps the file's conventions 
 | U11 | Suite `picture` and the stencil group, also called from `core`, with the mirror wrapper, `end_with`, read-back and upload that they need (step 9) | `crates/oxivr-testgame/src/picture.rs`, `crates/oxivr-testgame/src/stencil.rs`, `crates/oxivr-testgame/src/libovr.rs`, `crates/oxivr-testgame/src/d3d11.rs`, `crates/oxivr-testgame/src/checks.rs`, `crates/oxivr-testgame/src/main.rs` | U10 |
 | U12 | The room for a person and for the driver (step 9) | `crates/oxivr-testgame/src/room.rs`, `crates/oxivr-testgame/src/scene.rs`, `crates/oxivr-testgame/src/checks.rs`, `crates/oxivr-testgame/src/main.rs` | U11 |
 | U13 | End-to-end tests `picture`, `picture_minor_24`, `room` and the judge for points (step 9) | `crates/oxivr-testgame/tests/e2e/main.rs` | U12 |
-| U14 | Documents (step 9), including the reported edit to `docs/opis.md` | `docs/zachowanie-libovr.md`, `docs/roznice-oxivr.md`, `docs/opis.md`, `docs/plan-etap-2.md`, `README.md`, `ci/XRMIMIC.md` | none |
+| U14 | Documents (step 9), including the reported edit to `docs/project.md` | `docs/libovr-behaviour.md`, `docs/differences.md`, `docs/project.md`, `docs/plans/milestone-2.md`, `README.md`, `ci/XRMIMIC.md` | none |
 
 Order of work: U1 and U14 start at once; then U2, U3, U5 and U10; then U4 and U11; then U6 and U12; then U7 and U13; then U8; then U9. The new e2e tests can only be green when all of U1-U13 are in, so the first push comes after U13 and U9.
 
@@ -631,7 +631,7 @@ Order of work: U1 and U14 start at once; then U2, U3, U5 and U10; then U4 and U1
 These override the text above where they differ.
 
 1. **U7, eye offsets.** The offsets are settled before `with_link` is entered: the view scale after `clean_pose`, else `session.eye_poses()`. The body gets them as a finished value. `eye_poses` calls `with_link` itself, and nested read locks are not allowed.
-2. **U14, head-locked panels.** `docs/roznice-oxivr.md` gets one more row marked "stała": a head-locked layer beside other layers follows the head only at the game's frame rate, so it can shake when frames are late; frames with only head-locked layers are not affected. The sentence above the table of missing functions ("Pierwsze cztery wiersze tabeli mówią, które to są") is corrected together with the count of 55.
+2. **U14, head-locked panels.** `docs/differences.md` gets one more row marked "permanent": a head-locked layer beside other layers follows the head only at the game's frame rate, so it can shake when frames are late; frames with only head-locked layers are not affected. The sentence above the table of missing functions ("The first four rows of the table say which ones") is corrected together with the count of 55.
 3. **U6 and U11, bound textures.** The WARP state test and the `state` group keep the just committed colour texture bound as render target and the committed depth texture bound as depth target during EndFrame. They check the pixels of the picture and that both bindings are the same afterwards.
 4. **U6, HighQuality.** One more WARP test: a quad seen at a steep angle, with a different colour in each mip level, gives a different pixel with `high_quality` than without it.
 5. **U11 and U12, report keys.** `crates/oxivr-testgame/src/report.rs` belongs to the files of both units. Its head comment describes the new samples `stencil` (U11) and `room` (U12).

@@ -217,7 +217,7 @@ impl Computer {
     fn install_older(&self, arguments: &[&str]) {
         assert_eq!(self.install_silently(&older_setup(), arguments), 0);
         assert_eq!(entry("DisplayVersion").as_deref(), Some("0.0.1"));
-        assert!(read(&programs(), "gry-nieobslugiwane.md").starts_with("An older list."));
+        assert!(read(&programs(), "unsupported-games.md").starts_with("An older list."));
         assert!(installed("dropped.txt").is_file());
     }
 

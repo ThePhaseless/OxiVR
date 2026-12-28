@@ -1297,7 +1297,7 @@ mod tests {
 
     #[test]
     fn every_function_type_names_an_export() {
-        let exports: BTreeSet<String> = include_str!("../../../docs/eksporty-libovr.txt")
+        let exports: BTreeSet<String> = include_str!("../../../docs/libovr-exports.txt")
             .lines()
             .map(|name| name.trim().replacen("ovr", "Fn", 1).replace('_', ""))
             .collect();

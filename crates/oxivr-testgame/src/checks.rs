@@ -158,7 +158,7 @@ fn load(library: &Library, r: &mut Report) -> Outcome {
     r.check("another event is not there", ok, "an error", unknown);
 
     let api = library.api;
-    let names = include_str!("../../../docs/eksporty-libovr.txt");
+    let names = include_str!("../../../docs/libovr-exports.txt");
     // `libovr::open` has already found every name of this list.
     r.equal("number of functions", 129, names.lines().count());
 

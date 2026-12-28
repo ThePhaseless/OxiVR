@@ -307,7 +307,7 @@ pub fn load(options: &Options, report: &mut Report) -> Result<Library, (OvrResul
         json!({ "path": path, "version": null, "asked": asked_path }),
     );
 
-    let missing: Vec<&str> = include_str!("../../../docs/eksporty-libovr.txt")
+    let missing: Vec<&str> = include_str!("../../../docs/libovr-exports.txt")
         .lines()
         .filter(|name| {
             let name = CString::new(*name).unwrap_or_default();

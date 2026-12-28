@@ -27,7 +27,7 @@ $Out = (New-Item -ItemType Directory -Force $Out).FullName
 $package = (New-Item -ItemType Directory "$Out-package").FullName
 Copy-Item "$Target/oxivr-app.exe" "$package/oxivr.exe"
 Copy-Item "$Target/oxivr-launch.exe", "$Target/oxivr.dll", "$Target/openxr_loader.dll",
-    "$Target/oxivr-testgame.exe", "$root/crates/oxivr-app/oxivr.ico", "$root/docs/gry-nieobslugiwane.md", "$root/docs/licencje.md" $package
+    "$Target/oxivr-testgame.exe", "$root/crates/oxivr-app/oxivr.ico", "$root/docs/unsupported-games.md", "$root/docs/licenses.md" $package
 & (Join-Path $PSScriptRoot 'app-sdk.ps1') -Target $Target -Package $package
 Build-Installer $package $version $Out
 
@@ -36,7 +36,7 @@ if ($Older) {
     $old = "$Older-package"
     if (Test-Path $old) { throw "$old exists already" }
     Copy-Item -Recurse $package $old
-    Set-Content "$old/gry-nieobslugiwane.md" 'An older list.'
+    Set-Content "$old/unsupported-games.md" 'An older list.'
     Set-Content "$old/dropped.txt" 'Only this version has this file.'
     # Windows ignores a byte behind the end of a program.
     Add-Content "$old/oxivr.exe", "$old/oxivr-launch.exe", "$old/oxivr.dll" -Value ([byte]0) -AsByteStream

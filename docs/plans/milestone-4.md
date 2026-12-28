@@ -1,6 +1,6 @@
 # OxiVR: detailed plan for milestone 4, Direct3D 12, OpenGL and Vulkan games
 
-Binding source: `docs/opis.md`. Reference: Meta's runtime 210. "The behaviour doc" is `docs/zachowanie-libovr.md`, "the deviation list" is `docs/roznice-oxivr.md`. M1-M3 are on `main` (`84fe159`); this plan starts there.
+Binding source: `docs/project.md`. Reference: Meta's runtime 210. "The behaviour doc" is `docs/libovr-behaviour.md`, "the deviation list" is `docs/differences.md`. M1-M3 are on `main` (`84fe159`); this plan starts there.
 
 Marks: [O] read in Meta's machine code, [S] read in the public SDK headers or samples, [I] inferred, [U] unknown, [M] measured by a throwaway probe on GitHub Actions, [H] run or read on the Linux host while planning.
 
@@ -228,9 +228,9 @@ Every suite talks to a small trait `Gpu` instead of D3D11. Four choices keep it 
 | `crates/oxivr-testgame/src/d3d12.rs`, `opengl.rs`, `vulkan.rs` (new) | The game in each API with its own checks |
 | `crates/oxivr-testgame/tests/e2e/main.rs`, `trace.rs` | Module `graphics` with 11 runs, which also judge the log; the game session is the last one |
 | `.github/workflows/ci.yml`, `ci/setup-windows.ps1` | Job `graphics` with three parts; Mesa and the Vulkan loader, pinned |
-| `docs/plan-etap-4.md` (new), `docs/zachowanie-libovr.md`, `docs/roznice-oxivr.md`, `README.md`, `ci/XRMIMIC.md` | See step 11 |
+| `docs/plans/milestone-4.md` (new), `docs/libovr-behaviour.md`, `docs/differences.md`, `README.md`, `ci/XRMIMIC.md` | See step 11 |
 
-`docs/eksporty-libovr.txt`, `ci/check-exports.sh`, `ci/xrmimic.json` and the package for people stay as they are.
+`docs/libovr-exports.txt`, `ci/check-exports.sh`, `ci/xrmimic.json` and the package for people stay as they are.
 
 ## 3. Steps
 
@@ -992,13 +992,13 @@ A run that finds no test ends with success, so the step also fails when the outp
 
 ### Step 11. Documents (U11)
 
-- **`docs/plan-etap-4.md`**: this plan.
-- **`docs/zachowanie-libovr.md`** (English): new section 12 with 0.1 in our own words and its marks. Corrections in place: section 9, texture type 3 and 4 give -1025 before the session check, only other types -1005; section 10, what identifies the device in each API, and that depth is also copied for D24S8 and D32S8 on every card.
-- **`docs/roznice-oxivr.md`** (Polish): state "etap 4". The first table: **9** functions give -1009. Wrong until now: two of the 16 "OpenGL and Vulkan" functions, `ovr_EnumerateInstanceExtensionProperties` and `ovr_GetInstanceProcAddr`, give -1009 in the original too, so they are no difference. The row marked M4 goes away, and so does M4 in the list of milestones. New rows, all "stała" unless noted:
+- **`docs/plans/milestone-4.md`**: this plan.
+- **`docs/libovr-behaviour.md`** (English): new section 12 with 0.1 in our own words and its marks. Corrections in place: section 9, texture type 3 and 4 give -1025 before the session check, only other types -1005; section 10, what identifies the device in each API, and that depth is also copied for D24S8 and D32S8 on every card.
+- **`docs/differences.md`**: state "milestone 4". The first table: **9** functions give -1009. Wrong until now: two of the 16 "OpenGL and Vulkan" functions, `ovr_EnumerateInstanceExtensionProperties` and `ovr_GetInstanceProcAddr`, give -1009 in the original too, so they are no difference. The row marked M4 goes away, and so does M4 in the list of milestones. New rows, all "permanent" unless noted:
   - Pictures of D3D12, OpenGL and Vulkan games are copied once per frame on the card into textures of our own; the original lets the game draw into its textures directly.
   - OpenGL and Vulkan textures that the driver cannot share, one of them or all: the picture goes through memory, slower. The original refuses such a game.
   - The first use of OpenGL or Vulkan checks once whether the shared fence works; with a broken driver this takes up to 5 s.
-  - An error while the picture is copied into the mirror texture of a D3D12, OpenGL or Vulkan game does not fail the frame: the headset has its picture, the mirror keeps the last one, and the error is in the log ("oryginał nieznany").
+  - An error while the picture is copied into the mirror texture of a D3D12, OpenGL or Vulkan game does not fail the frame: the headset has its picture, the mirror keeps the last one, and the error is in the log ("original unknown").
   - Vulkan game on another card than the headset: works through memory or not at all, depending on the driver; the original gives -1009 or -1015.
   - OpenGL without a current context: -3000, or skipped cleanup; the original closes the game.
   - The state of OpenGL is always restored; the original leaves it changed on AMD.
@@ -1006,8 +1006,8 @@ A run that finds no test ends with success, so the step also fails when the outp
   - Vulkan cube textures allow cube views; the original forgets the flag.
   - The buffer function of another API gives -1005; the original closes the game or gives a texture that the game cannot use.
   - `ovr_SetSynchronizationQueueVk` before `ovr_GetSessionPhysicalDeviceVk` is accepted; the original closes the game.
-  - MSAA depth: one sample is shown ("oryginał nieznany").
-- **`README.md`** (Polish): state "etap 4 z 8", what works, what was not seen on a real card. A section "Próba bibliotek graficznych na prawdziwej karcie", about 15 minutes, for `d3d12`, `opengl` and `vulkan`, each with two one-line commands: `.\oxivr-launch.exe .\oxivr-testgame.exe --auto --suite picture --graphics d3d12 --report d3d12.json` with the headset lying still, and `.\oxivr-launch.exe .\oxivr-testgame.exe --room --graphics d3d12`.
+  - MSAA depth: one sample is shown ("original unknown").
+- **`README.md`**: state "milestone 4 of 8", what works, what was not seen on a real card. A section "Graphics API trial", about 15 minutes, for `d3d12`, `opengl` and `vulkan`, each with two one-line commands: `.\oxivr-launch.exe .\oxivr-testgame.exe --auto --suite picture --graphics d3d12 --report d3d12.json` with the headset lying still, and `.\oxivr-launch.exe .\oxivr-testgame.exe --room --graphics d3d12`.
   - What to look at: the room looks as with D3D11, nothing flickers, tears, lags or shows coloured blocks, `mirror.bmp` is upright.
   - What to note: the GPU time of the SteamVR frame graph for `--graphics d3d11` and each other API.
   - Which line to look for in the newest log of the logs folder, for `opengl` and `vulkan`. Good: `OpenGL shares textures with Direct3D 11` (or `Vulkan shares ...`) and no line with `goes through memory`. Slower, and worth a report: `... cannot share a texture (...)`, one kind of texture takes the long way, or `... cannot share textures (...)`, all of them do. The text in the brackets is the reason. For D3D12 there is no such line; it always shares.
@@ -1016,7 +1016,7 @@ A run that finds no test ends with success, so the step also fails when the outp
   - The CI description names the job `graphics`. The document list gets the new plan.
 - **`ci/XRMIMIC.md`**: "Milestones 2, 3 and 4 add no requirement", and that games in every API reach XRMimic as D3D11 sessions.
 
-Polish and English prose stays plain and short, in the style of these files.
+Prose stays plain and short, in the style of these files.
 
 ### Assumptions
 
@@ -1143,7 +1143,7 @@ Every unit keeps the conventions of its files (short English comments that say w
 | U8 | Test game: OpenGL within version 4.2, both contexts made in `open`, and its checks (step 8) | `crates/oxivr-testgame/src/opengl.rs` | U2 |
 | U9 | Test game: Vulkan with two queues, `refuses` from the driver, and its checks (step 9) | `crates/oxivr-testgame/src/vulkan.rs` | U2 |
 | U10 | End-to-end tests with the check of the way in the log and the list of refused formats, CI job `graphics`, pinned drivers, end of the three temporary allows (step 10) | `crates/oxivr-testgame/tests/e2e/main.rs`, `crates/oxivr-testgame/tests/e2e/trace.rs`, `crates/oxivr-testgame/src/graphics.rs`, `crates/oxivr-testgame/src/geometry.rs`, `crates/oxivr-testgame/src/libovr.rs`, `.github/workflows/ci.yml`, `ci/setup-windows.ps1` | U2, U7, U8, U9 |
-| U11 | Documents (step 11) | `docs/plan-etap-4.md`, `docs/zachowanie-libovr.md`, `docs/roznice-oxivr.md`, `README.md`, `ci/XRMIMIC.md` | none |
+| U11 | Documents (step 11) | `docs/plans/milestone-4.md`, `docs/libovr-behaviour.md`, `docs/differences.md`, `README.md`, `ci/XRMIMIC.md` | none |
 
 Order of work: U1 and U11 start at once. Then U2 and U3 beside each other. Then U4, U5, U6, U7, U8 and U9 beside each other. Then U10. The new Windows tests can only be green when U1-U10 are all in, so the full push comes after U10.
 

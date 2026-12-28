@@ -1,6 +1,6 @@
 # What OxiVR needs from XRMimic
 
-Copied from section 1.5 of plan-etap-1.md. XRMimic: https://github.com/rdeioris/XRMimic, checked at commit ffcbb569c7990d449bf7c3b7a937a12c0b02f596.
+Copied from section 1.5 of plans/milestone-1.md. XRMimic: https://github.com/rdeioris/XRMimic, checked at commit ffcbb569c7990d449bf7c3b7a937a12c0b02f596.
 
 
 `ci/XRMIMIC.md` holds this section, so the other project can work from it. The names of switches are proposals; if the final version uses other names, only `tests/e2e/` changes.

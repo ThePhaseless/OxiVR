@@ -1,0 +1,119 @@
+# Guide
+
+## What you need
+
+- 64-bit Windows 11.
+- An OpenXR runtime for your headset, for example SteamVR, Virtual Desktop or Meta's software.
+- Games. Meta's PC app installs the ones from its store, and you choose others yourself.
+
+## Installing
+
+1. Download `OxiVR-Setup.exe` from the [latest release](https://github.com/ThePhaseless/OxiVR/releases/latest).
+2. Start it with an ordinary double click, without administrator rights, and click **Install**. If you want another folder, choose it first with **Change…**. After a moment the OxiVR window opens. Later you find it in the Start menu.
+3. Check the name of the runtime on the right of the title bar. Your games run on it. Click it to choose another one.
+4. Click the cover of a game.
+
+The installer is not signed with a certificate, so Windows may stop it:
+
+- SmartScreen shows a blue warning. Click **More info**, then **Run anyway**.
+- Smart App Control, when it is on, blocks the file and offers no way to run it all the same.
+
+## Updating and uninstalling
+
+To update OxiVR, run a newer installer and click **Update**. If the OxiVR window or a game is running, the installer asks you to close it. The folder does not change, and your data stays.
+
+Uninstall OxiVR in the Windows Settings, under **Installed apps**. The uninstaller asks "Keep your OxiVR settings?". This means your added games, their names and the chosen runtimes.
+
+- **Keep** leaves them in `%LOCALAPPDATA%\OxiVR` for the next installation.
+- **Delete** removes them together with the program.
+- **Cancel** stops uninstalling and changes nothing.
+
+If OxiVR has no such data yet, there is no question. The logs go away with every uninstallation.
+
+If SteamVR is running at that moment, OxiVR disappears from its library at once. If it is not, one path to a file that no longer exists stays on its list. SteamVR removes it at its next start.
+
+If you use OxiVR from an unpacked folder, install it, open the window once from the Start menu, and only then delete the old folder. The entries in SteamVR will then already point to the new place.
+
+## Moving from Revive or Revived
+
+When OxiVR finds traces of Revive or Revived, it shows the page "Move from Revive" or "Move from Revived" when you first open the window. The page lists the games to add, and the `hook.cmd` entries and SteamVR entries to remove. Nothing changes until you click **Move**.
+
+- If there are `hook.cmd` entries, Windows asks for administrator rights. A refusal leaves everything as it was.
+- OxiVR does not bring removed entries back, not even when it is uninstalled.
+- Games that have a desktop shortcut to Revive are added. OxiVR finds the games in Meta's libraries by itself. Add the rest with **Add game**.
+- At the end you can uninstall Revive or Revived right away. A game shortcut that led to it then stops working and can be deleted.
+
+After **Not now** the page waits in the list in the title bar as long as there is something to move.
+
+## Starting a game
+
+The cover fills the window, and a card shows four steps: game, OxiVR, OpenXR runtime, headset. When all are done, the picture is in the headset. Esc or the arrow in the title bar takes you back to the shelf, and the game goes on.
+
+- **Kill** (the X) ends the game. If the game has a window or a picture in the headset, you have to click twice.
+- **Show** brings the game's window to the front.
+- If the start fails, the card shows the failed step, the reason if OxiVR knows it, and the end of the log. You can copy the log or open its folder. **Retry** tries again, and the arrow next to it lets you choose another runtime for that.
+
+A game that runs on the monitor and has not asked for LibOVR stops at the first step. This is not an error. Games that do not let OxiVR in are on the [list of unsupported games](unsupported-games.md).
+
+## OpenXR runtime
+
+- The list in the title bar sets the runtime of all games. The Windows logo marks the Windows default.
+- The menu of a game (three dots or the right mouse button) sets the runtime of that game only. Its name is then on the cover.
+- The arrow next to the start button on the cover starts the game on another runtime just once.
+
+A game started from the SteamVR library always uses SteamVR. A game with administrator rights uses the default runtime of Windows, whatever you chose in the window.
+
+The headset icon next to the name of the runtime is solid when the headset is connected and crossed out when it is not. Pale means that this is not known, for example because the runtime's program is not running. OxiVR checks the headset only while its window is in front and no game from the list is running.
+
+## Game list
+
+- The last tile, **Add game**, adds a game from outside the library. Choose its `.exe` file.
+- **Rename** in the menu of a game, or the F2 key, changes its name. An empty name brings the previous one back.
+- **Remove** in the menu takes a game that you added yourself off the list. Its files stay on the disk.
+
+## SteamVR library
+
+Start SteamVR while the OxiVR window is open. The games get into its library by themselves, under "Non Steam". After that the window does not have to be open: changes to the list show up in SteamVR at the latest after its next start.
+
+When a game started from this library does not start, OxiVR shows a message with the reason on the desktop. In the headset you see it in the desktop view.
+
+On Windows 11 older than 24H2 a console window appears when a game is started from SteamVR. Do not close it while the game is running.
+
+## Games without Meta's software
+
+OxiVR also starts games without Meta's software, but for some of them that is not enough:
+
+- In the SDK versions from 1.3 to 1.55 that we checked, the game itself checks the signature of Meta's file, so it needs Meta's app installed. In SDK 1.64 it no longer does. We did not check the versions in between.
+- A game that asks Meta's service about the purchase needs the service to run.
+
+OxiVR bypasses neither of these checks. The row below the list of runtimes in the title bar says whether Meta's software is running.
+
+## Logs
+
+The button **Log** below the list of runtimes opens the folder `%LOCALAPPDATA%\OxiVR\logs`. Every program that was started has its own file there. OxiVR keeps the 50 newest of these files and deletes older ones when the window opens and when the SteamVR library is refreshed. Uninstalling OxiVR deletes them too. If you want to keep a log, copy it elsewhere. `oxivr-sync.log` and `oxivr-headset.log` exist only once each and tell about the last entry into SteamVR and the last question about the headset.
+
+## Starting a game from the command line
+
+You need Windows 11, an OpenXR runtime set as the default in Windows, and a 64-bit game. Open PowerShell and go to the OxiVR folder. By default it is here; if you chose another one during the installation, use its path:
+
+```powershell
+cd "$env:LOCALAPPDATA\Programs\OxiVR"
+```
+
+Then start the game by its path:
+
+```powershell
+.\oxivr-launch.exe "D:\Games\My game\Game.exe"
+```
+
+If the game needs arguments, add them at the end. Such a start does not use the runtime chosen in the window. The variable `XR_RUNTIME_JSON`, with the path of a runtime's `.json` file, selects another one.
+
+Many games begin with a small program that then starts the real game. OxiVR gets into every 64-bit program that the game starts with the function `CreateProcess`, and `oxivr-launch.exe` ends only after the last program from the game's folder. If the game is already running, a second start only shows its window. A few special cases remain:
+
+- `oxivr-launch.exe` does not wait for a program from another folder, for example a browser or SteamVR. Such a program does not get in the way of starting the game again either.
+- `oxivr-launch.exe` takes the folder of the given `.exe` file as the game's folder. The same goes for a game added in the window. If the game has several programs in different subfolders, choose the one that lies highest.
+- A game started in another way, for example by a Windows service or from another user's account, runs without OxiVR.
+- A program that the game detached from itself on purpose (`CREATE_BREAKAWAY_FROM_JOB`) gets OxiVR, but `oxivr-launch.exe` does not wait for it.
+- 32-bit programs run without OxiVR.
+
+Every program started by the game has a line in the [logs](#logs) with its name and whether OxiVR got into it.

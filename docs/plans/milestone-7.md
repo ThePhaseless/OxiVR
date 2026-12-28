@@ -1,6 +1,6 @@
 # OxiVR: detailed plan for milestone 7, installer, uninstaller, move from Revive or Revived
 
-Binding source: `docs/opis.md`. Facts about the old programs and about SteamVR are also in `docs/biblioteki-gier.md`.
+Binding source: `docs/project.md`. Facts about the old programs and about SteamVR are also in `docs/game-libraries.md`.
 
 Marks: [O] observed in sources or files, [D] documented by the maker, [H] checked on the Linux host while planning, [U] unknown.
 
@@ -66,7 +66,7 @@ PowerShell instead of `reg.exe` was dropped: its search for modules and .NET's v
 
 ### 1.3 Decisions
 
-> Changed since: the page of the installer, its texts, the choice of the folder and the question about the player's data. For these, `docs/opis.md` and `installer/oxivr.iss` are valid, and the plan below stays as it was written.
+> Changed since: the page of the installer, its texts, the choice of the folder and the question about the player's data. For these, `docs/project.md` and `installer/oxivr.iss` are valid, and the plan below stays as it was written.
 
 1. **One click installs.** Setup shows one page with "Install", then the progress, and then the window of OxiVR opens. No licence, folder or finish page. The language follows Windows at every run, also at an update.
 2. **An update never starts while a file of OxiVR is in use.** After the click on "Install", Setup asks Windows for write access to `{app}\oxivr*`. That covers the window (`oxivr.exe`), the launcher (`oxivr-launch.exe`) and every running game (`oxivr.dll`), also one started from SteamVR. A box with "Retry" and "Cancel" asks to close them; "Cancel" leaves the player on the page with "Install". Nothing is closed by force and nothing is copied before all files are free. Cancel is off while files are copied. What stays open: a power cut or a start in that second leaves a mix, which the same installer repairs.
@@ -120,7 +120,7 @@ PowerShell instead of `reg.exe` was dropped: its search for modules and .NET's v
 | `crates/oxivr-testopenvr/src/lib.rs` | `RemoveApplicationManifest`, two modes, mode from a file |
 | `crates/oxivr-testgame/tests/e2e/main.rs`, `library.rs`, `window.rs` | New modules, helpers public, SteamVR's `config` folder, other ways to open the window |
 | `crates/oxivr-testgame/tests/e2e/state.rs`, `takeover.rs`, `install.rs` | New: comparison of files and registry, tests of the move, tests of the installer |
-| `docs/plan-etap-7.md`, `docs/opis.md`, `README.md`, `docs/lista-zachowan.md`, `docs/licencje.md`, `docs/biblioteki-gier.md`, `docs/plan-etap-1.md` | Documents |
+| `docs/plans/milestone-7.md`, `docs/project.md`, `README.md`, `docs/test-coverage.md`, `docs/licenses.md`, `docs/game-libraries.md`, `docs/plans/milestone-1.md` | Documents |
 
 `crates/oxivr-launch`, `crates/oxivr`, `ci/setup-windows.ps1` and `ci/app-sdk.ps1` stay as they are.
 
@@ -179,25 +179,25 @@ Unit tests: both kinds of slashes, quotes, blanks and `.EXE` inside of folder na
 
 **`texts.rs`**: new `Label`s, in the test list too, and functions with the old program's name:
 
-| | Polish | English |
-|---|---|---|
-| `move_title(old)` | Przejdź z {old} | Move from {old} |
-| `MoveGames` | Dodane gry | Added games |
-| `MoveHooks` | Wpisy hook.cmd | hook.cmd entries |
-| `MoveSteamVr` | Pozycje w SteamVR | SteamVR entries |
-| `MoveAsks` (tooltip of the shield) | Windows zapyta o zgodę | Windows will ask you |
-| `MoveNoReturn` | OxiVR nie przywróci usuniętych wpisów, także po odinstalowaniu. | OxiVR does not bring removed entries back, not even when it is uninstalled. |
-| `Move`, `NotNow`, `Keep` | Przenieś, Nie teraz, Zostaw | Move, Not now, Keep |
-| `uninstall_old(old)` | Odinstaluj {old} | Uninstall {old} |
-| `HooksStay` | Windows nie usunął wpisów. | Windows did not remove the entries. |
-| `SteamVrSilent` | SteamVR nie odpowiada. Uruchom go i ponów. | SteamVR does not answer. Start it and retry. |
-| `SteamVrKeeps` | Nie udało się usunąć pozycji. | The entries could not be removed. |
-| `StartNormally` | Uruchom OxiVR zwykłym kliknięciem. | Start OxiVR normally. |
-| `OldNotStarted` | Nie udało się uruchomić dezinstalatora. | The uninstaller could not be started. |
+| | English |
+|---|---|
+| `move_title(old)` | Move from {old} |
+| `MoveGames` | Added games |
+| `MoveHooks` | hook.cmd entries |
+| `MoveSteamVr` | SteamVR entries |
+| `MoveAsks` (tooltip of the shield) | Windows will ask you |
+| `MoveNoReturn` | OxiVR does not bring removed entries back, not even when it is uninstalled. |
+| `Move`, `NotNow`, `Keep` | Move, Not now, Keep |
+| `uninstall_old(old)` | Uninstall {old} |
+| `HooksStay` | Windows did not remove the entries. |
+| `SteamVrSilent` | SteamVR does not answer. Start it and retry. |
+| `SteamVrKeeps` | The entries could not be removed. |
+| `StartNormally` | Start OxiVR normally. |
+| `OldNotStarted` | The uninstaller could not be started. |
 
 `StartNormally` is new because the existing `Administrator` speaks of the chosen runtime, which has nothing to do with the move.
 
-`Incomplete` ends with „Zainstaluj OxiVR jeszcze raz.” / "Install OxiVR again."
+`Incomplete` ends with "Install OxiVR again."
 
 ### 3.2 Windows half (`oxivr-library`)
 
@@ -339,7 +339,7 @@ A comment at `[Files]` says decision 3: a dropped file gets its own line in `[In
 
 `WizardStyle` stays without `windows11`: that one replaces the message boxes of Windows in the light theme.
 
-Messages in both languages, short: `WizardReady` = `OxiVR`; `ReadyLabel1` „Jedno kliknięcie i gotowe.” / "One click and it is done."; `ReadyLabel2b` empty; `WinVersionTooLowError` and `OnlyOnTheseArchitectures` „OxiVR wymaga 64-bitowego Windows 11.” / "OxiVR needs 64-bit Windows 11."; `ConfirmUninstall` „Odinstalować OxiVR?” / "Uninstall OxiVR?"; `UninstalledAll` „OxiVR odinstalowane.” / "OxiVR is uninstalled."; `UninstalledMost` „OxiVR odinstalowane. Część plików została.” / "OxiVR is uninstalled. Some files are left.". Inno Setup shows one of the last two at the end of every uninstall that is not silent. Own messages: `InUse` „Zamknij OxiVR i uruchomione gry.” / "Close OxiVR and the running games."; `Elevated` „Uruchom bez uprawnień administratora.” / "Start it without administrator rights."; `KeepData` „Usunąć też Twoje nazwy gier, dodane gry i wybrane środowiska?” / "Also delete your names of games, added games and chosen runtimes?".
+Messages, short, here in English: `WizardReady` = `OxiVR`; `ReadyLabel1` "One click and it is done."; `ReadyLabel2b` empty; `WinVersionTooLowError` and `OnlyOnTheseArchitectures` "OxiVR needs 64-bit Windows 11."; `ConfirmUninstall` "Uninstall OxiVR?"; `UninstalledAll` "OxiVR is uninstalled."; `UninstalledMost` "OxiVR is uninstalled. Some files are left.". Inno Setup shows one of the last two at the end of every uninstall that is not silent. Own messages: `InUse` "Close OxiVR and the running games."; `Elevated` "Start it without administrator rights."; `KeepData` "Also delete your names of games, added games and chosen runtimes?".
 
 `[Code]`, about 70 lines:
 - `IsSilent`: `UninstallSilent` when `IsUninstaller`, else `WizardSilent`. Each of the two exists only in its own program.
@@ -354,7 +354,7 @@ Messages in both languages, short: `WizardReady` = `OxiVR`; `ReadyLabel1` „Jed
   - `usUninstall` (before the first file goes): `Exec('{app}\oxivr.exe', '--unregister', …, SW_HIDE, ewWaitUntilTerminated)`; the code goes to `Log`.
   - `usPostUninstall`: in `{%LOCALAPPDATA|{localappdata}}\OxiVR`: `DelTree` of `logs`, delete `games.json`, `oxivr.vrmanifest`, `*.tmp`, and with "Yes" the two files of the player; then `RemoveDir`, which works only for an empty folder. The variable comes first because our programs use it too. The default keeps an empty one from pointing at the root of a drive. One constant function gives this folder, so all places agree.
 
-**`ci/installer.ps1 -Target <folder> -Out <folder> [-Older <folder>]`**: makes a new package folder beside `-Out` and fills it like today's step "Collect the package" (the same renaming, `app-sdk.ps1 -Package`, documents). Reads the version from `Cargo.toml` and runs `ISCC.exe` from `Program Files (x86)\Inno Setup 6` with `/DPackage`, `/DVersion`, `/O`. `-Older` also builds an installer with the version `0.0.1` from a copy whose `gry-nieobslugiwane.md` has another text, whose `oxivr.exe`, `oxivr-launch.exe` and `oxivr.dll` have one more byte at the end, and which has one more file, `dropped.txt`. It leaves the package folder for the tests and stops at every exit code other than 0.
+**`ci/installer.ps1 -Target <folder> -Out <folder> [-Older <folder>]`**: makes a new package folder beside `-Out` and fills it like today's step "Collect the package" (the same renaming, `app-sdk.ps1 -Package`, documents). Reads the version from `Cargo.toml` and runs `ISCC.exe` from `Program Files (x86)\Inno Setup 6` with `/DPackage`, `/DVersion`, `/O`. `-Older` also builds an installer with the version `0.0.1` from a copy whose `unsupported-games.md` has another text, whose `oxivr.exe`, `oxivr-launch.exe` and `oxivr.dll` have one more byte at the end, and which has one more file, `dropped.txt`. It leaves the package folder for the tests and stops at every exit code other than 0.
 
 ### 3.6 Test tools and tests
 
@@ -421,16 +421,16 @@ The uninstaller deletes its own exe after its process has ended, so the tests wa
 
 ### 3.8 Documents
 
-- `docs/opis.md`:
-  - Short parts "Instalacja" and "Przejście z Revive lub Revived" in "Co widzi gracz"; "Migrator" with decisions 8 to 15; "Wymagania": what the installer refuses, all other states are in the window; "Zostawione wykonawcy" no longer lists the installer.
-  - Two sentences promise a clean uninstall: „Odinstalowanie cofa wszystkie zmiany w systemie.” in "Co widzi gracz" and „Po odinstalowaniu nie ma śladów OxiVR w systemie.” in "Kiedy uznajemy projekt za udany". Both get the same exception: „Wyjątki: dane gracza, gdy zdecyduje się je zostawić, i jedna ścieżka na liście SteamVR, gdy był wyłączony. SteamVR usunie ją przy następnym starcie.”
-- `README.md`: "Stan" says stage 7 of 8 and what was and was not tried on a real computer. "Jak używać" starts with the installer: download `OxiVR-Setup.exe` from GitHub Actions, one click, update by running the newer one, uninstall in "Zainstalowane aplikacje", what happens to the data, the move. The effect of an unsigned file, plainly: SmartScreen shows a blue warning, "Więcej informacji" and "Uruchom mimo to" go on; with Smart App Control switched on Windows blocks the file and offers no way past it. Folder of the programs for the command line: `cd "$env:LOCALAPPDATA\Programs\OxiVR"`. A player who used the unpacked folder installs, opens the window once and deletes that folder. A desktop link of Revive is dead after Revive's uninstaller and may be deleted. The table of crates, the test groups and the building of an installer.
-- `README.md`, one short list "Próba instalatora", about 15 minutes: install and note the SmartScreen text; start SteamVR and one game in the headset; run the installer again while the game runs, then after closing it; the move on a computer with Revive, including the question of Windows, and Revive's uninstaller; uninstall with SteamVR running, close and start SteamVR, look for OxiVR entries and `vrappconfig\oxivr.*`; once more with SteamVR off. Send back notes and logs, which must be copied before uninstalling.
-- The older trials say "zainstaluj" instead of "rozpakuj paczkę".
-- `docs/lista-zachowan.md`: a table "Instalator i przejście z Revive" with every new test, the new groups in the list at the top; `tests/checklist.rs` finds `install::` and `takeover::` by their file names. "Czego nie sprawdza żaden test": Windows older than 11, SmartScreen, the real question of UAC, the move in a window started as administrator.
-- `docs/licencje.md`: "instalator" instead of "paczka"; new part on Inno Setup, whose code is in the installer and the uninstaller, with its copyright lines and link; the texts of Microsoft are in the installed folder.
-- `docs/biblioteki-gier.md`: the table of traces of section 0 as it stands there, removal of a manifest, the `config` folder, open question about `vrappconfig`.
-- `docs/plan-etap-1.md`: row M7 as built; the line about code signing: no certificate for now.
+- `docs/project.md`:
+  - Short parts "Installation" and "Moving from Revive or Revived" in "What the player sees"; "Migrator" with decisions 8 to 15; "Requirements": what the installer refuses, all other states are in the window; "Left to the implementer" no longer lists the installer.
+  - Two sentences promise a clean uninstall: "Uninstalling undoes all changes to the system." in "What the player sees" and "After uninstalling there are no traces of OxiVR in the system." in "When the project counts as successful". Both get the same exception: "The exceptions are the player's data, when they decide to keep it, and one path in SteamVR's list, when SteamVR was not running. SteamVR removes that path at its next start."
+- `README.md`: "Status" says stage 7 of 8 and what was and was not tried on a real computer. "Using OxiVR" starts with the installer: download `OxiVR-Setup.exe` from GitHub Actions, one click, update by running the newer one, uninstall in "Installed apps", what happens to the data, the move. The effect of an unsigned file, plainly: SmartScreen shows a blue warning, "More info" and "Run anyway" go on; with Smart App Control switched on Windows blocks the file and offers no way past it. Folder of the programs for the command line: `cd "$env:LOCALAPPDATA\Programs\OxiVR"`. A player who used the unpacked folder installs, opens the window once and deletes that folder. A desktop link of Revive is dead after Revive's uninstaller and may be deleted. The table of crates, the test groups and the building of an installer.
+- `README.md`, one short list "Installer trial", about 15 minutes: install and note the SmartScreen text; start SteamVR and one game in the headset; run the installer again while the game runs, then after closing it; the move on a computer with Revive, including the question of Windows, and Revive's uninstaller; uninstall with SteamVR running, close and start SteamVR, look for OxiVR entries and `vrappconfig\oxivr.*`; once more with SteamVR off. Send back notes and logs, which must be copied before uninstalling.
+- The older trials say "install" instead of "unpack the package".
+- `docs/test-coverage.md`: a table "Installer and the move from Revive" with every new test, the new groups in the list at the top; `tests/checklist.rs` finds `install::` and `takeover::` by their file names. "What no test checks": Windows older than 11, SmartScreen, the real question of UAC, the move in a window started as administrator.
+- `docs/licenses.md`: "instalator" instead of "paczka"; new part on Inno Setup, whose code is in the installer and the uninstaller, with its copyright lines and link; the texts of Microsoft are in the installed folder.
+- `docs/game-libraries.md`: the table of traces of section 0 as it stands there, removal of a manifest, the `config` folder, open question about `vrappconfig`.
+- `docs/plans/milestone-1.md`: row M7 as built; the line about code signing: no certificate for now.
 
 ## 4. Verification
 

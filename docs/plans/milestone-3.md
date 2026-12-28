@@ -1,6 +1,6 @@
 # OxiVR: detailed plan for milestone 3, controls, sound and room
 
-Binding source: `docs/opis.md`. Reference: Meta's runtime 210. "The behaviour doc" is `docs/zachowanie-libovr.md`, "the deviation list" is `docs/roznice-oxivr.md`. M1 and M2 are on `main` (`2dfb10e`); this plan starts there.
+Binding source: `docs/project.md`. Reference: Meta's runtime 210. "The behaviour doc" is `docs/libovr-behaviour.md`, "the deviation list" is `docs/differences.md`. M1 and M2 are on `main` (`2dfb10e`); this plan starts there.
 
 Marks: [O] read in Meta's machine code, [I] inferred, [U] unknown.
 
@@ -80,7 +80,7 @@ Unit U18 folds section 0.1 into the behaviour doc in our own words.
 | Cost | One more session per `ovr_Create`, a second state machine, an extension that XRMimic lacks, so the path is untested in CI | Longer start, an empty picture takes the focus | One start value |
 | Wrong answer | after the limit | after the limit | A game believes in a controller that sleeps. It gets poses with status 0 and zero input, the same as when both controllers lie on the table |
 
-**Chosen: C.** A and B need C anyway for the case without focus. The opposite default ("none") is what M1 has, and it can lock a game into pad mode. `docs/opis.md` also says that OxiVR always presents a Rift with Touch controllers.
+**Chosen: C.** A and B need C anyway for the case without focus. The opposite default ("none") is what M1 has, and it can lock a game into pad mode. `docs/project.md` also says that OxiVR always presents a Rift with Touch controllers.
 
 The rule: `connected = [true, true]` after `ovr_Create`. Every successful sync with focus sets each hand to "pose or index trigger action is active". Without focus the last known value stays, as in the original. Each change is one log line, so the headset run shows whether SteamVR reports "none" for a moment after the first focus.
 
@@ -177,9 +177,9 @@ All formulas and state rules go into `oxivr-core` with unit tests. The stubs of 
 | `crates/oxivr-testgame/src/libovr.rs`, `checks.rs`, `main.rs`, `report.rs`, `scene.rs` | new calls, groups, suites, options |
 | `crates/oxivr-testgame/src/answers.rs`, `controls.rs`, `space.rs`, `play.rs` (new) | automatic checks and the room for a person |
 | `crates/oxivr-testgame/tests/e2e/main.rs` | corrected and new end-to-end tests |
-| `docs/plan-etap-3.md` (new), `docs/zachowanie-libovr.md`, `docs/roznice-oxivr.md`, `README.md`, `ci/XRMIMIC.md` | step 12 |
+| `docs/plans/milestone-3.md` (new), `docs/libovr-behaviour.md`, `docs/differences.md`, `README.md`, `ci/XRMIMIC.md` | step 12 |
 
-Unchanged: `.github/workflows/ci.yml` (its filters `swap::` and `xr::` reach every new test, and `cargo test --workspace` reaches the new crate), `ci/xrmimic.json`, `crates/oxivr-testgame/tests/e2e/control.rs` and `trace.rs`, `docs/eksporty-libovr.txt`, `docs/opis.md`.
+Unchanged: `.github/workflows/ci.yml` (its filters `swap::` and `xr::` reach every new test, and `cargo test --workspace` reaches the new crate), `ci/xrmimic.json`, `crates/oxivr-testgame/tests/e2e/control.rs` and `trace.rs`, `docs/libovr-exports.txt`, `docs/project.md`.
 
 ## 3. Steps
 
@@ -638,12 +638,12 @@ Two things cannot be proven in CI. XRMimic starts no process, so the runtime mar
 
 ### Step 12. Documents (U18)
 
-- `docs/plan-etap-3.md`: this plan.
-- `docs/zachowanie-libovr.md`: section 11 with 0.1 and the properties, audio and small answers, with marks and addresses, in our own words. Corrections in place:
+- `docs/plans/milestone-3.md`: this plan.
+- `docs/libovr-behaviour.md`: section 11 with 0.1 and the properties, audio and small answers, with marks and addresses, in our own words. Corrections in place:
   - section 3: `ovr_GetInputState` (session before NULL, time set also with 1002, type mixes, focus rule);
   - section 6: the constant vibration ("re-sent every 1 s ... does not stop" is wrong), 1002 also without focus, the recentering point is the levelled eye point, TestBoundary reads the head's flag and the distance is signed;
   - section 8: the 2.5 s limit is public documentation, only its place is unknown.
-- `docs/roznice-oxivr.md` (Polish). State "etap 3". The first table: **23** functions give -1009 (16 for OpenGL and Vulkan, `ovr_SetExternalCameraProperties`, four hand functions, `ovr_Lookup`, `ovr_QueryDistortion`). All rows marked M3 go away. New rows, "stała" unless noted:
+- `docs/differences.md`. State "milestone 3". The first table: **23** functions give -1009 (16 for OpenGL and Vulkan, `ovr_SetExternalCameraProperties`, four hand functions, `ovr_Lookup`, `ovr_QueryDistortion`). All rows marked M3 go away. New rows, "permanent" unless noted:
   - controllers count as connected until OpenXR answers for the first time;
   - pointing and thumb-up need a real touch, not nearness;
   - sample vibration has the resolution of one frame: it starts at the next `ovr_EndFrame`, and a tick shorter than a frame lasts one frame;
@@ -657,8 +657,8 @@ Two things cannot be proven in CI. XRMimic starts no process, so the runtime mar
   - unknown property numbers give the game's default;
   - the floor origin follows a recentering in the menu;
   - NULL outputs of the audio functions give -1005, and WAV sizes beyond the buffer are cut;
-  - `ShouldRecenter` is always 0 (oryginał nieznany).
-- `README.md` (Polish): state, `--play`, the list of section 4, how to start a real game, the new crate in the table, the link to this plan, and what the launcher waits for: every 64-bit program that the game starts through `CreateProcess`, not SteamVR.
+  - `ShouldRecenter` is always 0 (original unknown).
+- `README.md`: state, `--play`, the list of section 4, how to start a real game, the new crate in the table, the link to this plan, and what the launcher waits for: every 64-bit program that the game starts through `CreateProcess`, not SteamVR.
 - `ci/XRMIMIC.md`: M3 adds no requirement. "What must stay" gets the controller inputs, `release`, both forms of `recenter` with what they move, `play_area_m`, `session.user` and `session.haptics`. The rows about a single controller and about the hand rule are corrected.
 - No user name, machine name, local path or place of private files in any of them.
 
@@ -756,7 +756,7 @@ Every unit writes its tests first, keeps the conventions of the file (short Engl
 | U15 | Test game: groups origin and boundary (step 10) | `crates/oxivr-testgame/src/space.rs`, `crates/oxivr-testgame/src/libovr.rs`, `crates/oxivr-testgame/src/checks.rs`, `crates/oxivr-testgame/src/main.rs`, `crates/oxivr-testgame/src/report.rs` | U14 |
 | U16 | The room `--play` for a person (step 10) | `crates/oxivr-testgame/src/play.rs`, `crates/oxivr-testgame/src/scene.rs`, `crates/oxivr-testgame/src/libovr.rs`, `crates/oxivr-testgame/src/main.rs` | U15 |
 | U17 | End-to-end tests and their judges (step 11) | `crates/oxivr-testgame/tests/e2e/main.rs` | U15 |
-| U18 | Documents (step 12) | `docs/plan-etap-3.md`, `docs/zachowanie-libovr.md`, `docs/roznice-oxivr.md`, `README.md`, `ci/XRMIMIC.md` | none |
+| U18 | Documents (step 12) | `docs/plans/milestone-3.md`, `docs/libovr-behaviour.md`, `docs/differences.md`, `README.md`, `ci/XRMIMIC.md` | none |
 
 Order of work: U1, U2 and U18 start at once. Then U3, U4, U5, U6, U7, U11 and U13. Then U8, U9 and U14. Then U10 and U15. Then U12, U16 and U17. The new Windows tests can only be green when all of U1-U17 are in, so the first push comes after U8, U12, U16 and U17.
 

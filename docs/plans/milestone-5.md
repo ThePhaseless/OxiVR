@@ -1,6 +1,6 @@
 # OxiVR: detailed plan for milestone 5, states, old SDKs, full test game
 
-Binding source: `docs/opis.md`. Reference: Meta's runtime 210. "The behaviour doc" is `docs/zachowanie-libovr.md`, "the deviation list" is `docs/roznice-oxivr.md`. M1-M4 are on `main` (`330610e`).
+Binding source: `docs/project.md`. Reference: Meta's runtime 210. "The behaviour doc" is `docs/libovr-behaviour.md`, "the deviation list" is `docs/differences.md`. M1-M4 are on `main` (`330610e`).
 
 Marks: [O] read in Meta's machine code, [S] public SDK headers or samples, [I] inferred, [U] unknown, [H] run or read on the Linux host while planning, [X] read in the OpenXR spec.
 
@@ -137,7 +137,7 @@ One worker thread and a channel. `ovr_Shutdown` drops the sender and joins the t
 | `crates/oxivr-testgame/src/loss.rs`, `measure.rs` (new) and the existing check files | suites, checks, measuring mode |
 | `crates/oxivr-testgame/tests/e2e/main.rs`, `control.rs`, `trace.rs`; `tests/checklist.rs` (new) | end-to-end tests, the check of the public list |
 | `.github/workflows/ci.yml` | the stand-in goes with the test programs to the graphics jobs |
-| `docs/plan-etap-5.md`, `docs/lista-zachowan.md` (new), `docs/zachowanie-libovr.md`, `docs/roznice-oxivr.md`, `README.md`, `ci/XRMIMIC.md` | documents |
+| `docs/plans/milestone-5.md`, `docs/test-coverage.md` (new), `docs/libovr-behaviour.md`, `docs/differences.md`, `README.md`, `ci/XRMIMIC.md` | documents |
 | `Cargo.lock` | the new workspace member |
 
 No new dependency, no new `windows` feature. `cargo build --workspace` builds the stand-in, and the jobs select tests by prefix. The graphics jobs use programs that the job `windows` built, so `oxivr_testloader.dll` is part of the artifact `e2e-programs`. It is never part of the package `oxivr` for people.
@@ -469,27 +469,27 @@ The trace rules stay strict for all other tests. If a run with several `ovrSessi
 
 ### Step 10. Documents (U10)
 
-- `docs/plan-etap-5.md`: this plan.
-- `docs/zachowanie-libovr.md`: a section 13 "Changing and failing states" with 0.1, the sources of the status fields, what changes in a live session, the start and callback rules, and the complete table of version thresholds, with marks and addresses, in our own words. Corrections in place:
+- `docs/plans/milestone-5.md`: this plan.
+- `docs/libovr-behaviour.md`: a section 13 "Changing and failing states" with 0.1, the sources of the status fields, what changes in a live session, the start and callback rules, and the complete table of version thresholds, with marks and addresses, in our own words. Corrections in place:
   - section 2: a lost service gives -1006 only to the waiting call, later calls -6000;
   - section 4: the straight FOV formula; the old render description only leaves the rotation out;
   - section 5: with `ovrInit_Debug` a failed connection returns 0;
   - section 10: only the position of `HmdToEyePose` counts; depth uses sample `SampleCount / 2`; rotations are normalised, NaN draws nothing;
   - section 11: the desktop app can set `ShouldRecenter`; the policy bit of the head pose starts at 0.
-- `docs/roznice-oxivr.md`: state "etap 5".
+- `docs/differences.md`: state "milestone 5".
   - Removed: log callback, second `ovr_Create`, `ovr_BeginFrame` before the first texture, sensors, the row on turned displays below SDK 1.17 (the formula is known now and the old render description follows the original), and the old row on `HmdMounted`.
   - **Reworded:** the row that says that `ovr_GetHmdDesc` without a session keeps its result until `ovr_Shutdown`. New meaning: the result is kept until the next successful `ovr_Create`, which replaces it, and the answer is empty while the headset is gone.
-  - "stała" instead of "oryginał nieznany": `ShouldRecenter` and `DepthRequested` (only Meta's app sets them), the head pose without focus, the stencil rotation with its reason, depth samples (exact in D3D11 and Vulkan, the driver's choice in D3D12 and OpenGL).
-  - Split: a NaN pose behaves as in the original; the zero rotation stays "oryginał nieznany".
+  - "permanent" instead of "original unknown": `ShouldRecenter` and `DepthRequested` (only Meta's app sets them), the head pose without focus, the stencil rotation with its reason, depth samples (exact in D3D11 and Vulkan, the driver's choice in D3D12 and OpenGL).
+  - Split: a NaN pose behaves as in the original; the zero rotation stays "original unknown".
   - New, each with its reason: after a loss `IsVisible` is 1 also when the game was hidden before; after a loss `HasInputFocus` is 0, the original keeps the last value; **`HmdMounted` is 1 while a session starts, until its first frame, and after a loss it equals `HmdPresent`, because OpenXR reports the presence only for a running session; the original goes on asking the sensor**; `OverlayPresent` is 1 whenever the game is visible without focus, also with the headset off, because OpenXR does not say why; an unplugged headset shows only when OpenXR reports the session as lost; `ovr_EndFrame` reports the loss at once; -1006 only for the call that finds the lost runtime itself, -6000 when the loss was announced; after a loss no live poses, no boundary (1001) and the stencil of a full view; a loss during the creation of the first texture also makes input, pose, vibration and boundary calls give -6000; `ovr_Shutdown` ends a living session, later calls give -1002; `ovrInit_Debug`; texts of the log callback are ours; the IPD is not limited to 50-80 mm.
-- `docs/lista-zachowan.md` (new, Polish): a table "Zachowanie | Testy". One row per kind of behaviour that a game can see through LibOVR, in our own words, without numbers from or references to other lists. Areas: loading and exports; start, versions, errors, log; clock and prediction; status and each kind of loss, also with the headset off; frame order, blocking, pacing; statistics; headset description, FOV, eye poses, texture sizes; head, hands, held poses, origins, recentering, sensors, missing floor; controllers, dead zones, active controller, pad; constant and sample vibration; boundary; sound devices, WAV and clips; properties; textures per API, formats, views, samples, mips, cubes, arrays, second device, failed creation and leftovers; every layer type, viewport, origin at the bottom, blending, depth, head-locked; mirror; stencil; Vulkan lists; repeated start and end in one process; IPD, FOV, refresh rate and size changes. Tests are named as `module::test` or `suite/group`. What only a person can judge says "człowiek". The rows of 0.5 name their new tests. This unit only writes down what exists; if a row still has no test, that is a finding for the orchestrator and never a silent "człowiek".
-- `crates/oxivr-testgame/tests/checklist.rs`: reads the list and fails when a named test has no `fn` with that name below `crates/`, when a named group is missing in the test game, or when a row has no test and no "człowiek".
+- `docs/test-coverage.md` (new): a table "Behaviour | Tests". One row per kind of behaviour that a game can see through LibOVR, in our own words, without numbers from or references to other lists. Areas: loading and exports; start, versions, errors, log; clock and prediction; status and each kind of loss, also with the headset off; frame order, blocking, pacing; statistics; headset description, FOV, eye poses, texture sizes; head, hands, held poses, origins, recentering, sensors, missing floor; controllers, dead zones, active controller, pad; constant and sample vibration; boundary; sound devices, WAV and clips; properties; textures per API, formats, views, samples, mips, cubes, arrays, second device, failed creation and leftovers; every layer type, viewport, origin at the bottom, blending, depth, head-locked; mirror; stencil; Vulkan lists; repeated start and end in one process; IPD, FOV, refresh rate and size changes. Tests are named as `module::test` or `suite/group`. What only a person can judge says "person". The rows of 0.5 name their new tests. This unit only writes down what exists; if a row still has no test, that is a finding for the orchestrator and never a silent "person".
+- `crates/oxivr-testgame/tests/checklist.rs`: reads the list and fails when a named test has no `fn` with that name below `crates/`, when a named group is missing in the test game, or when a row has no test and no "person".
 - `README.md`: state; point list for M5 (section 4); how to measure Meta's library; the new crate in the table; links. The old points with `core` and `visible-gated` now say that the headset must be worn, because `HmdMounted` is real now.
 - `ci/XRMIMIC.md`:
   - M5 adds no requirement either ("Milestones 2 to 5").
   - "What must stay as it is" gets `LOSS_PENDING`, `/v1/presence`, `/v1/device` with the keys used, `XR_EXT_user_presence` with the moments of its event, the presence that the next session takes over, and **that a session leaves `READY` only with its first successful `xrEndFrame`**.
   - "Limits that stay": the row that says that `VISIBLE` comes right after `xrBeginSession` without a frame is wrong at `133fcf8`. It becomes "`READY` comes at once; `SYNCHRONIZED` and later states only with the first `xrEndFrame`". Its decision keeps the late `READY` as a unit test and names `xr::mounted_gated` for the start with a frame. The row about failing calls names the stand-in, and the row about the refresh rate says what replaces the extension.
-  - `docs/xrmimic-wymagania.md` stays: it is a dated copy for an older commit, as its first line says.
+  - `docs/xrmimic-requirements.md` stays: it is a dated copy for an older commit, as its first line says.
 - No user name, machine name, local path or place of files outside the repo in any of them.
 
 ### Assumptions
@@ -593,7 +593,7 @@ Every unit writes its tests first, keeps the conventions of the file (short Engl
   - dependsOn: U4, U5, U8
 - **U10**
   - goal: Documents, the public list of behaviours and the test that checks it (step 10).
-  - files: `docs/plan-etap-5.md`, `docs/lista-zachowan.md`, `docs/zachowanie-libovr.md`, `docs/roznice-oxivr.md`, `README.md`, `ci/XRMIMIC.md`, `crates/oxivr-testgame/tests/checklist.rs`
+  - files: `docs/plans/milestone-5.md`, `docs/test-coverage.md`, `docs/libovr-behaviour.md`, `docs/differences.md`, `README.md`, `ci/XRMIMIC.md`, `crates/oxivr-testgame/tests/checklist.rs`
   - dependsOn: U9
 
 Order of work: U1, U2, U3 and U5 start at once. U6 follows U1, and U4 follows U1, U2 and U3. Then U7, U8, U9, U10. The new Windows tests can only be green when U1-U9 are in, so the first push comes after U9.
