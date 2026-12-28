@@ -387,7 +387,9 @@ pub struct View { rows, runtimes: Vec<Runtime> /* all, the lists use `shown` */,
 
 **`icons.rs`:** `Drawings`, which makes an SVG from a shape, a colour and a size and keeps it, and `Palette` by colour scheme: text, on-accent (white in light, black in dark), warning (`#9d5d00` / `#fce100`), accent (`UISettings::GetColorValue`, `AccentDark1` in light, `AccentLight2` in dark, read again when the scheme changes). `viewBox="0 0 20 20"`:
 
-**All icons come from the icon font of Windows 11** (Segoe Fluent Icons), as the owner asked after the first pictures: headset F119 (`HMD`), a small EB90 on it when the headset is not connected, E770 for the runtime of Windows, the grey power button E7E8 for Meta's software that is installed but not running, and the cross E711 for Kill, because the font has no skull.
+**The program's own icon**, chosen by the owner, is `docs/oxivr.svg`: two fields of view whose shared part is a bright lens. `oxivr.ico` and `oxivr.png` are rendered from it; its shades need a renderer with blur filters. The exe, the window and the title bar show it.
+
+**All other icons come from the icon font of Windows 11** (Segoe Fluent Icons), as the owner asked after the first pictures: headset F119 (`HMD`), a small EB90 on it when the headset is not connected, E770 for the runtime of Windows, the grey power button E7E8 for Meta's software that is installed but not running, and the cross E711 for Kill, because the font has no skull.
 
 The pale headset has half of the opacity. The dashed outline of the skeleton is an SVG: one `rect` with a corner radius of 6, inset by half of its stroke of 1.5, with a `stroke-dasharray`. Its `viewBox` is the size of the picture from `Layout`, so the dashes never stretch; it is made anew when that size changes. All other icons are `FontIcon`s: play E768, plus E710, more E712, chevron E70D, log E9F9, folder E838, copy E8C8, show E8A7, retry E72C, check E73E, cross E711, warning E7BA, disk away E8CD, being updated E895, steps E7FC, E71B, E7F4.
 

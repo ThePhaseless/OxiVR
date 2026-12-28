@@ -37,9 +37,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetDlgItem, GetForegroundWindow, GetParent,
-    GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IsWindowVisible, PostMessageW,
-    SET_WINDOW_POS_FLAGS, SMTO_ABORTIFHUNG, SWP_NOSIZE, SendMessageTimeoutW, SetCursorPos,
-    SetWindowPos, WM_CLOSE, WM_GETTEXT, WM_GETTEXTLENGTH,
+    GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IsWindow,
+    IsWindowVisible, PostMessageW, SET_WINDOW_POS_FLAGS, SMTO_ABORTIFHUNG, SWP_NOSIZE,
+    SendMessageTimeoutW, SetCursorPos, SetWindowPos, WM_CLOSE, WM_GETICON, WM_GETTEXT,
+    WM_GETTEXTLENGTH,
 };
 use windows::core::{BOOL, BSTR, Interface, Owned, PWSTR, Result as WinResult};
 
@@ -165,6 +166,14 @@ impl Window {
             .ask(WM_GETTEXT, text.len(), address)
             .unwrap_or_default();
         String::from_utf16_lossy(&text[..(length.max(0) as usize).min(text.len())])
+    }
+
+    /// Has it an icon for the taskbar and one for its title?
+    pub fn icons(self) -> [bool; 2] {
+        [ICON_BIG, ICON_SMALL].map(|kind| {
+            let icon = self.ask(WM_GETICON, kind as usize, 0);
+            icon.is_some_and(|icon| icon != 0)
+        })
     }
 
     pub fn process(self) -> u32 {

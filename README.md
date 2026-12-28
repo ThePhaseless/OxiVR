@@ -1,3 +1,5 @@
+<img src="docs/oxivr.svg" width="96" alt="">
+
 # OxiVR
 
 OxiVR uruchamia gry z biblioteki Oculusa na PC na goglach innych firm. Podstawia grze własną bibliotekę LibOVR, która rozmawia z goglami przez OpenXR. Pełny opis jest w [docs/opis.md](docs/opis.md).

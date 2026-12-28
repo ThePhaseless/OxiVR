@@ -533,6 +533,9 @@ fn shelf() {
     write(&sandbox.own_file("player.json"), player.to_string());
 
     let app = App::open(&sandbox);
+    wait("our icon on the window", || {
+        (app.frame.icons() == [true; 2]).then_some(())
+    });
     app.wait_for_rows(&[
         ("Amber Valley", ""),
         ("Blue Cave", ""),

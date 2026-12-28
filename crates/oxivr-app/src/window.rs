@@ -19,19 +19,21 @@ use oxivr_library::runtimes::{self, Runtime, is_same};
 use oxivr_library::start;
 use oxivr_library::system;
 use oxivr_library::texts::{Label, Language, Meta, TITLE};
-use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FileOpenDialog, IFileOpenDialog,
     SIGDN_FILESYSPATH, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, MESSAGEBOX_STYLE, MessageBoxW, SPI_GETCLIENTAREAANIMATION, SW_RESTORE,
-    SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, ShowWindowAsync,
-    SystemParametersInfoW,
+    FindWindowW, GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, LR_SHARED,
+    LoadImageW, MESSAGEBOX_STYLE, MessageBoxW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageW, SetForegroundWindow, ShowWindowAsync, SystemParametersInfoW, WM_SETICON,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
 use windows_reactor::*;
@@ -263,6 +265,8 @@ pub struct Window {
     commands: Sender<Command>,
     /// Windows' setting for animations.
     has_motion: bool,
+    /// Our icon in the title bar
+    logo: EncodedImage,
     pub colours: Palette,
     /// The card and the cover are always dark.
     pub dark: Palette,
@@ -332,6 +336,12 @@ impl Component for Window {
                 }
             };
         }
+        let _ = context.run_window(|window| {
+            if let Err(e) = set_icon(HWND(window.as_raw() as _)) {
+                write_file(LOG_ERROR, &format!("the window has no icon: {e}"));
+            }
+            Message::Redraw
+        });
         let mut has_motion = BOOL(1);
         // SAFETY: this question writes one BOOL.
         let _ = unsafe {
@@ -346,6 +356,7 @@ impl Component for Window {
             language: link.language,
             commands: link.commands.clone(),
             has_motion: has_motion.as_bool(),
+            logo: EncodedImage::new(include_bytes!("../oxivr.png").as_slice()),
             colours: Palette::new(ColorScheme::Light),
             dark: Palette::new(ColorScheme::Dark),
             drawings: Drawings::default(),
@@ -1199,8 +1210,10 @@ impl Window {
             true => Thickness::new(10.0, 0.0, 8.0, 0.0),
             false => Thickness::new(14.0, 0.0, -4.0, 0.0),
         };
-        let logo = glyph(icons::HEADSET, 20.0)
-            .foreground(self.colours.accent)
+        let logo = Image::new()
+            .source_data(self.logo.clone())
+            .width(20.0)
+            .height(20.0)
             .margin(margin);
         let bar = TitleBar::new()
             .vertical_alignment(VerticalAlignment::Top)
@@ -1499,6 +1512,32 @@ pub fn with_shadow(part: View, radius: f64, blur: f64, drop: f64, alpha: u8) -> 
         .collect();
     parts.push(part);
     Grid::new().children(parts)
+}
+
+/// Gives the window the icon of our exe for the taskbar and Alt+Tab. WinUI does not do it itself.
+fn set_icon(window: HWND) -> windows::core::Result<()> {
+    let exe = unsafe { GetModuleHandleW(None) }?;
+    for (kind, width, height) in [
+        (ICON_BIG, SM_CXICON, SM_CYICON),
+        (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
+    ] {
+        // The number from build.rs. A shared icon is never destroyed.
+        let icon = unsafe {
+            let (width, height) = (GetSystemMetrics(width), GetSystemMetrics(height));
+            let number = PCWSTR(1 as _);
+            LoadImageW(
+                Some(exe.into()),
+                number,
+                IMAGE_ICON,
+                width,
+                height,
+                LR_SHARED,
+            )
+        }?;
+        let (kind, icon) = (WPARAM(kind as usize), LPARAM(icon.0 as isize));
+        unsafe { SendMessageW(window, WM_SETICON, Some(kind), Some(icon)) };
+    }
+    Ok(())
 }
 
 /// Asks the player for the exe of a game. It needs a thread of its own that ends after it, so that
