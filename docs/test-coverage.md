@@ -267,7 +267,7 @@ The test `every_behaviour_names_its_tests` makes sure that every name in the lis
 | Game moved, updated and removed | `library::follows_the_disk`, `games::removed_and_moved` |
 | Meta's app is just writing the game data | `library::locked_manifest_keeps_the_game`, `games::broken_manifest`, `manifest::broken_json` |
 | An open window does not block a game's update | `library::locked_manifest_keeps_the_game` |
-| Name of a game, also when changed by the player | `window::add_rename_remove`, `window::keyboard`, `games::a_library`, `system::programs`, `worker::names_of_the_player`, person |
+| Name of a game, also when changed by the player and when the game has only the name of its engine | `games::name_of_the_engine_is_no_name_of_a_game`, `window::add_rename_remove`, `window::keyboard`, `games::a_library`, `system::programs`, `worker::names_of_the_player`, person |
 | Game added and removed by the player | `window::add_rename_remove`, `games::added_games`, `files::player_data_comes_back` |
 | A damaged file with names and added games deletes nothing | `library::broken_player_file_changes_nothing`, `files::broken_player_data_is_kept` |
 | File in use by another program while it is being saved | `files::an_open_file_is_busy`, `sync::a_busy_file_is_tried_again`, `files::replaces_a_file` |

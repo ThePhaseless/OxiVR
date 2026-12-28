@@ -227,11 +227,15 @@ impl Scanner {
             game.state = State::Not64Bit;
         }
         let product = program.product.as_deref().and_then(not_blank);
+        let product = product.filter(|name| !ENGINE_NAMES.contains(&&**name));
         if let Some(name) = unity_name(&game.exe).or(product) {
             game.found_name = name;
         }
     }
 }
+
+/// What Unreal Engine writes as the product name when the developers of a game leave it empty.
+const ENGINE_NAMES: [&str; 2] = ["Unreal Engine", "BootstrapPackagedGame"];
 
 /// Values made from files, each with the size and time that the files had before they were read.
 struct Cache<T>(HashMap<PathBuf, (Stamps, T)>);
@@ -498,6 +502,27 @@ mod tests {
         assert_eq!(zulu.folder, disk.join("A ż 测试/Software/zulu-game"));
         assert_eq!(zulu.exe, zulu.folder.join("bin").join("zulu.exe"));
         assert_eq!(scan().games, first.games);
+    }
+
+    #[test]
+    fn name_of_the_engine_is_no_name_of_a_game() {
+        let disk = Temp::new("engine");
+        for (product, name) in [
+            ("Unreal Engine", "Some Game"),
+            ("BootstrapPackagedGame", "Some Game"),
+            ("Unreal Engine Tales", "Unreal Engine Tales"),
+        ] {
+            install(
+                &disk,
+                "A",
+                "some-game",
+                "a.exe",
+                &format!("product:{product}"),
+            );
+            let mut scanner = Scanner::new(describe);
+            let game = only(scanner.scan(&[library(&disk, "A")], None, &[], &Player::default()));
+            assert_eq!(game.name, name, "{product}");
+        }
     }
 
     #[test]

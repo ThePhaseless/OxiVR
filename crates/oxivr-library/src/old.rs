@@ -5,7 +5,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use windows::Win32::Foundation::{ERROR_CANCELLED, ERROR_UNSUPPORTED_TYPE, HANDLE, HWND};
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_CANCELLED, ERROR_UNSUPPORTED_TYPE, HANDLE, HWND,
+};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
@@ -64,6 +66,15 @@ pub fn find(problems: &mut Vec<String>) -> Result<Old, String> {
     let options = subkeys(HKEY_LOCAL_MACHINE, OPTIONS)
         .map_err(|e| format!("cannot list the hook.cmd entries: {e}"))?;
     for exe in options {
+        // Windows lets nobody read the entries of some of its own programs.
+        let key = open_key(
+            HKEY_LOCAL_MACHINE,
+            &format!(r"{OPTIONS}\{exe}"),
+            KEY_QUERY_VALUE,
+        );
+        if key.is_err_and(|e| is(&e, ERROR_ACCESS_DENIED)) {
+            continue;
+        }
         match is_hooked(&exe) {
             Ok(true) if revive::is_removable(&exe) => hooks.push(exe),
             Ok(true) => problems.push(format!("cannot remove the hook.cmd entry of {exe:?}")),
