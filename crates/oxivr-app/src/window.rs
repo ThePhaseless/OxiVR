@@ -1039,9 +1039,9 @@ impl Window {
         // The shelf hears nothing of the pointer while a game is open.
         self.pointer.take();
         self.send(Command::Open(Some(key.clone())));
-        if !runs {
-            self.send(Command::Start(key.clone(), once));
-        }
+        // Also for a game that runs: it may have ended since the last look. The worker looks anew
+        // and starts nothing twice.
+        self.send(Command::Start(key.clone(), once));
         self.open = Some(Open {
             key,
             phase: Phase::AtTile,
