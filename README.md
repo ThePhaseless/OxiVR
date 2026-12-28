@@ -16,7 +16,7 @@ Direct3D 12, OpenGL i Vulkan z etapu 4 sprawdza zadanie `graphics` w GitHub Acti
 
 Etap 5 dodał zdjęcie gogli, utratę gogli i środowiska OpenXR, zmianę ustawień gogli podczas gry, wszystkie granice wersji SDK i porównanie z biblioteką Mety. Jego testy przechodzą w GitHub Actions, a na goglach potrzebna jest [próba zmian stanu](#próba-zmian-stanu-na-goglach).
 
-Etap 6 dodał listę gier, okno na pulpicie i wpisy w bibliotece SteamVR. Kod Windows z tego etapu był na razie tylko zbudowany na Linuksie. Jego testy uruchomi dopiero GitHub Actions, na zmyślonych bibliotekach gier i ze zmyślonym SteamVR. Z prawdziwym SteamVR i prawdziwymi grami potrzebna jest [próba listy gier](#próba-listy-gier).
+Etap 6 dodał listę gier, okno na pulpicie i wpisy w bibliotece SteamVR. Jego testy przechodzą w GitHub Actions na zmyślonych bibliotekach gier i ze zmyślonym SteamVR. Z prawdziwym SteamVR i prawdziwymi grami potrzebna jest [próba listy gier](#próba-listy-gier).
 
 Do etapu 6 doszło nowe okno: półka z okładkami, kroki startu gry, wybór środowiska OpenXR, ikona gogli i start gier bez oprogramowania Mety. Testy okna przeszły na Windows Server 2025. Na Windows 11 okno było otwarte 28 grudnia 2026 bez gogli, a cała [próba okna](#próba-okna) jeszcze czeka.
 
