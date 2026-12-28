@@ -32,6 +32,7 @@ SetupMutex=OxiVR-Setup
 UsePreviousLanguage=no
 ; Without windows11, which replaces the message boxes of Windows in the light theme.
 WizardStyle=modern dynamic
+WizardSizePercent=100
 SetupIconFile=..\crates\oxivr-app\oxivr.ico
 WizardSmallImageFile=..\crates\oxivr-app\oxivr.png
 ; Without it, Inno Setup shows its own picture in the dark theme.
@@ -167,6 +168,12 @@ begin
       Exit;
     Result := CanWriteAll;
   end;
+end;
+
+procedure InitializeWizard;
+begin
+  // The two pages have one line each.
+  WizardForm.ClientHeight := WizardForm.ClientHeight - ScaleY(170);
 end;
 
 function InitializeSetup: Boolean;

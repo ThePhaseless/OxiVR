@@ -98,7 +98,7 @@ impl Window {
             .margin(Thickness::new(0.0, TITLE_BAR, 0.0, 0.0))
             .horizontal_alignment(HorizontalAlignment::Center)
             .vertical_alignment(VerticalAlignment::Center)
-            .content(with_shadow(card.into(), 8.0, 32.0, 16.0, 89))
+            .content(with_shadow(card.into(), 8.0, 32.0, 8.0, 56))
             .into()
     }
 

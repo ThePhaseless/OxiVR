@@ -20,7 +20,7 @@ Etap 6 dodał listę gier, okno na pulpicie i wpisy w bibliotece SteamVR. Kod Wi
 
 Do etapu 6 doszło nowe okno: półka z okładkami, kroki startu gry, wybór środowiska OpenXR, ikona gogli i start gier bez oprogramowania Mety. Testy okna przeszły na Windows Server 2025. Na Windows 11 okno było otwarte 28 grudnia 2026 bez gogli, a cała [próba okna](#próba-okna) jeszcze czeka.
 
-Etap 7 dodał instalator, dezinstalator i przejście z Revive lub Revived. Kod był na razie tylko zbudowany na Linuksie, a skryptu instalatora nie da się tam uruchomić. Jego testy uruchomi dopiero GitHub Actions. Na prawdziwym komputerze nikt jeszcze niczego z tego etapu nie sprawdził, dlatego potrzebna jest [próba instalatora](#próba-instalatora).
+Etap 7 dodał instalator, dezinstalator i przejście z Revive lub Revived. Testy na Windows Server 2025 instalują OxiVR, aktualizują go i usuwają, a potem porównują pliki i rejestr. Przejście sprawdzają na zmyślonym Revive. Na prawdziwym komputerze nikt jeszcze niczego z tego etapu nie sprawdził, dlatego potrzebna jest [próba instalatora](#próba-instalatora).
 
 | Część | Zadanie |
 |---|---|

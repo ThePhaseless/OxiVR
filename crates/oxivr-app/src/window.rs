@@ -1643,16 +1643,16 @@ pub fn flyout(width: f64, content: impl Into<View>) -> Flyout {
 
 /// Lays a soft shadow under a part of the window. WinUI's own one cannot be reached.
 pub fn with_shadow(part: View, radius: f64, blur: f64, drop: f64, alpha: u8) -> Grid {
-    const LAYERS: u8 = 8;
+    // As a blurred shadow has it: full under the part, half at its edge, nothing at the end of the
+    // blur. So the strip that lies free below the part fades, too.
+    const LAYERS: u8 = 16;
     let mut parts: Vec<View> = (1..=LAYERS)
         .map(|layer| {
-            // Closer together near the part, so that the outer edge fades away.
-            let out = blur * (f64::from(layer) / f64::from(LAYERS)).powi(2);
+            let out = blur * (2.0 * f64::from(layer) / f64::from(LAYERS) - 1.0);
             Border::new()
                 .margin(Thickness::new(-out, drop - out, -out, -drop - out))
-                .corner_radius(radius + out)
-                // At the edge of a part a blurred shadow has half of its strength.
-                .background(Color::argb(alpha / 2 / LAYERS, 0, 0, 0))
+                .corner_radius((radius + out).max(0.0))
+                .background(Color::argb(alpha / LAYERS, 0, 0, 0))
                 .is_hit_test_visible(false)
                 .into()
         })

@@ -8,13 +8,15 @@ use std::path::Path;
 use std::process::Command;
 
 /// Where Windows itself notes programs that ran.
-const NOTES_OF_WINDOWS: [&str; 4] = [
+const NOTES_OF_WINDOWS: [&str; 5] = [
     // The names of programs whose windows it has shown
     r"\MuiCache",
     // Programs that it has looked at for known problems
     r"\AppCompatFlags",
     // How often each program was used from the taskbar
     r"\Explorer\FeatureUsage",
+    // When each program with a window was opened last, for the search
+    r"\Search\JumplistData",
     // Programs that have used much memory
     r"\RADAR\HeapLeakDetection",
 ];
