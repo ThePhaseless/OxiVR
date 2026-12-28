@@ -369,9 +369,8 @@ begin
   case CurPageID of
     wpSelectDir: begin
       WizardForm.NextButton.Caption := ButtonText;
-      // Setup gives the focus to the first button, and Enter would open the folder dialog. Without
-      // a focus, Enter presses the default button, and that one is blue.
-      WizardForm.ActiveControl := nil;
+      // Setup gives the focus to the first button, and Enter would open the folder dialog.
+      WizardForm.ActiveControl := WizardForm.NextButton;
     end;
     // Only the icon, the title and the bar. Setup has already greyed out the X of the window.
     wpInstalling: begin
@@ -423,7 +422,9 @@ begin
   Form.ClientWidth := ScaleX(440);
   Form.ClientHeight := ScaleY(104);
   Form.OuterNotebook.Height := Form.ClientHeight;
-  // Inno Setup has loaded a small picture, which would be blurred.
+  // Inno Setup has loaded a small picture, which would be blurred. It takes none larger than the
+  // place for it, and PlaceHeader shrinks both.
+  Form.WizardSmallBitmapImage.SetBounds(0, 0, 256, 256);
   InitializeBitmapImageFromIcon(Form.WizardSmallBitmapImage, ExpandConstant('{app}\oxivr.ico'), clNone, [256]);
   PlaceHeader(Form.MainPanel, Form.WizardSmallBitmapImage, Form.PageNameLabel, Form.PageDescriptionLabel, Form.ClientWidth);
   PlaceBar(Form.ProgressBar, Form.MainPanel, Form.PageDescriptionLabel);

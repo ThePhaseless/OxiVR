@@ -483,7 +483,7 @@ fn one_click_installs() {
     let page = computer.wait_for_page(PAGE, INSTALL);
     computer.shows(page, &format!("Version {VERSION}"));
     computer.picture(page, "install-page-english");
-    // The blue button is the one that Enter presses. Nothing else is asked.
+    // Enter presses this button and not the one for the folder. Nothing else is asked.
     page.press(VK_RETURN);
     assert_eq!(exit_code(&mut setup), 0);
     let app = computer.take_over();
