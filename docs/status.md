@@ -1,6 +1,6 @@
 # Status
 
-Milestone 7 of 8 is in progress. The features are there for trials with the first 64-bit games, but **no real game has been checked yet**. 32-bit games are not supported.
+Milestone 7 of 8 is in progress. The features are there for trials with the first 64-bit games, but **no real game has been played in a headset yet**. 32-bit games are not supported.
 
 | Milestone | What it added | Tested in GitHub Actions | Still needs a person |
 |---|---|---|---|
@@ -18,3 +18,4 @@ GitHub Actions uses [XRMimic](../ci/XRMIMIC.md), a simulated headset. A software
 
 - The code of milestone 1 worked on Windows 11 with a Steam Frame and SteamVR 2.19.7 on 27 December 2026: the library swap, the main test, the visibility test and the scene. That build was made on Linux. The headset was off for only about 3 seconds.
 - The window was opened on Windows 11 on 28 December 2026, without a headset. Its automatic tests run on Windows Server 2025.
+- On 28 December 2026 the installer and the window worked on Windows 11 with Meta's software 210 installed. OxiVR found the first real game, Oculus First Contact, with its cover, and the game asked for LibOVR and got OxiVR. No headset was connected, so the game ended with its own message about a missing headset.
