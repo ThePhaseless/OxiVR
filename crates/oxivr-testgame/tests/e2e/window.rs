@@ -724,18 +724,33 @@ fn game_that_ends_at_once() {
     app.close();
 }
 
-/// With animations, the player sees how the first line of a start fills from the left.
+/// With animations, the player sees how the first line of a start fills from the left, also when the
+/// game ends before its card is there.
 #[test]
 #[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
 fn a_line_fills_from_the_left() {
     let sandbox = Sandbox::new("window-line");
     let library = sandbox.library("first", &sandbox.big.join("first"));
-    let parameters = "--plain --hidden --reach library";
-    sandbox.install(&library, "loading", "Loading.exe", parameters);
-    cover("loading", [90, 80, 200]);
+    let reach = "--plain --hidden --reach library";
+    sandbox.install(&library, "loading", "Loading.exe", reach);
+    sandbox.install(&library, "bad-end", "Bad.exe", "--plain --exit 12");
+    // Not blue: while such a cover grows, its edge would look like a line that fills.
+    cover("loading", [230, 120, 90]);
+    cover("bad-end", [230, 120, 90]);
     let app = App::open_with(&sandbox, true);
-    app.wait_for_rows(&[("Loading", "")]);
-    app.tile("Loading").press();
+    app.wait_for_rows(&[("Bad End", ""), ("Loading", "")]);
+    a_line_fills(&app, "Bad End", [DONE, FAILED, WAITS, WAITS]);
+    app.back();
+    app.wait_for_shelf();
+    a_line_fills(&app, "Loading", [DONE, DONE, NOW, WAITS]);
+    app.press("kill");
+    app.wait_for_shelf();
+    app.close();
+}
+
+#[track_caller]
+fn a_line_fills(app: &App, game: &str, steps: [&str; 4]) {
+    app.tile(game).press();
     // The place of the line is known only later, so the pictures come first.
     let mut screens = Vec::new();
     let begin = Instant::now();
@@ -743,7 +758,7 @@ fn a_line_fills_from_the_left() {
         screens.push(app.frame.screen());
         std::thread::sleep(Duration::from_millis(15));
     }
-    app.wait_for_steps([DONE, DONE, NOW, WAITS]);
+    app.wait_for_steps(steps);
     let frame = app.frame.place();
     let [from, to] = ["step0", "step1"].map(|id| app.find(&[By::Id(id)]).place());
     let y = (from.top + from.bottom) / 2 - frame.top;
@@ -758,14 +773,11 @@ fn a_line_fills_from_the_left() {
         .iter()
         .map(|screen| [left, right].map(|x| is_filled(screen, x)))
         .collect();
-    assert_eq!(filled.last(), Some(&[true, true]), "{filled:?}");
+    assert_eq!(filled.last(), Some(&[true, true]), "{game}: {filled:?}");
     assert!(
         filled.contains(&[true, false]),
-        "never half full: {filled:?}"
+        "{game}, never half full: {filled:?}"
     );
-    app.press("kill");
-    app.wait_for_shelf();
-    app.close();
 }
 
 #[test]

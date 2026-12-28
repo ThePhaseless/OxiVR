@@ -52,7 +52,7 @@ impl Window {
         let over_tile = layout.over(layout.tile(index.unwrap_or_default(), self.scroll));
         let (scale, x, y) = if is_large { (1.0, 0.0, 0.0) } else { over_tile };
 
-        let run = self.open_run();
+        let run = self.drawn_run();
         // `None`: the game runs, or nothing happens.
         let step = match run {
             Run::Going { done, .. } if !open.is_settled => Some(done.min(STEPS - 1)),
@@ -148,8 +148,9 @@ impl Window {
         row: &Row,
         context: &mut ViewContext<Self>,
     ) -> View {
-        let run = self.open_run();
-        let mut parts = vec![keyed("top", self.top_line(open, row, &run, context))];
+        let top = self.top_line(open, row, &self.open_run(), context);
+        let mut parts = vec![keyed("top", top)];
+        let run = self.drawn_run();
         let has_steps = match run {
             Run::Idle => false,
             Run::Going { .. } => !open.is_settled,

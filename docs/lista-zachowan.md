@@ -293,6 +293,7 @@ Test `every_behaviour_names_its_tests` pilnuje, żeby każda nazwa z listy istni
 | Kroki startu gry aż do obrazu w goglach | `window::steps_of_a_game_that_loads_libovr`, `runtime::steps_to_the_picture`, `start::nothing_is_drawn_ahead`, `swap::stages_are_told_once` |
 | Kroki i koniec gry, którą uruchomił ktoś inny albo której program startowy zniknął | `window::steps_without_the_launcher`, `worker::a_game_from_look_to_look` |
 | Nieudany start w oknie: krok, przyczyna, dziennik, kopiowanie i ponowienie, bez osobnego komunikatu | `window::failed_start`, `window::game_that_ends_at_once`, `start::a_launcher_that_started_nothing` |
+| Pasek między krokami zapełnia się na oczach gracza, także gdy gra pada od razu | `window::a_line_fills_from_the_left` |
 | Zabicie gry: jedno kliknięcie bez okna gry, dwa z oknem; inne programy działają dalej, a następny start jest bezpieczny | `window::kill`, `window::kill_ends_one_run_only` |
 | Windows nie pozwala zakończyć gry | `window::kill_that_windows_refuses` |
 | Pytanie o gogle: kiedy pada, co znaczy odpowiedź i kiedy trafia do dziennika | `runtime::headset`, `window::headset_question_that_fails`, `worker::when_we_ask_for_the_headset`, `worker::answers_about_the_headset`, `runtimes::folder_of_a_client` |

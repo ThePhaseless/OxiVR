@@ -693,6 +693,20 @@ impl Window {
         }
     }
 
+    /// What the steps, the log and the cover show. An error shows only when the steps have come to
+    /// it, because a game may fail before the card is even there.
+    pub fn drawn_run(&self) -> Run {
+        match (self.open_run(), &self.open) {
+            (Run::Failed { step, .. }, Some(open)) if open.shown < start::target(step) => {
+                Run::Going {
+                    done: step,
+                    had_window: false,
+                }
+            }
+            (run, _) => run,
+        }
+    }
+
     /// The runtime behind a choice. `None` in the choice: the one of Windows.
     pub fn runtime(&self, chosen: Option<&Path>) -> Option<&Runtime> {
         let mut all = self.view.iter().flat_map(|view| &view.runtimes);
@@ -765,13 +779,10 @@ impl Window {
             return;
         }
         match &run {
-            Run::Failed { step, .. } => {
-                // An error is drawn at once.
-                open.shown = start::target(*step);
+            Run::Failed { .. } => {
                 open.is_settled = false;
                 open.log_is_new = true;
                 open.is_ending &= run.is_running();
-                self.stepping = None;
             }
             Run::Going { .. } => open.is_settled = false,
             Run::Idle => {
@@ -790,8 +801,9 @@ impl Window {
 
     /// Draws the next half step of the start, and later the ones after it.
     fn draw_step(&mut self, context: &ComponentContext<Self>) {
-        let Run::Going { done, .. } = self.open_run() else {
-            return;
+        let done = match self.open_run() {
+            Run::Going { done, .. } | Run::Failed { step: done, .. } => done,
+            Run::Idle => return,
         };
         let Some(open) = &mut self.open else {
             return;
