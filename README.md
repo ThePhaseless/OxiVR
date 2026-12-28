@@ -16,7 +16,7 @@ Etap 5 dodał zdjęcie gogli, utratę gogli i środowiska OpenXR, zmianę ustawi
 
 Etap 6 dodał listę gier, okno na pulpicie i wpisy w bibliotece SteamVR. Kod Windows z tego etapu był na razie tylko zbudowany na Linuksie. Jego testy uruchomi dopiero GitHub Actions, na zmyślonych bibliotekach gier i ze zmyślonym SteamVR. Z prawdziwym SteamVR i prawdziwymi grami potrzebna jest [próba listy gier](#próba-listy-gier).
 
-Do etapu 6 doszło nowe okno: półka z okładkami, kroki startu gry, wybór środowiska OpenXR, ikona gogli i start gier bez oprogramowania Mety. Jego kod Windows też był na razie tylko zbudowany na Linuksie, a testy uruchomi GitHub Actions. Na prawdziwym Windows 11 potrzebna jest [próba okna](#próba-okna).
+Do etapu 6 doszło nowe okno: półka z okładkami, kroki startu gry, wybór środowiska OpenXR, ikona gogli i start gier bez oprogramowania Mety. Testy okna przeszły na Windows Server 2025. Na Windows 11 okno było otwarte 28 grudnia 2026 bez gogli, a cała [próba okna](#próba-okna) jeszcze czeka.
 
 | Część | Zadanie |
 |---|---|
@@ -84,7 +84,7 @@ bash ci/check-exports.sh target/x86_64-pc-windows-gnu/debug/oxivr.dll
 
 Testy całości uruchamia zadanie `windows` w `.github/workflows/ci.yml`. Testy `swap::` sprawdzają podmianę biblioteki i nie potrzebują OpenXR. Testy `library::` sprawdzają listę gier, ich uruchamianie i wpisy w SteamVR. Testy `window::` klikają i piszą w prawdziwym oknie, tak jak gracz. Testy `xr::` działają na XRMimic, czyli udawanych goglach, a testy `runtime::` uruchamiają na nim gry z okna. Część z nich bierze `oxivr_testloader.dll` zamiast prawdziwego `openxr_loader.dll`, żeby utracić sesję albo całe środowisko OpenXR.
 
-Testy `library::`, `window::` i `runtime::` zmieniają rejestr, a testy okna także motyw i animacje Windows, więc poza GitHub Actions odmawiają pracy. Okno działa w nich z prawami zwykłego użytkownika i na dokładnie tych plikach Windows App SDK, które są w paczce. Zdjęcia okna w kolejnych stanach są potem w plikach zadania pod nazwą `window`, na przykład `shelf-light.png` i `start-dark.png`.
+Testy `library::`, `window::` i `runtime::` zmieniają rejestr, a testy okna także motyw i animacje Windows, więc działają tylko w GitHub Actions i w Piaskownicy Windows (Windows Sandbox). Okno działa w nich z prawami zwykłego użytkownika i na dokładnie tych plikach Windows App SDK, które są w paczce. Zdjęcia okna w kolejnych stanach są potem w plikach zadania pod nazwą `window`, na przykład `shelf-light.png` i `start-dark.png`.
 
 Gra testowa ma dla tych testów osobne opcje. `--as-user <program>` uruchamia program z prawami zwykłego użytkownika. Przy `--plain`, czyli grze bez LibOVR, `--reach library`, `--reach session` albo `--reach picture` wykonuje kroki startu do podanego, `--hidden` ukrywa jej okno, a `--exit <kod>` kończy ją od razu z tym kodem.
 
@@ -92,7 +92,7 @@ Który test sprawdza które zachowanie, mówi [docs/lista-zachowan.md](docs/list
 
 Zadanie `graphics` bierze programy zbudowane w zadaniu `windows` i uruchamia na XRMimic testy `graphics::`, osobno dla Direct3D 12, OpenGL i Vulkan. OpenGL i Vulkan działają tam na programowych sterownikach Mesa. Mesa służy tylko do testów i nie trafia do paczki dla graczy. Test obrazu w Direct3D 12 działa drugi raz z warstwą debugowania Windows (`ci/check-d3d12.ps1`), która nie może zgłosić żadnego błędu.
 
-Pełny `ci/setup-windows.ps1` zmienia rejestr komputera, dlatego poza GitHub Actions odmawia pracy.
+Pełny `ci/setup-windows.ps1` zmienia rejestr komputera, dlatego działa tylko w GitHub Actions i w Piaskownicy Windows. `ci/sandbox.ps1` otwiera Piaskownicę, uruchamia w niej testy i zapisuje wyniki.
 
 ## Wersja XRMimic
 

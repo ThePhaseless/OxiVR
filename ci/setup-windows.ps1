@@ -45,8 +45,8 @@ $oculusBase = Join-Path $Target 'e2e\Oculus\'
 # All refusals come before the first change.
 if ($Mesa -and $DownloadOnly) { throw '-Mesa and -DownloadOnly do not go together.' }
 if (-not $DownloadOnly) {
-    if ($env:GITHUB_ACTIONS -ne 'true') {
-        throw 'This script changes HKLM, so it runs only on a GitHub Actions runner. Use -DownloadOnly elsewhere.'
+    if ($env:GITHUB_ACTIONS -ne 'true' -and $env:USERNAME -ne 'WDAGUtilityAccount') {
+        throw 'This script changes HKLM, so it runs only on a GitHub Actions runner or in Windows Sandbox. Use -DownloadOnly elsewhere.'
     }
     $user = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not $user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {

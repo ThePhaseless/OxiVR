@@ -1102,6 +1102,7 @@ mod run {
     use std::fs::{self, File};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
+    use std::sync::LazyLock;
     use std::time::{Duration, Instant, SystemTime};
 
     use serde_json::Value;
@@ -1143,10 +1144,25 @@ mod run {
     /// A Microsoft file with a signature and without any LibOVR function.
     const SIGNED_FILE: &str = r"C:\Windows\System32\vcruntime140.dll";
 
-    /// The folder of the built programs.
+    /// The folder of the built programs. `OXIVR_TEST_TARGET` names it when they were built on another
+    /// computer.
     pub fn target() -> &'static Path {
-        let game = Path::new(env!("CARGO_BIN_EXE_oxivr-testgame"));
-        game.parent().unwrap()
+        static FOLDER: LazyLock<PathBuf> = LazyLock::new(|| {
+            std::env::var_os("OXIVR_TEST_TARGET").map_or_else(
+                || {
+                    let game = Path::new(env!("CARGO_BIN_EXE_oxivr-testgame"));
+                    game.parent().unwrap().to_owned()
+                },
+                PathBuf::from,
+            )
+        });
+        &FOLDER
+    }
+
+    /// A computer that nobody keeps: a runner of GitHub Actions or Windows Sandbox.
+    pub fn is_disposable() -> bool {
+        let is = |name, value: &str| std::env::var(name).is_ok_and(|found| found == value);
+        is("GITHUB_ACTIONS", "true") || is("USERNAME", "WDAGUtilityAccount")
     }
 
     /// Deletes the folder, because XRMimic and the validation layer append to their files and an

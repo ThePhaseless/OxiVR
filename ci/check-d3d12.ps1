@@ -5,8 +5,8 @@
 param([Parameter(Mandatory)][string]$Target)
 
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true') {
-    throw 'This script changes the settings of Direct3D for this machine, so it runs only on a GitHub Actions runner.'
+if ($env:GITHUB_ACTIONS -ne 'true' -and $env:USERNAME -ne 'WDAGUtilityAccount') {
+    throw 'This script changes the settings of Direct3D for this machine, so it runs only on a GitHub Actions runner or in Windows Sandbox.'
 }
 $Target = (Resolve-Path $Target).ProviderPath
 

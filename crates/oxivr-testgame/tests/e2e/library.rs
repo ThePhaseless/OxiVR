@@ -25,7 +25,9 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::{HSTRING, Owned, w};
 
-use crate::run::{Decoy, assert_passed, folder, library_folder, oculus, read, target};
+use crate::run::{
+    Decoy, assert_passed, folder, is_disposable, library_folder, oculus, read, target,
+};
 use crate::screen::{Window, has_oxivr, image_path, wait};
 use crate::window::App;
 
@@ -128,10 +130,10 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn new(test: &str) -> Self {
-        assert_eq!(
-            std::env::var("GITHUB_ACTIONS").as_deref(),
-            Ok("true"),
-            "this test changes the registry of the user, so it runs only on a GitHub Actions runner"
+        assert!(
+            is_disposable(),
+            "this test changes the registry of the user, so it runs only on a GitHub Actions runner \
+             or in Windows Sandbox"
         );
         // SAFETY: the new handle belongs only to us.
         let job = unsafe { Owned::new(CreateJobObjectW(None, None).unwrap()) };
