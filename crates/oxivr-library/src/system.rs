@@ -519,7 +519,7 @@ pub fn client_runs(manifest: &Path) -> WinResult<bool> {
 
 /// SteamVR's own OpenXR runtime. `None` when SteamVR is not installed.
 pub fn steamvr_runtime() -> Result<Option<PathBuf>, String> {
-    let file = steamvr_folder()?.map(|folder| folder.join("steamxr_win64.json"));
+    let file = steamvr_folder()?.map(|folder| folder.join(runtimes::STEAMVR));
     Ok(file.filter(|file| file.is_file()))
 }
 

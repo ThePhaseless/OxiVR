@@ -56,6 +56,7 @@ impl Window {
         // `None`: the game runs, or nothing happens.
         let step = match run {
             Run::Going { done, .. } if !open.is_settled => Some(done.min(STEPS - 1)),
+            Run::Waiting => Some(0),
             _ => None,
         };
         let is_failed = matches!(run, Run::Failed { .. });
@@ -154,7 +155,7 @@ impl Window {
         let has_steps = match run {
             Run::Idle => false,
             Run::Going { .. } => !open.is_settled,
-            Run::Failed { .. } => true,
+            Run::Waiting | Run::Failed { .. } => true,
         };
         if has_steps {
             parts.push(keyed("steps", self.steps(layout, open, &run)));
@@ -220,6 +221,12 @@ impl Window {
                     .automation_id("show")
                     .on_click(context.message(Message::Show));
                 buttons.push(keyed("show", show));
+            }
+            if *run == Run::Waiting {
+                let play = accent_button(icons::PLAY, self.text(Label::WithoutHeadset))
+                    .automation_id("without-headset")
+                    .on_click(context.message(Message::WithoutHeadset));
+                buttons.push(keyed("without-headset", play));
             }
         } else if let Run::Failed { .. } = run {
             buttons.push(keyed("retry", self.retry_buttons(row, context)));
@@ -326,10 +333,11 @@ impl Window {
     fn steps(&self, layout: &Layout, open: &Open, run: &Run) -> View {
         let (done, failed, is_flat) = match *run {
             Run::Going { done, had_window } => (done, None, done == 1 && had_window),
-            Run::Failed { step, .. } => (step, Some(step), false),
-            Run::Idle => (0, None, false),
+            Run::Failed { done, step, .. } => (done, Some(step), false),
+            Run::Idle | Run::Waiting => (0, None, false),
         };
         let ring = match failed {
+            None if *run == Run::Waiting => Some(STEPS - 1),
             // The game plays on the monitor and may never go on.
             None if !is_flat => start::ring(open.shown, done),
             _ => None,
@@ -367,11 +375,13 @@ impl Window {
                     .horizontal_alignment(HorizontalAlignment::Center)
                     .children(parts),
             );
-        if is_flat {
-            let text = self.text(Label::NoLibOvr);
-            return steps.automation_help_text(text).tooltip(text);
-        }
-        steps.into()
+        let hint = match run {
+            Run::Waiting => Label::WaitsForHeadset,
+            _ if is_flat => Label::NoLibOvr,
+            _ => return steps.into(),
+        };
+        let text = self.text(hint);
+        steps.automation_help_text(text).tooltip(text)
     }
 
     fn step(&self, step: usize, name: &str, state: Label) -> View {

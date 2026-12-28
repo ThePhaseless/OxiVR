@@ -65,6 +65,15 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     fs::canonicalize(a).unwrap() == fs::canonicalize(b).unwrap()
 }
 
+/// The manifest of an OpenXR runtime. The OpenXR loader takes none without a version.
+fn runtime_manifest(name: &str, library: &Path) -> String {
+    let manifest = json!({
+        "file_format_version": "1.0.0",
+        "runtime": { "name": name, "library_path": library },
+    });
+    manifest.to_string()
+}
+
 /// The path in the form in which Meta's app writes it into the registry.
 fn volume_path(folder: &Path) -> String {
     // `D:\` and the rest.
@@ -169,7 +178,7 @@ impl Sandbox {
         sandbox
     }
 
-    fn steamvr(&self) -> PathBuf {
+    pub fn steamvr(&self) -> PathBuf {
         self.big.join("SteamVR")
     }
 
@@ -186,15 +195,32 @@ impl Sandbox {
         write(&self.steamvr_paths(), paths.to_string());
     }
 
-    fn steamvr_paths(&self) -> PathBuf {
+    pub fn steamvr_paths(&self) -> PathBuf {
         self.data.join(r"openvr\openvrpaths.vrpath")
     }
 
     /// Starts a program with the name of SteamVR's server.
     pub fn start_steamvr(&self) {
-        let server = self.steamvr().join(r"bin\win64\vrserver.exe");
-        copy(&target().join("oxivr-testgame.exe"), &server);
+        let server = self.steamvr_program("vrserver.exe");
         self.start_beside(self.command(&server).arg("--plain"));
+    }
+
+    /// Puts a copy of the test game into SteamVR's folder.
+    fn steamvr_program(&self, name: &str) -> PathBuf {
+        let program = self.steamvr().join(r"bin\win64").join(name);
+        copy(&target().join("oxivr-testgame.exe"), &program);
+        program
+    }
+
+    /// Gives SteamVR an OpenXR runtime with this library, and the programs that start SteamVR.
+    /// Returns its manifest.
+    pub fn steamvr_runtime(&self, library: &Path) -> PathBuf {
+        for program in ["vrstartup.exe", "vrserver.exe"] {
+            self.steamvr_program(program);
+        }
+        let file = self.steamvr().join("steamxr_win64.json");
+        write(&file, runtime_manifest("SteamVR", library));
+        file
     }
 
     pub fn set(&self, name: &'static str, value: &str) {
@@ -234,11 +260,7 @@ impl Sandbox {
     /// manifest, which has a folder of its own.
     pub fn runtime(&self, name: &str, library: &Path) -> PathBuf {
         let file = self.runtime_folder(name).join("runtime.json");
-        let manifest = json!({
-            "file_format_version": "1.0.0",
-            "runtime": { "name": name, "library_path": library },
-        });
-        write(&file, manifest.to_string());
+        write(&file, runtime_manifest(name, library));
         let key = format!(r"{OPENXR}\AvailableRuntimes");
         let value = file.to_str().unwrap();
         reg(&["add", &key, "/v", value, "/t", "REG_DWORD", "/d", "0"]);

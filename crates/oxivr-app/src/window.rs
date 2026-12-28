@@ -187,6 +187,8 @@ pub enum Message {
     KillUnfocused,
     Beat,
     Show,
+    /// Does not wait for the headset any more.
+    WithoutHeadset,
     ListOpened(List),
     /// The player picked this runtime in a list.
     Picked(List, PathBuf),
@@ -520,6 +522,13 @@ impl Component for Window {
                     self.send(Command::Show(open.key.clone()));
                 }
             }
+            Message::WithoutHeadset => {
+                if let Some(open) = &self.open {
+                    self.send(Command::WithoutHeadset(open.key.clone()));
+                    // The button goes away.
+                    self.focus_on(&self.card.clone());
+                }
+            }
 
             Message::ListOpened(list) => {
                 if list == List::Common {
@@ -757,9 +766,9 @@ impl Window {
     /// it, because a game may fail before the card is even there.
     pub fn drawn_run(&self) -> Run {
         match (self.open_run(), &self.open) {
-            (Run::Failed { step, .. }, Some(open)) if open.shown < start::target(step) => {
+            (Run::Failed { done, .. }, Some(open)) if open.shown < start::target(done) => {
                 Run::Going {
-                    done: step,
+                    done,
                     had_window: false,
                 }
             }
@@ -928,7 +937,7 @@ impl Window {
                 open.log_is_new = true;
                 open.is_ending &= run.is_running();
             }
-            Run::Going { .. } => open.is_settled = false,
+            Run::Waiting | Run::Going { .. } => open.is_settled = false,
             Run::Idle => {
                 open.shown = 0;
                 if std::mem::take(&mut open.is_ending) {
@@ -946,7 +955,8 @@ impl Window {
     /// Draws the next half step of the start, and later the ones after it.
     fn draw_step(&mut self, context: &ComponentContext<Self>) {
         let done = match self.open_run() {
-            Run::Going { done, .. } | Run::Failed { step: done, .. } => done,
+            Run::Going { done, .. } | Run::Failed { done, .. } => done,
+            Run::Waiting => 0,
             Run::Idle => return,
         };
         let Some(open) = &mut self.open else {
@@ -979,6 +989,7 @@ impl Window {
         let names = self.step_names();
         let text = match run {
             Run::Idle => return,
+            Run::Waiting => self.text(Label::WaitsForHeadset).to_owned(),
             Run::Going { done: 0, .. } => self.text(Label::StartsNow).to_owned(),
             Run::Going { done, .. } => {
                 format!("{}: {}", names[done - 1], self.text(Label::StepDone))
@@ -1030,7 +1041,7 @@ impl Window {
         let runs = run.is_running();
         let (shown, is_settled) = match run {
             Run::Going { done, .. } => (start::target(done), done == start::STEPS),
-            Run::Failed { step, .. } if runs => (start::target(step), false),
+            Run::Failed { done, .. } if runs => (start::target(done), false),
             _ => (0, false),
         };
         self.close_list(&List::Once(key.clone()));

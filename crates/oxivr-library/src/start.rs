@@ -1,5 +1,7 @@
 //! How a start of a game goes on, how it ended, and how the window draws its steps.
 
+use std::time::Duration;
+
 use crate::texts::Problem;
 
 /// The steps are the game, OxiVR, OpenXR and the headset, counted from 0. Each one is done with the
@@ -15,6 +17,93 @@ pub fn done(set: [bool; STEPS]) -> usize {
 /// The player may be playing already: in the headset, or on the monitor in a visible window.
 pub fn plays(done: usize, had_window: bool) -> bool {
     done == STEPS || (done > 0 && had_window)
+}
+
+/// So long a start waits for the headset. More than `STALL_LIMIT`, because the player may still have
+/// to switch it on.
+pub const HEADSET_LIMIT: Duration = Duration::from_secs(180);
+
+/// What a start does next while it waits for the headset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Next {
+    StartClient,
+    /// Asks the runtime for the headset.
+    Ask,
+    /// Nothing before the next look.
+    Wait,
+    Play,
+    GiveUp,
+}
+
+/// What a look at a waiting start has found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seen {
+    /// Any program of the runtime's client runs.
+    pub client_runs: bool,
+    /// The client can be asked. Before that a question would start a second one.
+    pub is_ready: bool,
+    /// A question has no answer yet.
+    pub is_asking: bool,
+    /// The answer that has just come.
+    pub answer: Option<bool>,
+    /// Since the start.
+    pub waited: Duration,
+}
+
+/// The wait of a start for its headset.
+#[derive(Debug)]
+pub struct Wait {
+    /// The headset was missing at some time. As long as nobody knows, a start looks like any
+    /// other, because the headset may be connected.
+    pub was_missing: bool,
+    /// We have started the client.
+    has_started: bool,
+    /// The client that we started was ready at some time.
+    was_ready: bool,
+}
+
+impl Wait {
+    /// `was_missing`: the headset is known to be missing before the first look.
+    pub fn new(was_missing: bool) -> Self {
+        Self {
+            was_missing,
+            has_started: false,
+            was_ready: false,
+        }
+    }
+
+    /// Called once in each look.
+    pub fn next(&mut self, seen: &Seen) -> Next {
+        self.was_missing |= !seen.is_ready || seen.answer == Some(false);
+        self.was_ready |= self.has_started && seen.is_ready;
+        match seen.answer {
+            Some(true) => return Next::Play,
+            _ if seen.waited >= HEADSET_LIMIT => return Next::GiveUp,
+            // The next look asks again.
+            Some(false) => return Next::Wait,
+            None => {}
+        }
+        if seen.is_ready {
+            return if seen.is_asking {
+                Next::Wait
+            } else {
+                Next::Ask
+            };
+        }
+        if seen.client_runs {
+            return Next::Wait;
+        }
+        if !self.has_started {
+            self.has_started = true;
+            return Next::StartClient;
+        }
+        // It was there and is gone, so somebody has closed it.
+        if self.was_ready {
+            Next::GiveUp
+        } else {
+            Next::Wait
+        }
+    }
 }
 
 /// How a start ended.
@@ -43,6 +132,7 @@ impl End {
                 // The game ran already.
                 Some(Problem::Running) => None,
                 Some(Problem::Blocked | Problem::Incomplete) => Some(1),
+                Some(Problem::NoHeadset) => Some(STEPS - 1),
                 _ => (self.code != 0).then_some(0),
             },
             1 if self.is_blocked => Some(1),
@@ -152,11 +242,93 @@ mod tests {
             (Problem::Incomplete.code(), Some(1)),
             (Problem::Away.code(), Some(0)),
             (Problem::NotListed.code(), Some(0)),
+            (Problem::NoHeadset.code(), Some(3)),
             (1, Some(0)),
             (-1, Some(0)),
         ] {
             assert_eq!(end(0, code).failed_step(), step, "{code}");
             assert_eq!(end(0, code).problem(), Problem::from_code(code));
+        }
+    }
+
+    #[test]
+    fn a_start_that_waits_for_the_headset() {
+        let off = Seen {
+            client_runs: false,
+            is_ready: false,
+            is_asking: false,
+            answer: None,
+            waited: Duration::ZERO,
+        };
+        let starting = Seen {
+            client_runs: true,
+            ..off
+        };
+        let ready = Seen {
+            is_ready: true,
+            ..starting
+        };
+        let asking = Seen {
+            is_asking: true,
+            ..ready
+        };
+        let answered = |answer| Seen {
+            answer: Some(answer),
+            ..ready
+        };
+        // Each look with what follows from it, and whether the headset was missing by then.
+        let connected = vec![
+            (ready, Next::Ask, false),
+            (asking, Next::Wait, false),
+            (answered(true), Next::Play, false),
+        ];
+        let closed_by_the_player = vec![
+            (off, Next::StartClient, true),
+            // Only once.
+            (off, Next::Wait, true),
+            // Not asked too early.
+            (starting, Next::Wait, true),
+            (ready, Next::Ask, true),
+            (answered(false), Next::Wait, true),
+            (ready, Next::Ask, true),
+            (answered(false), Next::Wait, true),
+            // It starts anew.
+            (starting, Next::Wait, true),
+            (off, Next::GiveUp, true),
+        ];
+        // A lone server that another program had started.
+        let without_us = vec![
+            (ready, Next::Ask, false),
+            (answered(false), Next::Wait, true),
+            (off, Next::StartClient, true),
+        ];
+        // The window knew it before the first look.
+        let known_to_be_missing = vec![(ready, Next::Ask, true), (asking, Next::Wait, true)];
+        for (was_missing, looks) in [
+            (false, connected),
+            (false, closed_by_the_player),
+            (false, without_us),
+            (true, known_to_be_missing),
+        ] {
+            let mut wait = Wait::new(was_missing);
+            for (seen, next, was_missing) in looks {
+                assert_eq!(wait.next(&seen), next, "{seen:?}");
+                assert_eq!(wait.was_missing, was_missing, "{seen:?}");
+            }
+        }
+
+        for (seen, next) in [
+            (off, Next::GiveUp),
+            (ready, Next::GiveUp),
+            (asking, Next::GiveUp),
+            (answered(false), Next::GiveUp),
+            (answered(true), Next::Play),
+        ] {
+            let late = Seen {
+                waited: HEADSET_LIMIT,
+                ..seen
+            };
+            assert_eq!(Wait::new(false).next(&late), next, "{late:?}");
         }
     }
 

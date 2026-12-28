@@ -25,7 +25,7 @@ mod launch {
     };
     use oxivr_inject::inject;
     use oxivr_library::files::{Known, Player};
-    use oxivr_library::games::{Program, Scanner, State};
+    use oxivr_library::games::{Program, Scanner};
     use oxivr_library::openvr::{Connection, SteamVr};
     use oxivr_library::running::{Events, programs, show_window};
     use oxivr_library::texts::{self, Language, Problem};
@@ -457,14 +457,7 @@ mod launch {
         {
             name.clone_from(&game.name);
         }
-        let problem = match game.as_ref().map(|game| &game.state) {
-            Some(State::Ready) => None,
-            Some(State::Away) => Some(Problem::Away),
-            Some(State::Updating) => Some(Problem::Updating),
-            Some(State::FileMissing) => Some(Problem::FileMissing),
-            Some(State::Not64Bit) => Some(Problem::Not64Bit),
-            None => Some(Problem::NotListed),
-        };
+        let problem = Problem::of(game.as_ref().map(|game| &game.state));
         match (game, problem) {
             (Some(game), None) => Ok(Target {
                 exe: game.exe,

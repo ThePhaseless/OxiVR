@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::mem::take;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsHandle, AsRawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Program};
@@ -22,14 +22,16 @@ use oxivr_library::files::{
 use oxivr_library::games::{Game, Scanner, State, added_key};
 use oxivr_library::revive::{Found, Old};
 use oxivr_library::running::{self, Events, Progress};
-use oxivr_library::runtimes::{Runtime, is_same};
-use oxivr_library::start::{End, plays};
+use oxivr_library::runtimes::{Runtime, is_same, starter};
+use oxivr_library::start::{End, Next, Seen, Wait, plays};
 use oxivr_library::texts::{Label, Language, Meta, Problem};
 use oxivr_library::{old, openvr, system};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::GetBinaryTypeW;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::Win32::System::Threading::{CREATE_NO_WINDOW, INFINITE, WaitForMultipleObjects};
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, INFINITE, WaitForMultipleObjects, WaitForSingleObject,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, GetWindowThreadProcessId,
 };
@@ -51,13 +53,15 @@ pub enum Command {
     /// The key, and the manifest of the OpenXR runtime when it is for this one start.
     Start(String, Option<PathBuf>),
     Kill(String),
+    /// Starts a game that waits for the headset, without the headset.
+    WithoutHeadset(String),
     /// Brings the window of the game to the front.
     Show(String),
     /// Stores the OpenXR runtime of this game, or of all without a key. `None`: the one of Windows.
     Choose(Option<String>, Option<PathBuf>),
     /// The game whose cover fills the window.
     Open(Option<String>),
-    /// A start has come further.
+    /// A start has come further, or a question about the headset has ended.
     Look,
     /// The launcher of this game has ended.
     Ended {
@@ -106,6 +110,8 @@ pub enum Move {
 pub enum Run {
     #[default]
     Idle,
+    /// The runtime has no headset yet, so the game has not been started.
+    Waiting,
     Going {
         /// How many steps of the start are done.
         done: usize,
@@ -113,6 +119,8 @@ pub enum Run {
         had_window: bool,
     },
     Failed {
+        /// How many steps are done.
+        done: usize,
         step: usize,
         reason: Option<String>,
         log: Vec<LogLine>,
@@ -127,11 +135,11 @@ impl Run {
         had_window: false,
     };
 
-    /// The game has a process or a launcher of ours.
+    /// The game has a process or a launcher of ours, or its start waits for the headset.
     pub fn is_running(&self) -> bool {
         match self {
             Self::Idle => false,
-            Self::Going { .. } => true,
+            Self::Waiting | Self::Going { .. } => true,
             Self::Failed { still_runs, .. } => *still_runs,
         }
     }
@@ -139,6 +147,7 @@ impl Run {
     /// The player may be playing it already, so ending it needs a second click.
     pub fn is_played(&self) -> bool {
         match *self {
+            Self::Waiting => false,
             Self::Going { done, had_window } => plays(done, had_window),
             _ => self.is_running(),
         }
@@ -201,7 +210,7 @@ pub fn run(
 #[derive(Default)]
 struct Memory {
     run: Run,
-    /// Our launcher of this game has not ended yet.
+    /// Our launcher of this game has not ended yet, or its start waits for the headset.
     has_launcher: bool,
     /// When the last start began.
     since: Option<SystemTime>,
@@ -214,7 +223,7 @@ struct Worker {
     window: ComponentCompletion<Message>,
     language: Language,
     folder: PathBuf,
-    /// For the threads that wait for a launcher.
+    /// For the threads that wait for a launcher or a question.
     sender: Sender<Command>,
     scanner: Scanner,
     player: Player,
@@ -240,6 +249,7 @@ struct Worker {
     logged: Option<i32>,
     headset: Headset,
     question: Option<Question>,
+    waiting: Option<Waiting>,
     /// The problems of the last pass, which are in the log already.
     problems: Vec<String>,
     /// The player knows already that the libraries cannot be read.
@@ -297,6 +307,7 @@ impl Worker {
             logged: None,
             headset: Headset::default(),
             question: None,
+            waiting: None,
             problems: Vec::new(),
             unread: false,
             errors: Vec::new(),
@@ -378,6 +389,14 @@ impl Worker {
                 if let Some(memory) = self.memory.get_mut(&key) {
                     memory.kill |= runs;
                 }
+                if self.stops_waiting(&key) {
+                    self.ended(&key, 0, 0, false);
+                }
+            }
+            Command::WithoutHeadset(key) => {
+                if self.stops_waiting(&key) {
+                    self.launch(&key);
+                }
             }
             Command::Show(key) => self.show_game(&key),
             Command::Choose(key, file) => {
@@ -429,23 +448,187 @@ impl Worker {
 
     /// Starts the game, unless it runs already.
     fn start(&mut self, key: String, once: Option<PathBuf>) {
-        let Some(game) = self.game(&key).filter(|_| !self.runs(&key)) else {
+        if self.game(&key).is_none() || self.runs(&key) {
             return;
+        }
+        let used = match self.is_high {
+            // Our choice of a runtime would not count, and its client would get our rights.
+            true => Ok(None),
+            false => self.runtime_of(&key, once.as_deref()),
         };
-        let memory = self.memory.entry(key.clone()).or_default();
-        *memory = Memory {
+        let runtime = used
+            .inspect_err(|text| write_file(LOG_ERROR, text))
+            .ok()
+            .flatten();
+        let memory = Memory {
             run: Run::STARTED,
             has_launcher: true,
             since: Some(SystemTime::now()),
-            once: once.clone(),
+            once,
             kill: false,
         };
+        self.memory.insert(key.clone(), memory);
+        // Only one game can have the headset, so the newest start is the one that waits.
+        if let Some(old) = self.waiting.take() {
+            self.ended(&old.key, 0, 0, false);
+        }
+        let client = runtime.and_then(|file| {
+            // Without the program, for example after SteamVR was uninstalled, it is no known client.
+            Some((starter(&file).filter(|program| program.is_file())?, file))
+        });
+        let Some((starter, runtime)) = client else {
+            // The client of this runtime starts with the game, if it can.
+            return self.launch(&key);
+        };
+        // The icon may know already that this runtime has no headset.
+        let icon = &self.headset;
+        let was_missing = self.question.is_none()
+            && icon.passes.is_some()
+            && icon.answer != Some(true)
+            && icon
+                .runtime
+                .as_deref()
+                .is_some_and(|icon| is_same(icon, &runtime));
+        // The icon's one, so that there are never two.
+        self.question = None;
+        // The pass that follows takes the first look.
+        self.waiting = Some(Waiting {
+            key,
+            runtime,
+            starter,
+            wait: Wait::new(was_missing),
+            since: Instant::now(),
+            question: None,
+        });
+    }
+
+    /// The manifest of the runtime that a start of this game uses. `None`: Windows has none.
+    fn runtime_of(&self, key: &str, once: Option<&Path>) -> Result<Option<PathBuf>, String> {
+        match once.or(self.player.used_runtime(key)) {
+            Some(file) => Ok(Some(file.to_owned())),
+            None => system::default_runtime(),
+        }
+    }
+
+    /// `true`: this game did wait for the headset.
+    fn stops_waiting(&mut self, key: &str) -> bool {
+        self.waiting.take_if(|waiting| waiting.key == key).is_some()
+    }
+
+    /// Goes on with the start that waits for the headset. Only a yes of the runtime or the player
+    /// starts the game here, never an error.
+    fn wait_for_headset(&mut self, is_ready: bool, problems: &mut Vec<String>) {
+        let Some(mut waiting) = self.waiting.take() else {
+            return;
+        };
+        let key = waiting.key.clone();
+        let Some(memory) = self.memory.get_mut(&key) else {
+            return;
+        };
+        if !matches!(memory.run, Run::STARTED | Run::Waiting) {
+            // Somebody else has started the game meanwhile, so its own state counts and nothing of
+            // this start.
+            memory.once = None;
+            memory.since = None;
+            return self.ended(&key, 0, 0, false);
+        }
+        let once = memory.once.clone();
+        let game = self.game(&key);
+        if let Some(problem) = Problem::of(game.as_ref().map(|game| &game.state)) {
+            return self.not_started(&key, problem, "see the list of games");
+        }
+        let used = self.runtime_of(&key, once.as_deref());
+        if known(used, problems).is_some_and(|used| !is_same(&used, &waiting.runtime)) {
+            // The player has chosen another one meanwhile.
+            return self.launch(&key);
+        }
+        let code = waiting.question.as_mut().and_then(Question::result);
+        if code.is_some() {
+            waiting.question = None;
+        }
+        // Without a connected headset SteamVR refuses the question itself, which is a no too.
+        let answer = code.map(|code| code == Some(crate::HEADSET_ON));
+        let icon = self.headset.runtime.as_deref();
+        if let Some(is_connected) = answer
+            && icon.is_some_and(|icon| is_same(icon, &waiting.runtime))
+        {
+            // The icon gets no answer of its own while a start waits or a game runs.
+            let code = match is_connected {
+                true => crate::HEADSET_ON,
+                false => crate::HEADSET_OUT,
+            };
+            self.headset_answered(Some(&waiting.runtime), Some(code));
+        }
+        let client_runs = system::client_runs(&waiting.runtime).unwrap_or_else(|e| {
+            problems.push(format!("cannot look for {:?}: {e}", waiting.runtime));
+            // As if it ran: that neither starts it nor ends the wait.
+            true
+        });
+        let seen = Seen {
+            client_runs,
+            is_ready,
+            is_asking: waiting.question.is_some(),
+            answer,
+            waited: waiting.since.elapsed(),
+        };
+        match waiting.wait.next(&seen) {
+            Next::Wait => {}
+            Next::StartClient => {
+                if let Err(e) = start_client(&waiting.starter) {
+                    // The wait goes on: the player can start it, or play without the headset.
+                    let text = format!("cannot start {}: {e}", waiting.starter.display());
+                    self.fail(&text, Label::SteamVrNotStarted);
+                }
+            }
+            Next::Ask => match Question::ask(&waiting.runtime) {
+                Ok(question) => {
+                    question.wake(self.sender.clone());
+                    waiting.question = Some(question);
+                }
+                Err(e) => problems.push(format!("cannot start --headset: {e}")),
+            },
+            Next::Play => {
+                let seconds = seen.waited.as_secs_f32();
+                let text = format!("{key} has a headset after {seconds:.1} s");
+                write_file(LOG_INFO, &text);
+                return self.launch(&key);
+            }
+            Next::GiveUp => {
+                let text = format!("see {HEADSET_LOG}");
+                return self.not_started(&key, Problem::NoHeadset, &text);
+            }
+        }
+        if waiting.wait.was_missing
+            && let Some(memory) = self.memory.get_mut(&key)
+        {
+            memory.run = Run::Waiting;
+        }
+        self.waiting = Some(waiting);
+    }
+
+    /// Ends a start before its launcher.
+    fn not_started(&mut self, key: &str, problem: Problem, reason: &str) {
+        let text = format!("{key} was not started, {problem:?}: {reason}");
+        write_file(LOG_ERROR, &text);
+        self.ended(key, problem.code(), 0, false);
+    }
+
+    /// Starts the launcher of a game whose `Memory` is ready.
+    fn launch(&mut self, key: &str) {
+        let Some(memory) = self.memory.get_mut(key) else {
+            return;
+        };
+        memory.run = Run::STARTED;
+        let once = memory.once.clone();
+        let key = key.to_owned();
         // Our own handles, so that what the start has reached stays known when the game and its
         // launcher are gone. Only the launcher resets them. Without an exe there are none.
-        let events = running::job_of(&game.exe)
-            .and_then(|job| Events::open(&job))
-            .inspect_err(|text| write_file(LOG_INFO, &format!("no events of {key}: {text}")))
-            .ok();
+        let events = self.game(&key).and_then(|game| {
+            running::job_of(&game.exe)
+                .and_then(|job| Events::open(&job))
+                .inspect_err(|text| write_file(LOG_INFO, &format!("no events of {key}: {text}")))
+                .ok()
+        });
         let launcher = std::env::current_exe().map(|own| own.with_file_name("oxivr-launch.exe"));
         let child = launcher.and_then(|launcher| {
             let mut program = Program::new(launcher);
@@ -518,6 +701,11 @@ impl Worker {
                 };
                 let name = game.map(|game| game.name).unwrap_or_default();
                 Run::Failed {
+                    // Nothing has begun without the headset.
+                    done: match problem {
+                        Some(Problem::NoHeadset) => 0,
+                        _ => step,
+                    },
                     step,
                     reason: problem.map(|problem| problem.text(&name, self.language)),
                     log: lines_since(since.unwrap_or_else(SystemTime::now)),
@@ -790,6 +978,7 @@ impl Worker {
         self.look(&mut problems);
         let steamvr_runs = known(system::steamvr_runs(), &mut problems);
         self.run_sync(changed, steamvr_runs);
+        self.wait_for_headset(steamvr_runs, &mut problems);
 
         let chosen = self.player.runtimes.values().chain([&self.player.runtime]);
         let once = self.memory.values().map(|memory| &memory.once);
@@ -1115,6 +1304,27 @@ impl Schedule {
     }
 }
 
+/// The start that waits for the headset.
+struct Waiting {
+    key: String,
+    /// The manifest of its runtime.
+    runtime: PathBuf,
+    /// The program that starts the client of that runtime.
+    starter: PathBuf,
+    wait: Wait,
+    since: Instant,
+    question: Option<Question>,
+}
+
+/// Starts the client of a runtime and does not wait for it.
+fn start_client(starter: &Path) -> std::io::Result<()> {
+    write_file(LOG_INFO, &format!("OxiVR starts {}", starter.display()));
+    let mut program = Program::new(starter);
+    // Our own folder would stay in use as long as the client runs.
+    program.current_dir(starter.parent().unwrap_or(starter));
+    program.spawn().map(drop)
+}
+
 /// One `--headset` that runs. It is ended when nobody waits for its answer any more.
 struct Question {
     runtime: PathBuf,
@@ -1132,6 +1342,24 @@ impl Question {
             child: program.spawn()?,
             since: Instant::now(),
         })
+    }
+
+    /// Lets the worker look as soon as the answer is there. Without that the next pass finds it.
+    fn wake(&self, worker: Sender<Command>) {
+        let wake = self
+            .child
+            .as_handle()
+            .try_clone_to_owned()
+            .and_then(|process| {
+                let wait = move || {
+                    unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), INFINITE) };
+                    let _ = worker.send(Command::Look);
+                };
+                thread::Builder::new().spawn(wait)
+            });
+        if let Err(e) = wake {
+            write_file(LOG_ERROR, &format!("no thread for the question: {e}"));
+        }
     }
 
     /// `None`: it still runs. The inner `None`: it has no exit code.
@@ -1287,6 +1515,7 @@ fn next_run(
             }
             let (reason, log) = blocked();
             Run::Failed {
+                done: 1,
                 step: 1,
                 reason: Some(reason),
                 log,
@@ -1508,6 +1737,7 @@ mod tests {
         };
         let going = |done, had_window| Run::Going { done, had_window };
         let failed = |still_runs| Run::Failed {
+            done: 1,
             step: 1,
             reason: Some("why".to_owned()),
             log: Vec::new(),
@@ -1544,6 +1774,10 @@ mod tests {
         let run = next(Run::STARTED, true, progress(2, true, false));
         assert_eq!(run, going(2, false));
         assert!(!run.is_played() && !failed(false).is_running());
+        // Kill ends a wait with one click.
+        let run = next(Run::Waiting, true, None);
+        assert_eq!(run, Run::Waiting);
+        assert!(run.is_running() && !run.is_played());
     }
 
     #[test]

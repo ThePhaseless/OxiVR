@@ -47,10 +47,12 @@ pub enum Problem {
     Windows,
     /// Not a failure: the game is there already.
     Running,
+    /// Only the window waits for it, so no launcher ends with this.
+    NoHeadset,
 }
 
 impl Problem {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::NotListed,
         Self::Away,
         Self::Updating,
@@ -62,7 +64,20 @@ impl Problem {
         Self::Incomplete,
         Self::Windows,
         Self::Running,
+        Self::NoHeadset,
     ];
+
+    /// Why a game in this state cannot start. No state: it is not in the list.
+    pub fn of(state: Option<&State>) -> Option<Self> {
+        match state {
+            Some(State::Ready) => None,
+            Some(State::Away) => Some(Self::Away),
+            Some(State::Updating) => Some(Self::Updating),
+            Some(State::FileMissing) => Some(Self::FileMissing),
+            Some(State::Not64Bit) => Some(Self::Not64Bit),
+            None => Some(Self::NotListed),
+        }
+    }
 
     /// The exit code of the launcher for this problem.
     pub fn code(self) -> i32 {
@@ -192,6 +207,10 @@ impl Problem {
                      none appears, end the game in Task Manager and start it again."
                 ),
             ),
+            Self::NoHeadset => (
+                format!("Gogle nie są podpięte, więc gra „{game}” nie wystartowała."),
+                format!("The headset is not connected, so the game “{game}” was not started."),
+            ),
         };
         language.pick(polish, english)
     }
@@ -264,6 +283,10 @@ pub enum Label {
     MetaStopped,
     MetaMissing,
     NoLibOvr,
+    WaitsForHeadset,
+    /// Ends the wait and starts the game.
+    WithoutHeadset,
+    SteamVrNotStarted,
     NoWindow,
     NotKilled,
     Administrator,
@@ -362,6 +385,12 @@ impl Label {
             Self::NoLibOvr => (
                 "Gra działa i nie poprosiła o LibOVR.",
                 "The game runs and has not asked for LibOVR.",
+            ),
+            Self::WaitsForHeadset => ("Czeka na gogle", "Waiting for the headset"),
+            Self::WithoutHeadset => ("Graj bez gogli", "Play without headset"),
+            Self::SteamVrNotStarted => (
+                "Nie udało się uruchomić SteamVR.",
+                "SteamVR could not be started.",
             ),
             Self::NoWindow => (
                 "Gra nie ma okna na pulpicie.",
@@ -493,7 +522,7 @@ mod tests {
             assert_eq!(problem.code(), code);
             assert_eq!(Problem::from_code(code), Some(problem));
         }
-        for code in [i32::MIN, -1, 0, 1, 9, 21, 101] {
+        for code in [i32::MIN, -1, 0, 1, 9, 22, 101] {
             assert_eq!(Problem::from_code(code), None);
         }
     }
@@ -551,6 +580,9 @@ mod tests {
             MetaStopped,
             MetaMissing,
             NoLibOvr,
+            WaitsForHeadset,
+            WithoutHeadset,
+            SteamVrNotStarted,
             NoWindow,
             NotKilled,
             Administrator,

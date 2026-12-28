@@ -6,7 +6,7 @@ GitHub Actions cannot check everything. These trials need a person, a headset or
 |---|---|
 | [Installer](#installer-trial) | about 15 minutes |
 | [Game list](#game-list-trial) | about 20 minutes |
-| [Window](#window-trial) | about 30 minutes |
+| [Window](#window-trial) | about 45 minutes |
 | [Headset](#headset-trial) | about 45 minutes for points 3 and 8–10 |
 | [Graphics APIs](#graphics-api-trial) | about 15 minutes |
 | [Status changes](#status-change-trial) | about 15 minutes for points 1–6 |
@@ -49,10 +49,16 @@ This trial checks what GitHub Actions cannot show. You need Windows 11, a headse
 3. Add a game. A band of light should run over the empty tile. Click **Kill** in a running game: the button should turn red and pulse, and the game should go on until the second click.
 4. Go through the window with the keyboard only and with Narrator. Narrator should read the names of games, the buttons and the steps of a start.
 5. Start the same game on every runtime. If it does not get to the end, note the step where it stops.
-6. With the window in front, unplug the headset and plug it in again. The icon should change within a dozen seconds or so. Close the runtime's program: the icon should turn pale, and OxiVR must not start the program by itself.
+6. With the window in front, unplug the headset and plug it in again. The icon should change within a dozen seconds or so. Close the runtime's program: the icon should turn pale, and OxiVR must not start the program by itself while you start no game.
 7. Start a VR game from Steam that is not on the OxiVR list. Play for a few minutes with the OxiVR window in the background and then a few minutes with it in front. Nothing may interrupt the game.
-8. Start a game in which VR is an extra, with the headset unplugged. Play on the monitor and close it. The card must not show an error.
+8. Start a game in which VR is an extra, with the headset unplugged. On SteamVR, click **Play without headset**. Play on the monitor and close it. The card must not show an error.
 9. If you have a game built with SDK 1.64, start it on a computer without Meta's software.
+10. Set SteamVR as the runtime and check how a start waits for the headset. SteamVR must stay open until you close it yourself, and it must show no error window and no repeated notification while the headset is off.
+    - Close SteamVR, switch the headset off and click a game. SteamVR should start normally, and the ring should be around the headset. Switch the headset on: the game should start by itself. Note how many seconds after the connection.
+    - Close the game and start it again with the headset connected. The card should look like an ordinary start, with no ring around the headset and no **Play without headset** flashing up. Note how long the first step takes.
+    - Close the game, switch the headset off, leave SteamVR on and start the game. Note how long it takes until the ring is around the headset; it can be there at once when the headset icon already has its warning mark. Try **Kill** during that wait.
+    - Close SteamVR and start the game with the headset off, so that OxiVR starts SteamVR. Once SteamVR is up, close it while the start waits. The card must say within seconds that the headset is not connected.
+    - Repeat the first check with Steam closed as well.
 
 Send back the folder `%LOCALAPPDATA%\OxiVR\logs`, your notes and pictures of anything that looks wrong.
 
@@ -108,7 +114,7 @@ The reports and `mirror.bmp` are saved in this folder. Delete them yourself afte
 
 9. Play Dance Central VR for 30 minutes, started with `oxivr-launch.exe`. The game should start and run without a crash, with sound, hands, menus and vibration.
 
-10. Close SteamVR completely and repeat the command from point 8, so that the game itself starts SteamVR. Then close the game's window. `oxivr-launch.exe` should end at once, and SteamVR should go on running. In the log of the test game the programs of the OpenXR runtime are marked as "left alone". No log may have the name of a SteamVR program.
+10. Close SteamVR completely and repeat the command from point 8, so that the game itself starts SteamVR. Then close the game's window. `oxivr-launch.exe` should end at once, and SteamVR should go on running. In the log of the test game the programs of the OpenXR runtime are marked as "left alone". No log may have the name of a SteamVR program. This needs a headset on a cable. SteamVR refuses a program that starts it while a wireless headset is not connected.
 
 In the scene, check that:
 

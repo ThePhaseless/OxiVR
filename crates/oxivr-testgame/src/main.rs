@@ -66,6 +66,10 @@ fn main() {}
 
 #[cfg(windows)]
 fn run() -> Result<i32, String> {
+    let own = std::env::current_exe().map_err(|e| format!("my own path: {e}"))?;
+    if own.file_name().is_some_and(|name| name == "vrstartup.exe") {
+        return starts::server(&own).map(|()| 0);
+    }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let options = options::parse(&arguments)?;
     match options.mode {
@@ -138,6 +142,8 @@ fn play(options: &options::Options, arguments: &[String]) -> i32 {
 /// `--starts <n>`: the game behind a chain of small starter programs.
 #[cfg(windows)]
 mod starts {
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
     use std::process::Command;
 
     use windows::Win32::Foundation::CloseHandle;
@@ -193,6 +199,17 @@ mod starts {
             create_ansi(&line, true, PROCESS_CREATION_FLAGS(0))?;
         }
         Ok(())
+    }
+
+    /// In a made-up SteamVR: starts the server beside `vrstartup.exe`, like SteamVR's own one.
+    pub fn server(own: &Path) -> Result<(), String> {
+        Command::new(own.with_file_name("vrserver.exe"))
+            .args(["--plain", "--hidden"])
+            // Our console would stay open as long as the server runs.
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .map(drop)
+            .map_err(|e| format!("cannot start vrserver.exe: {e}"))
     }
 
     /// Returns the process id.

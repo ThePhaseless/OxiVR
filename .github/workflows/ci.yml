@@ -118,6 +118,7 @@ jobs:
       #   start    a game without a window that has loaded LibOVR. One with a window has a second
       #            button already; start-with-show is such a game, one step further.
       #   running  a game in the headset  error    a game that ended at once
+      #   waiting  a start that waits for the headset, and no-headset when it did not come
       # narrow is the shelf in the narrowest window. The names of the move from Revive start with move-.
       - name: Turn the pictures of the window into PNGs
         if: always()

@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use oxivr_core::names::in_folder;
 use serde_json::Value;
 
+/// The manifest of SteamVR's runtime, in SteamVR's folder.
+pub const STEAMVR: &str = "steamxr_win64.json";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Runtime {
     /// Its manifest.
@@ -86,6 +89,14 @@ pub fn client_folder(manifest: &Path, windows: &Path) -> Option<PathBuf> {
         .filter(is_own)
         .filter(|above| has_program(above));
     Some(above.unwrap_or(folder).to_owned())
+}
+
+/// Where the program that starts the client of this runtime has its place. A manifest names none, so
+/// `None` is the usual answer. SteamVR's is known.
+pub fn starter(manifest: &Path) -> Option<PathBuf> {
+    let is_steamvr = manifest.file_name()?.eq_ignore_ascii_case(STEAMVR);
+    let folder = manifest.parent().filter(|_| is_steamvr)?;
+    Some(folder.join(r"bin\win64\vrstartup.exe"))
 }
 
 fn has_program(folder: &Path) -> bool {
@@ -189,6 +200,16 @@ mod tests {
         let with_broken: Vec<_> = shown(&all, Some(&broken)).collect();
         assert_eq!(names(with_broken.iter().copied()), ["broken", "good"]);
         assert_eq!(with_broken[0].library, None);
+    }
+
+    #[test]
+    fn program_that_starts_a_client() {
+        let steamvr = Path::new("/SteamVR");
+        let program = Some(steamvr.join(r"bin\win64\vrstartup.exe"));
+        assert_eq!(starter(&steamvr.join("steamxr_win64.json")), program);
+        assert_eq!(starter(&steamvr.join("SteamXR_Win64.JSON")), program);
+        assert_eq!(starter(&steamvr.join("runtime.json")), None);
+        assert_eq!(starter(Path::new("")), None);
     }
 
     #[test]

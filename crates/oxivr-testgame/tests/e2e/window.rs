@@ -45,7 +45,7 @@ const BROKEN: &str = "This runtime does not work. Its files are missing.";
 const NOT_KILLED: &str = "Windows did not allow the game to be ended.";
 
 pub const DONE: &str = "Done";
-const NOW: &str = "In progress";
+pub const NOW: &str = "In progress";
 pub const WAITS: &str = "Waiting";
 pub const FAILED: &str = "Failed";
 

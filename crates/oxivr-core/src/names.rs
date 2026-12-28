@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The longest time that any wait may take. The original runtime has the same limit.
+/// The longest time that any wait for a program may take. The original runtime has the same limit.
 pub const STALL_LIMIT: Duration = Duration::from_secs(30);
 
 /// Is this the library that games load as the LibOVR runtime?

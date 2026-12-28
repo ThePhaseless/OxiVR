@@ -156,7 +156,19 @@ in it:
 - `vrappconfig\<app_key>.vrappconfig`: what SteamVR keeps about one entry [O]. The uninstaller deletes the files of our
   keys and no others.
 
-SteamVR's own OpenXR runtime is the manifest `steamxr_win64.json` in SteamVR's folder [O].
+SteamVR's own OpenXR runtime is the manifest `steamxr_win64.json` in SteamVR's folder [O]. OxiVR recognises SteamVR's
+runtime by this file name.
+
+### Start and a missing headset
+
+From SteamVR's logs on a computer with a wireless headset:
+
+- `bin\win64\vrstartup.exe` starts SteamVR. The sessions that worked began with it [O].
+- An OpenXR program that finds SteamVR off starts only `vrserver -waitformonitor`. While the wireless headset is not
+  connected, SteamVR refuses the program with `VRInitError_Driver_WirelessHmdNotConnected`, and `xrCreateInstance` gives
+  `XR_ERROR_RUNTIME_FAILURE` after about 6 s [O]. Such a lone server ends by itself before OxiVR asks again [I].
+- The same refusal came with SteamVR up and the headset not connected yet [O].
+- The driver of such a headset shows a placeholder device meanwhile, so the presence of a device proves nothing [O].
 
 ### Connection
 
@@ -252,13 +264,16 @@ The launcher passes the choice in `XR_RUNTIME_JSON`, so nothing in the registry 
 
 ### Does its client run?
 
-Asking a runtime for a headset can start its programs. So OxiVR first looks for a running program from the folder of
-the runtime's manifest, or from the folder above it when that one holds an exe [I]. This rule needs no names. It has
-two limits:
+Asking a runtime for a headset can start its programs. So for the headset icon OxiVR first looks for a running program
+from the folder of the runtime's manifest, or from the folder above it when that one holds an exe [I]. This rule needs
+no names. It has two limits:
 
 - A service that always runs, such as Meta's, always counts as a running client.
 - A runtime whose manifest lies in the Windows folder or in the root of a drive is never asked, because some program
   always runs from there. The headset icon then stays pale.
+
+A start on SteamVR is different: there the player wants SteamVR to run. OxiVR starts it when no program from its folder
+runs, and asks only once `vrserver.exe` is there, because an earlier question would start a second server [I].
 
 ### Is a headset connected?
 
@@ -266,10 +281,13 @@ two limits:
 `XR_ERROR_FORM_FACTOR_UNAVAILABLE` means that no headset is there [D]. It is a process of its own, because a runtime's
 libraries can crash and may stay loaded.
 
-OxiVR asks only the common runtime and only while its own window is the active one: when it becomes active, when the
-client starts, when the runtime changes, when a game has ended, and then about every ten seconds. While a game from the
-list runs it does not ask, and the last answer stays. Whether every runtime leaves another VR program alone during such
-a question is [U].
+For the icon OxiVR asks only the common runtime and only while its own window is the active one: when it becomes active,
+when the client starts, when the runtime changes, when a game has ended, and then about every ten seconds. While a
+game from the list runs it does not ask, and the last answer stays. Whether every runtime leaves another VR program
+alone during such a question is [U].
+
+While a start waits, OxiVR asks the runtime of that start with the same program, also when its window is in the
+background. Any end but "yes" means "not yet", because a refusal is SteamVR's way to say that no headset is connected.
 
 ### Runtimes that load LibOVR
 
@@ -315,7 +333,10 @@ Revive that the player keeps.
 | Does SteamVR pass `STEAMVR_APPKEY` to our launcher on Windows? | The launcher logs it. A person compares the keys in SteamVR's log |
 | Does a cancelled start free SteamVR on Windows? | It cancels in any case. A person checks a second start |
 | Does the list in SteamVR change at once? | It says "after the next start" |
-| Does a question about the headset disturb another VR program of the same runtime? | It asks only while its own window is active. A person plays a game that OxiVR does not know with the window open |
+| Does a question about the headset disturb another VR program of the same runtime? | For the icon it asks only while its own window is active. A start that waits asks until it has a headset. A person plays a game that OxiVR does not know with the window open |
+| Does a refused question leave SteamVR open and quiet, also while SteamVR is still starting? | It asks again at a later look, and the wait ends at its limit. A person watches SteamVR during a wait |
+| How long does a refused question take while SteamVR runs? | The game starts that much later, and until the first refusal the card can show an ordinary start. A person notes the time |
+| Does `vrstartup.exe` start Steam when it is off? | It starts `vrstartup.exe` in any case. Without a headset the wait ends at its limit. A person tries a start with Steam closed |
 | Does SteamVR write `vrappconfig\oxivr.*` again when it ends after OxiVR was uninstalled? | The uninstaller deletes the files once. A person looks after the next start of SteamVR |
 | Where does Virtual Desktop keep its manifest? | The rule for the client also looks one folder up |
 | Which sizes do covers of store games have? | The window scales them, SteamVR gets the file as it is |

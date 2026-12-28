@@ -7,12 +7,14 @@ use serde_json::Value;
 
 use crate::library::{Sandbox, copy, same_file, write};
 use crate::run::{Decoy, oculus, read, target};
-use crate::screen::{By, Window, modules};
-use crate::window::{App, SESSION_MADE, cover};
+use crate::screen::{By, Window, modules, wait};
+use crate::window::{App, FAILED, NOW, SESSION_MADE, WAITS, cover};
 use crate::{trace, xr};
 
 /// The name of the library that games look for.
 const LIBOVR: &str = "LibOVRRT64_1.dll";
+/// The steps of a start that waits for the headset.
+const WAITING: [&str; 4] = [WAITS, WAITS, WAITS, NOW];
 
 /// The library of XRMimic, from the manifest that `ci/setup-windows.ps1` has written.
 fn simulator() -> PathBuf {
@@ -227,5 +229,145 @@ fn headset() {
     app.frame.to_front();
     app.wait_for_runtime("XRMimic, Headset connected");
     assert!(sandbox.questions() > before);
+    app.close();
+}
+
+#[test]
+#[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+fn a_start_waits_for_steamvr_and_the_headset() {
+    const STARTER: &str = "vrstartup.exe";
+    const SERVER: &str = "vrserver.exe";
+    let sandbox = Sandbox::with_simulator("runtime-wait");
+    let library = sandbox.library("first", &sandbox.big.join("first"));
+    sandbox.install(&library, "a-game", "Game.exe", "--plain --reach picture");
+    sandbox.install(&library, "b-flat", "Flat.exe", "--plain");
+    let gone = sandbox.install(&library, "c-gone", "Gone.exe", "--plain");
+    cover("c-gone", [200, 150, 60]);
+    // So that the list still knows the game without its file.
+    assert_eq!(sandbox.sync(), 0);
+    fs::remove_file(&gone).unwrap();
+    sandbox.default_runtime(&sandbox.steamvr_runtime(&simulator()));
+    sandbox.connect_headset(false);
+    let app = App::open(&sandbox);
+    app.wait_for_runtime("SteamVR");
+    let has_launcher = || !sandbox.log_names("oxivr-launch-").is_empty();
+    let wait_for_server = || {
+        wait("SteamVR", || sandbox.programs(SERVER).first().copied());
+        sandbox.wait_for_end(STARTER);
+    };
+    // One may still have been on its way, so the second one is new.
+    let wait_for_questions = || {
+        let before = sandbox.questions();
+        wait("two questions", || {
+            (sandbox.questions() >= before + 2).then_some(())
+        });
+    };
+    // The game plays on the monitor until its window is closed.
+    let play_flat = || {
+        app.find(&[By::Id("show")]);
+        assert!(!app.has("without-headset"));
+        sandbox.wait_for_game().close_program();
+        app.wait_for_a_good_end();
+        app.back();
+    };
+
+    // A game that cannot start says so at once, and SteamVR stays off.
+    app.open_game("C Gone");
+    app.wait_for_steps([FAILED, WAITS, WAITS, WAITS]);
+    let reason = app.find(&[By::Id("reason")]).name();
+    let words = "The program file of the game “C Gone” is missing.";
+    assert!(reason.starts_with(words), "{reason}");
+    assert!(sandbox.programs(SERVER).is_empty());
+
+    // As soon as it can, its start brings SteamVR up, once. Kill ends the wait with one click.
+    copy(&target().join("oxivr-testgame.exe"), &gone);
+    app.press("retry");
+    app.wait_for_steps(WAITING);
+    assert!(!app.has("show") && !app.has("retry"));
+    app.picture("waiting-dark");
+    wait_for_server();
+    wait_for_questions();
+    // SteamVR's programs write this file anew. Half of it changes nothing.
+    let paths = sandbox.steamvr_paths();
+    let whole = fs::read(&paths).unwrap();
+    write(&paths, "{");
+    wait_for_questions();
+    write(&paths, whole);
+    app.wait_for_steps(WAITING);
+    assert!(!has_launcher());
+    app.press("kill");
+    app.wait_for_shelf();
+    app.wait_for_rows(&[("A Game", ""), ("B Flat", ""), ("C Gone", "")]);
+    assert_eq!(sandbox.programs(SERVER).len(), 1);
+    app.frame.to_front();
+    app.wait_for_runtime("SteamVR, Headset not connected");
+
+    // The headset comes while the start waits. Nobody else asks during a game, so the icon has the
+    // answer of the start.
+    app.open_game("A Game");
+    app.wait_for_steps(WAITING);
+    assert!(!has_launcher());
+    sandbox.connect_headset(true);
+    app.wait_for_picture();
+    app.wait_for_runtime("SteamVR, Headset connected");
+    sandbox.wait_for_game().close_program();
+    app.wait_for_a_good_end();
+    app.back();
+    // It is there already.
+    app.open_game("A Game");
+    app.wait_for_picture();
+    sandbox.wait_for_game().close_program();
+    app.wait_for_a_good_end();
+    app.back();
+    assert_eq!(sandbox.programs(SERVER).len(), 1);
+
+    // SteamVR goes while the start waits: it comes back once, and then the start gives up.
+    sandbox.connect_headset(false);
+    app.open_game("B Flat");
+    app.wait_for_steps(WAITING);
+    // A no goes to the icon too, which said "connected" until now.
+    app.wait_for_runtime("SteamVR, Headset not connected");
+    for _ in 0..2 {
+        wait_for_server();
+        wait_for_questions();
+        sandbox.end(SERVER);
+    }
+    app.wait_for_steps([WAITS, WAITS, WAITS, FAILED]);
+    let reason = app.find(&[By::Id("reason")]).name();
+    let words = "The headset is not connected, so the game “B Flat” was not started.";
+    assert_eq!(reason, words);
+    assert!(sandbox.programs("Flat.exe").is_empty());
+    app.picture("no-headset-dark");
+    app.press("retry");
+    app.wait_for_steps(WAITING);
+    // For the monitor nobody needs the headset.
+    app.press("without-headset");
+    play_flat();
+    // Somebody else starts the game while its start waits: it runs once, and nothing waits any more.
+    app.open_game("B Flat");
+    app.wait_for_steps(WAITING);
+    sandbox.launch_game("oxivr.game.b-flat");
+    play_flat();
+    assert_eq!(app.error(), None);
+
+    // Windows cannot start SteamVR: the window says so, and the player can still play.
+    wait_for_server();
+    sandbox.end(SERVER);
+    let starter = sandbox.steamvr().join(r"bin\win64").join(STARTER);
+    write(&starter, "no program");
+    app.open_game("B Flat");
+    let error = wait("the error", || app.error());
+    assert!(
+        error.starts_with("SteamVR could not be started."),
+        "{error}"
+    );
+    app.wait_for_steps(WAITING);
+    app.press("without-headset");
+    play_flat();
+
+    // Without its program SteamVR is no known client, so the start does not wait at all.
+    fs::remove_file(&starter).unwrap();
+    app.open_game("B Flat");
+    play_flat();
     app.close();
 }

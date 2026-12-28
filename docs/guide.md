@@ -49,7 +49,9 @@ After **Not now** the page waits in the list in the title bar as long as there i
 
 The cover fills the window, and a card shows four steps: game, OxiVR, OpenXR runtime, headset. When all are done, the picture is in the headset. Esc or the arrow in the title bar takes you back to the shelf, and the game goes on.
 
-- **Kill** (the X) ends the game. If the game has a window or a picture in the headset, you have to click twice.
+On SteamVR, OxiVR first starts SteamVR if it is off and waits for the headset. The ring is then around the headset. Switch the headset on and connect it, and the game starts by itself. **Play without headset** starts it at once, for a game on the monitor. If no headset comes within three minutes, the card says so and **Retry** waits again.
+
+- **Kill** (the X) ends the game. If the game has a window or a picture in the headset, you have to click twice. While OxiVR waits for the headset, it ends the wait.
 - **Show** brings the game's window to the front.
 - If the start fails, the card shows the failed step, the reason if OxiVR knows it, and the end of the log. You can copy the log or open its folder. **Retry** tries again, and the arrow next to it lets you choose another runtime for that.
 
@@ -63,7 +65,7 @@ A game that runs on the monitor and has not asked for LibOVR stops at the first 
 
 A game started from the SteamVR library always uses SteamVR. A game with administrator rights uses the default runtime of Windows, whatever you chose in the window.
 
-The headset icon next to the name of the runtime is plain when the headset is connected and has a small warning mark in its corner when it is not. Pale means that this is not known, for example because the runtime's program is not running. OxiVR checks the headset only while its window is in front and no game from the list is running.
+The headset icon next to the name of the runtime is plain when the headset is connected and has a small warning mark in its corner when it is not. Pale means that this is not known, for example because the runtime's program is not running. For this icon OxiVR checks the headset only while its window is in front and no game from the list is running. A start on SteamVR also checks it while it waits.
 
 ## Game list
 
@@ -106,7 +108,7 @@ Then start the game by its path:
 .\oxivr-launch.exe "D:\Games\My game\Game.exe"
 ```
 
-If the game needs arguments, add them at the end. Such a start does not use the runtime chosen in the window. The variable `XR_RUNTIME_JSON`, with the path of a runtime's `.json` file, selects another one.
+If the game needs arguments, add them at the end. Such a start does not use the runtime chosen in the window. The variable `XR_RUNTIME_JSON`, with the path of a runtime's `.json` file, selects another one. A start by path does not wait for the headset either, so start SteamVR and connect the headset first.
 
 Many games begin with a small program that then starts the real game. OxiVR gets into every 64-bit program that the game starts with the function `CreateProcess`, and `oxivr-launch.exe` ends only after the last program from the game's folder. If the game is already running, a second start only shows its window. A few special cases remain:
 

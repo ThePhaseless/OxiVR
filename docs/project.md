@@ -13,7 +13,7 @@ It is written from scratch, with tests for the behaviour that we found in Meta's
 1. **One behaviour for all games.** The program does not check the name or the file of a game. So a fix for one game also helps the ones whose problems we do not know.
 2. **Meta's software is the model.** When a game breaks, we look for the difference between OxiVR and the original and remove it for everyone. We learn how the original behaves from public documentation and from an analysis of its library; a measurement on a Meta headset is extra confirmation. A missing measurement does not hold up the work. The reference is Meta's library in version 210; the rules found are in [libovr-behaviour.md](libovr-behaviour.md).
 3. **We remove causes.** Artificial pauses, guessed delays and hidden errors are not allowed. An unknown cause goes on the list of open problems.
-4. **SteamVR gets no special treatment.** We do not check its name or version to switch on a workaround. We ask what it can do and use the way that always works.
+4. **SteamVR gets no special treatment.** We do not check its name or version to switch on a workaround. We ask what it can do and use the way that always works. Starting SteamVR for the player is no such workaround: see [Waiting for the headset](#waiting-for-the-headset).
 5. **An error leaves a trace.** The player sees what failed, and the log says why.
 
 ## What the player sees
@@ -52,8 +52,25 @@ A game can also run on the monitor, without the headset:
 - A game that showed a window and has not asked for LibOVR has only the first step done. A tooltip says that it has not asked for LibOVR. If it does so later, the steps go on.
 - A game that loaded LibOVR but keeps running on the monitor stops at the step that it did not take.
 - Both count as running. Closing them with code 0 is a normal end, not an error.
+- On SteamVR without a connected headset, "Play without headset" starts such a game.
 
 The game can be killed from the card. While it has no window, one click is enough. When it has a window or a picture in the headset, two are needed, so that nobody interrupts their game by accident. OxiVR ends only programs from the game's folder, so SteamVR keeps running.
+
+### Waiting for the headset
+
+When the player starts a game from the window and the game's runtime is SteamVR, OxiVR first makes sure that a headset is connected. SteamVR lets no game in before that, and the game would only show its own misleading message.
+
+- When SteamVR is off, OxiVR starts it.
+- While the start waits, the ring on the card is around the headset. The game has not been started yet.
+- OxiVR asks the runtime itself, with the same first calls as the game. The game starts as soon as the answer is yes, never after a guessed time. When the headset is already connected, the first question is enough and the card looks like at any other start.
+- A game that cannot be started, for example because its disk is not connected, says so at once, without a wait.
+- Kill ends the wait with one click. SteamVR goes on.
+- "Play without headset" starts the game at once. It is for games on the monitor, because before the start there is no telling whether a game will use the headset.
+- When no headset comes within three minutes, or the SteamVR that OxiVR started is closed during the wait, the game is not started and the card says that the headset is not connected. Retry waits again.
+- When Windows cannot start SteamVR, the window says so and the start goes on waiting. The player can start SteamVR themselves or play without the headset. When SteamVR's program is missing altogether, the game starts at once.
+- Only one start waits. A newer one takes its place, and closing the window ends the wait. So does starting the same game in another way: the card then shows that game. Choosing another runtime during the wait starts the game on that one.
+
+The rule is to start a runtime's own program where OxiVR knows it. So far that is only SteamVR: the program lies in SteamVR's folder, like the manifest, while the manifest of an OpenXR runtime itself names no such program. On the other runtimes a game starts at once. The same goes for games started from the SteamVR library, by path from the command line, and from a window with administrator rights.
 
 ### Choice of the OpenXR runtime
 
@@ -64,7 +81,7 @@ Two cases do not follow this choice:
 - A game started from the SteamVR library uses SteamVR, because the player is already wearing a headset in SteamVR.
 - A game with administrator rights uses the default runtime of Windows. That is how the OpenXR loader works, and the window and the log say so.
 
-The headset icon in the title bar says whether the headset is connected. Plain means "connected", a small warning mark in its corner "not connected", and a pale icon that this is not known. OxiVR asks the shared runtime about it only when the runtime's program is already running, the OxiVR window is in front and no game from the list is running. So the question does not start SteamVR and does not disturb another VR program. During a game the last answer stays.
+The headset icon in the title bar says whether the headset is connected. Plain means "connected", a small warning mark in its corner "not connected", and a pale icon that this is not known. OxiVR asks the shared runtime about it only when the runtime's program is already running, the OxiVR window is in front and no game from the list is running. So this question does not start SteamVR and does not disturb another VR program. Only a start of a game by the player starts SteamVR, and its answer goes to the icon too. During a game the last answer stays.
 
 ### Logs
 

@@ -291,6 +291,9 @@ The test `every_behaviour_names_its_tests` makes sure that every name in the lis
 | The log in the window is the end of the logs of this start, without the window's own logs; a very long one neither stops the window nor enlarges the card | `window::failed_start`, `window::long_log`, `files::lines_of_two_logs`, `files::lines_from_before_the_start_come_first`, `files::only_the_end_of_a_log_is_read`, `files::logs_of_single_processes` |
 | Using the window from the keyboard, and names for a screen reader | `window::keyboard`, `texts::texts_of_the_window` |
 | Steps of a game's start up to the picture in the headset | `window::steps_of_a_game_that_loads_libovr`, `runtime::steps_to_the_picture`, `start::nothing_is_drawn_ahead`, `swap::stages_are_told_once` |
+| A start on SteamVR starts SteamVR when it is off, waits for the headset and then starts the game; Kill ends the wait, the player can play without the headset, and a game that somebody else starts meanwhile is not started again | `runtime::a_start_waits_for_steamvr_and_the_headset`, `start::a_start_that_waits_for_the_headset`, `runtimes::program_that_starts_a_client`, `worker::a_game_from_look_to_look`, person |
+| No headset came: the game was not started, the card says why, and Retry waits again. A game that cannot start says so without a wait | `runtime::a_start_waits_for_steamvr_and_the_headset`, `start::a_launcher_that_started_nothing`, `texts::problems` |
+| Windows cannot start SteamVR: the window says so and goes on waiting. SteamVR's program is missing: the game starts without a wait | `runtime::a_start_waits_for_steamvr_and_the_headset` |
 | A click on a game that has just ended starts it again | `window::a_click_right_after_the_end_starts_the_game` |
 | Steps and end of a game that someone else started or whose launcher is gone | `window::steps_without_the_launcher`, `worker::a_game_from_look_to_look` |
 | Failed start in the window: step, reason, log, copying and retrying, without a separate message | `window::failed_start`, `window::game_that_ends_at_once`, `start::a_launcher_that_started_nothing` |
@@ -341,3 +344,4 @@ The test `every_behaviour_names_its_tests` makes sure that every name in the lis
 - The Inno Setup warning about too little disk space.
 - The real Windows question about administrator rights. It is switched off in GitHub Actions.
 - The move from Revive in a window started as administrator.
+- The real SteamVR during a wait: that it refuses the question until the headset is connected, and that it stays open and quiet meanwhile. The window trial has the steps. The time limit of the wait, and that the card of a start with a connected headset never shows a wait, are checked only as a rule.
