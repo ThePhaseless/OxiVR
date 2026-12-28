@@ -1249,4 +1249,7 @@ fn without_metas_library() {
     let (asked, log) = run();
     assert!(same_file(&asked, &folder), "{}", asked.display());
     assert_eq!(log.matches(hint).count(), 1, "{log}");
+    // The test game would find the folder without the variable, but not every game does.
+    let hint = "Meta's LibOVR is installed, so LIBOVR_DLL_DIR is ";
+    assert_eq!(log.matches(hint).count(), 1, "{log}");
 }

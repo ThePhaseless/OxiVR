@@ -395,26 +395,27 @@ mod launch {
         }
     }
 
-    /// Without Meta's software a game finds no LibOVR and does not even try to load it. Then it
-    /// gets a folder to look in, the one of `dll`.
+    /// A game that finds no LibOVR does not even try to load it. Some games look only in `PATH`,
+    /// and a program that has run since before Meta's software was installed passes on an old one.
+    /// So the game gets the folder: Meta's, or without Meta's software the one of `dll`.
     fn set_libovr_folder(dll: &Path) {
         if std::env::var_os(LIBOVR_FOLDER).is_some() {
             return;
         }
-        match system::meta_library() {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                let folder = dll.parent().unwrap_or(dll);
-                // SAFETY: this process has only one thread until the message of `Watch::tell`.
-                unsafe { std::env::set_var(LIBOVR_FOLDER, folder) };
-                let text = format!(
-                    "Meta's LibOVR is not installed, so {LIBOVR_FOLDER} is {}",
-                    folder.display()
-                );
-                log::write_file(LOG_INFO, &text);
-            }
-            Err(text) => log::write_file(LOG_ERROR, &text),
-        }
+        let meta = match system::meta_library() {
+            Ok(meta) => meta,
+            Err(text) => return log::write_file(LOG_ERROR, &text),
+        };
+        let state = if meta.is_some() { "" } else { "not " };
+        let file = meta.as_deref().unwrap_or(dll);
+        let folder = file.parent().unwrap_or(file);
+        // SAFETY: this process has only one thread until the message of `Watch::tell`.
+        unsafe { std::env::set_var(LIBOVR_FOLDER, folder) };
+        let text = format!(
+            "Meta's LibOVR is {state}installed, so {LIBOVR_FOLDER} is {}",
+            folder.display()
+        );
+        log::write_file(LOG_INFO, &text);
     }
 
     /// Finds the game anew, so an old entry in SteamVR still works after a move or an update.

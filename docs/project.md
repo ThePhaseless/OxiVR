@@ -85,7 +85,7 @@ A game calls the functions of LibOVR, the Oculus library. OxiVR puts its own lib
 
 The swap happens in memory when the game starts. The files of the game and of Meta stay untouched. Just pointing the game to another folder is not enough: in the SDK versions from 1.3 to 1.55 that we checked, code built into the games checks the signature of Meta's file before it loads the library, and in SDK 1.64 it no longer does. We did not check the versions in between. Meta's file stays the original one, so this check passes, and the game then gets the library of OxiVR.
 
-OxiVR also starts games when Meta's software is not there. The launcher then points the game to its own folder with the variable `LIBOVR_DLL_DIR`, because without it the game would not try to load the library at all. A game that checks the signature does not start without Meta's file in any case. A game that asks Meta's service about the purchase needs the service to run. OxiVR touches neither of these checks.
+A game that does not find LibOVR does not try to load it at all, and some games look for it only in the `PATH` that they were started with. So the launcher tells the game the folder in the variable `LIBOVR_DLL_DIR`: Meta's folder, or OxiVR's own when Meta's software is not there. That is how OxiVR also starts games without Meta's software. A game that checks the signature does not start without Meta's file in any case. A game that asks Meta's service about the purchase needs the service to run. OxiVR touches neither of these checks.
 
 The library of an OpenXR runtime may have the same name as LibOVR or load LibOVR itself; Meta's runtime does. OxiVR recognises such a load by its caller and leaves it alone.
 

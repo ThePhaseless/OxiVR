@@ -284,9 +284,11 @@ a question is [U].
 
 ### Games without Meta's software
 
-The code for LibOVR inside a game looks in `LIBOVR_DLL_DIR` first and then in Meta's folder [O]. A process with a high
-integrity level ignores the variable [O]. When Meta's file is missing and the variable is not set, the launcher sets it
-to OxiVR's folder. SDKs 1.3 to 1.55 that we checked also want Meta's signature on the file; 1.64 does not. The versions
+The code for LibOVR inside a game looks in `LIBOVR_DLL_DIR` first and then in Meta's folder [O]. The one of SDK 1.9 does
+not know that folder: after the variable it uses only the search of Windows, which includes `PATH` [O]. Meta's setup adds
+its folder to `PATH`, but programs that were already running then keep the old one and pass it on to the games that they
+start. A process with a high integrity level ignores the variable [O]. When the variable is not set, the launcher sets it
+to Meta's folder, or to OxiVR's folder when Meta's file is missing. SDKs 1.3 to 1.55 that we checked also want Meta's signature on the file; 1.64 does not. The versions
 between were not checked [O]. OxiVR changes nothing about that check, so such a game needs Meta's software.
 
 ## 10. What Revive and Revived leave
