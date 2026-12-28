@@ -91,6 +91,8 @@ pub const SHOW: &str = "\u{E8A7}";
 pub const RETRY: &str = "\u{E72C}";
 pub const CHECK: &str = "\u{E73E}";
 pub const CROSS: &str = "\u{E711}";
+/// Something that is there but switched off.
+pub const POWER: &str = "\u{E7E8}";
 pub const WARNING: &str = "\u{E7BA}";
 pub const AWAY: &str = "\u{E8CD}";
 pub const UPDATING: &str = "\u{E895}";

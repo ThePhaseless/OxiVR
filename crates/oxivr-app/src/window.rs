@@ -1296,7 +1296,7 @@ impl Window {
         };
         let (icon, colour, meta) = match view.meta {
             Meta::Running => (icons::CHECK, self.colours.success, Label::MetaRunning),
-            Meta::Stopped => (icons::CROSS, self.colours.warning, Label::MetaStopped),
+            Meta::Stopped => (icons::POWER, self.colours.muted, Label::MetaStopped),
             Meta::Missing => (icons::CROSS, self.colours.muted, Label::MetaMissing),
         };
         let meta = self.text(meta);

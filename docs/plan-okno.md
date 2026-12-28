@@ -387,7 +387,7 @@ pub struct View { rows, runtimes: Vec<Runtime> /* all, the lists use `shown` */,
 
 **`icons.rs`:** `Drawings`, which makes an SVG from a shape, a colour and a size and keeps it, and `Palette` by colour scheme: text, on-accent (white in light, black in dark), warning (`#9d5d00` / `#fce100`), accent (`UISettings::GetColorValue`, `AccentDark1` in light, `AccentLight2` in dark, read again when the scheme changes). `viewBox="0 0 20 20"`:
 
-**All icons come from the icon font of Windows 11** (Segoe Fluent Icons), as the owner asked after the first pictures: headset F119 (`HMD`), a small EB90 on it when the headset is not connected, E770 for the runtime of Windows, and the cross E711 for Kill, because the font has no skull.
+**All icons come from the icon font of Windows 11** (Segoe Fluent Icons), as the owner asked after the first pictures: headset F119 (`HMD`), a small EB90 on it when the headset is not connected, E770 for the runtime of Windows, the grey power button E7E8 for Meta's software that is installed but not running, and the cross E711 for Kill, because the font has no skull.
 
 The pale headset has half of the opacity. The dashed outline of the skeleton is an SVG: one `rect` with a corner radius of 6, inset by half of its stroke of 1.5, with a `stroke-dasharray`. Its `viewBox` is the size of the picture from `Layout`, so the dashes never stretch; it is made anew when that size changes. All other icons are `FontIcon`s: play E768, plus E710, more E712, chevron E70D, log E9F9, folder E838, copy E8C8, show E8A7, retry E72C, check E73E, cross E711, warning E7BA, disk away E8CD, being updated E895, steps E7FC, E71B, E7F4.
 
@@ -458,7 +458,7 @@ Order in one `Grid`, from below: shelf (margin top 48), `Canvas` with the cover,
 | `window::retry_keeps_the_runtime` | A start that fails (`--exit 12`) with "play once" on a second runtime: Retry starts on that runtime again (log of the launcher), the arrow of Retry, found by its own name `RetryOn`, takes the third one and the next Retry keeps it, a click on the cover goes back to the stored choice |
 | `window::long_log` | A log of several MB and one line of 100 000 characters: the window answers, the card keeps its size, shows the end of the log and scrolls up |
 | `window::old_logs` | Once for `--sync` and once for the start of the window: of 60 logs the old ones go, one in use stays, and the logs with other names stay |
-| `window::meta` | Row with check, cross and grey |
+| `window::meta` | Row with check, power button and cross |
 | `window::headset_question_that_fails` | A chosen runtime whose library is a copy of `oxivr_testopenvr.dll`, which is no OpenXR runtime, and a program that runs from its folder: the test waits until `oxivr-headset.log` was written by two different questions. Then the icon is pale, `oxivr-headset.log` is the only file of its kind, the window's log is the only `oxivr-app-*.log`, and it has exactly one line about the question |
 | `window::keyboard` | Tab, arrows, Enter, Esc, F2, menu key |
 | `window::closes_with_an_open_list` | Exit code 0, and the last change is on the disk |
