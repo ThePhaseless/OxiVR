@@ -753,6 +753,24 @@ fn steps_without_the_launcher() {
 
 #[test]
 #[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
+fn a_click_right_after_the_end_starts_the_game() {
+    let sandbox = Sandbox::new("window-click-after-end");
+    let library = sandbox.library("first", &sandbox.big.join("first"));
+    sandbox.install(&library, "a-game", "Game.exe", "--plain");
+    let app = App::open(&sandbox);
+    sandbox.launch_game("oxivr.game.a-game");
+    app.wait_for_rows(&[("A Game", "Running")]);
+    sandbox.wait_for_game().close_program();
+    // The window looks only every two seconds, so it still takes the game for a running one.
+    app.open_game("A Game");
+    app.wait_for_steps(FLAT);
+    sandbox.wait_for_game().close_program();
+    app.wait_for_a_good_end();
+    app.close();
+}
+
+#[test]
+#[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
 fn game_that_ends_at_once() {
     let sandbox = Sandbox::new("window-ends-at-once");
     let library = sandbox.library("first", &sandbox.big.join("first"));

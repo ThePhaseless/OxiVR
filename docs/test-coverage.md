@@ -291,6 +291,7 @@ The test `every_behaviour_names_its_tests` makes sure that every name in the lis
 | The log in the window is the end of the logs of this start, without the window's own logs; a very long one neither stops the window nor enlarges the card | `window::failed_start`, `window::long_log`, `files::lines_of_two_logs`, `files::lines_from_before_the_start_come_first`, `files::only_the_end_of_a_log_is_read`, `files::logs_of_single_processes` |
 | Using the window from the keyboard, and names for a screen reader | `window::keyboard`, `texts::texts_of_the_window` |
 | Steps of a game's start up to the picture in the headset | `window::steps_of_a_game_that_loads_libovr`, `runtime::steps_to_the_picture`, `start::nothing_is_drawn_ahead`, `swap::stages_are_told_once` |
+| A click on a game that has just ended starts it again | `window::a_click_right_after_the_end_starts_the_game` |
 | Steps and end of a game that someone else started or whose launcher is gone | `window::steps_without_the_launcher`, `worker::a_game_from_look_to_look` |
 | Failed start in the window: step, reason, log, copying and retrying, without a separate message | `window::failed_start`, `window::game_that_ends_at_once`, `start::a_launcher_that_started_nothing` |
 | The bar between the steps fills before the player's eyes, also when the game fails at once | `window::a_line_fills_from_the_left` |
