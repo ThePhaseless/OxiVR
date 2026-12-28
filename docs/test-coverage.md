@@ -294,6 +294,7 @@ The test `every_behaviour_names_its_tests` makes sure that every name in the lis
 | A start on SteamVR starts SteamVR when it is off, waits for the headset and then starts the game; Kill ends the wait, the player can play without the headset, and a game that somebody else starts meanwhile is not started again | `runtime::a_start_waits_for_steamvr_and_the_headset`, `start::a_start_that_waits_for_the_headset`, `runtimes::program_that_starts_a_client`, `worker::a_game_from_look_to_look`, person |
 | No headset came: the game was not started, the card says why, and Retry waits again. A game that cannot start says so without a wait | `runtime::a_start_waits_for_steamvr_and_the_headset`, `start::a_launcher_that_started_nothing`, `texts::problems` |
 | Windows cannot start SteamVR: the window says so and goes on waiting. SteamVR's program is missing: the game starts without a wait | `runtime::a_start_waits_for_steamvr_and_the_headset` |
+| Where Steam is installed, it is Steam that starts SteamVR | `runtime::steam_starts_steamvr`, person |
 | A click on a game that has just ended starts it again | `window::a_click_right_after_the_end_starts_the_game` |
 | Steps and end of a game that someone else started or whose launcher is gone | `window::steps_without_the_launcher`, `worker::a_game_from_look_to_look` |
 | Failed start in the window: step, reason, log, copying and retrying, without a separate message | `window::failed_start`, `window::game_that_ends_at_once`, `start::a_launcher_that_started_nothing` |

@@ -206,7 +206,7 @@ impl Sandbox {
     }
 
     /// Puts a copy of the test game into SteamVR's folder.
-    fn steamvr_program(&self, name: &str) -> PathBuf {
+    pub fn steamvr_program(&self, name: &str) -> PathBuf {
         let program = self.steamvr().join(r"bin\win64").join(name);
         copy(&target().join("oxivr-testgame.exe"), &program);
         program

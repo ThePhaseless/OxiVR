@@ -67,10 +67,14 @@ fn main() {}
 #[cfg(windows)]
 fn run() -> Result<i32, String> {
     let own = std::env::current_exe().map_err(|e| format!("my own path: {e}"))?;
-    if own.file_name().is_some_and(|name| name == "vrstartup.exe") {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let is_steam = own.file_name().is_some_and(|name| name == "steam.exe");
+    if is_steam && arguments != ["-silent", "-applaunch", "250820"] {
+        return Err(format!("Steam does not start SteamVR with {arguments:?}"));
+    }
+    if is_steam || own.file_name().is_some_and(|name| name == "vrstartup.exe") {
         return starts::server(&own).map(|()| 0);
     }
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
     let options = options::parse(&arguments)?;
     match options.mode {
         options::Mode::ProbeGpu => Ok(d3d11::probe()),
@@ -201,7 +205,7 @@ mod starts {
         Ok(())
     }
 
-    /// In a made-up SteamVR: starts the server beside `vrstartup.exe`, like SteamVR's own one.
+    /// In a made-up SteamVR: starts the server beside `vrstartup.exe` or the made-up Steam.
     pub fn server(own: &Path) -> Result<(), String> {
         Command::new(own.with_file_name("vrserver.exe"))
             .args(["--plain", "--hidden"])

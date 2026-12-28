@@ -1304,6 +1304,9 @@ impl Schedule {
     }
 }
 
+/// The number of SteamVR in Steam.
+const STEAMVR_APP: &str = "250820";
+
 /// The start that waits for the headset.
 struct Waiting {
     key: String,
@@ -1316,12 +1319,30 @@ struct Waiting {
     question: Option<Question>,
 }
 
-/// Starts the client of a runtime and does not wait for it.
+/// Starts SteamVR, the only client that we know, and does not wait for it. A wireless headset needs
+/// Steam too, and `starter` does not start it, so Steam starts SteamVR where there is one.
 fn start_client(starter: &Path) -> std::io::Result<()> {
-    write_file(LOG_INFO, &format!("OxiVR starts {}", starter.display()));
-    let mut program = Program::new(starter);
+    let steam = system::steam().unwrap_or_else(|text| {
+        write_file(LOG_ERROR, &text);
+        None
+    });
+    if let Some(steam) = steam {
+        match start_program(&steam, &["-silent", "-applaunch", STEAMVR_APP]) {
+            Ok(()) => return Ok(()),
+            Err(e) => write_file(LOG_ERROR, &format!("cannot start {}: {e}", steam.display())),
+        }
+    }
+    start_program(starter, &[])
+}
+
+fn start_program(file: &Path, arguments: &[&str]) -> std::io::Result<()> {
+    let text = format!("OxiVR starts {} {}", file.display(), arguments.join(" "));
+    write_file(LOG_INFO, text.trim_end());
+    let mut program = Program::new(file);
     // Our own folder would stay in use as long as the client runs.
-    program.current_dir(starter.parent().unwrap_or(starter));
+    program
+        .args(arguments)
+        .current_dir(file.parent().unwrap_or(file));
     program.spawn().map(drop)
 }
 

@@ -517,6 +517,14 @@ pub fn client_runs(manifest: &Path) -> WinResult<bool> {
     })
 }
 
+/// The program of Steam. `None` when Steam is not installed for this user.
+pub fn steam() -> Result<Option<PathBuf>, String> {
+    let view = RRF_SUBKEY_WOW6464KEY;
+    registry_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamExe", view)
+        .map(|file| file.map(PathBuf::from).filter(|file| file.is_file()))
+        .map_err(|e| format!("cannot read the place of Steam: {e}"))
+}
+
 /// SteamVR's own OpenXR runtime. `None` when SteamVR is not installed.
 pub fn steamvr_runtime() -> Result<Option<PathBuf>, String> {
     let file = steamvr_folder()?.map(|folder| folder.join(runtimes::STEAMVR));

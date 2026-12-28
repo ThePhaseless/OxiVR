@@ -4,8 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 
-use crate::library::{Sandbox, copy, same_file, write};
+use crate::library::{Sandbox, copy, reg, registry_text, same_file, write};
 use crate::run::{Decoy, oculus, read, target};
 use crate::screen::{By, Window, modules, wait};
 use crate::window::{App, FAILED, NOW, SESSION_MADE, WAITS, cover};
@@ -372,5 +373,62 @@ fn a_start_waits_for_steamvr_and_the_headset() {
     fs::remove_file(&starter).unwrap();
     app.open_game("B Flat");
     play_flat();
+    app.close();
+}
+
+/// The place of Steam in the registry. Drop brings the old one back.
+struct Steam(Option<String>);
+
+impl Steam {
+    const KEY: &str = r"HKCU\Software\Valve\Steam";
+    const NAME: &str = "SteamExe";
+
+    fn new(program: &Path) -> Self {
+        let old = registry_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", Self::NAME);
+        // Steam itself writes it with such slashes.
+        Self::write(&program.to_str().unwrap().replace('\\', "/"));
+        Self(old)
+    }
+
+    fn write(file: &str) {
+        reg(&[
+            "add",
+            Self::KEY,
+            "/v",
+            Self::NAME,
+            "/t",
+            "REG_SZ",
+            "/d",
+            file,
+        ]);
+    }
+}
+
+impl Drop for Steam {
+    fn drop(&mut self) {
+        match &self.0 {
+            Some(old) => Self::write(old),
+            None => reg(&["delete", Self::KEY, "/v", Self::NAME]),
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+fn steam_starts_steamvr() {
+    let sandbox = Sandbox::with_simulator("runtime-steam");
+    let library = sandbox.library("first", &sandbox.big.join("first"));
+    sandbox.install(&library, "a-game", "Game.exe", "--plain --reach picture");
+    sandbox.default_runtime(&sandbox.steamvr_runtime(&simulator()));
+    // Beside the made-up server, because it starts that one itself.
+    let _steam = Steam::new(&sandbox.steamvr_program("steam.exe"));
+    let app = App::open(&sandbox);
+    app.open_game("A Game");
+    app.wait_for_picture();
+    let log = sandbox.logs("oxivr-app-");
+    assert!(log.contains("steam.exe -silent -applaunch 250820"), "{log}");
+    assert!(!log.contains("vrstartup.exe"), "{log}");
+    sandbox.wait_for_game().close_program();
+    app.wait_for_a_good_end();
     app.close();
 }

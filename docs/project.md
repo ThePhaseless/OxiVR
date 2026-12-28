@@ -60,7 +60,7 @@ The game can be killed from the card. While it has no window, one click is enoug
 
 When the player starts a game from the window and the game's runtime is SteamVR, OxiVR first makes sure that a headset is connected. SteamVR lets no game in before that, and the game would only show its own misleading message.
 
-- When SteamVR is off, OxiVR starts it.
+- When SteamVR is off, OxiVR starts it through Steam, because a wireless headset needs Steam too. Without Steam it starts SteamVR's own program.
 - While the start waits, the ring on the card is around the headset. The game has not been started yet.
 - OxiVR asks the runtime itself, with the same first calls as the game. The game starts as soon as the answer is yes, never after a guessed time. When the headset is already connected, the first question is enough and the card looks like at any other start.
 - A game that cannot be started, for example because its disk is not connected, says so at once, without a wait.

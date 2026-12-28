@@ -164,6 +164,12 @@ runtime by this file name.
 From SteamVR's logs on a computer with a wireless headset:
 
 - `bin\win64\vrstartup.exe` starts SteamVR. The sessions that worked began with it [O].
+- It does not start Steam. SteamVR then only asked for Steam in a message, and the wireless headset connected 6 s after
+  the player had started Steam [O]. So OxiVR starts SteamVR with `steam.exe -silent -applaunch 250820`; the path of
+  `steam.exe` is in `SteamExe` of `HKCU\Software\Valve\Steam`. That Steam starts itself and then SteamVR this way, also
+  when it was off, is [I].
+- With SteamVR up and the headset not connected, SteamVR refused 87 questions of OxiVR in a row, about 25 to 40 ms each,
+  and stayed open [O].
 - An OpenXR program that finds SteamVR off starts only `vrserver -waitformonitor`. While the wireless headset is not
   connected, SteamVR refuses the program with `VRInitError_Driver_WirelessHmdNotConnected`, and `xrCreateInstance` gives
   `XR_ERROR_RUNTIME_FAILURE` after about 6 s [O]. Such a lone server ends by itself before OxiVR asks again [I].
@@ -334,9 +340,8 @@ Revive that the player keeps.
 | Does a cancelled start free SteamVR on Windows? | It cancels in any case. A person checks a second start |
 | Does the list in SteamVR change at once? | It says "after the next start" |
 | Does a question about the headset disturb another VR program of the same runtime? | For the icon it asks only while its own window is active. A start that waits asks until it has a headset. A person plays a game that OxiVR does not know with the window open |
-| Does a refused question leave SteamVR open and quiet, also while SteamVR is still starting? | It asks again at a later look, and the wait ends at its limit. A person watches SteamVR during a wait |
-| How long does a refused question take while SteamVR runs? | The game starts that much later, and until the first refusal the card can show an ordinary start. A person notes the time |
-| Does `vrstartup.exe` start Steam when it is off? | It starts `vrstartup.exe` in any case. Without a headset the wait ends at its limit. A person tries a start with Steam closed |
+| Does a refused question leave SteamVR quiet, also while SteamVR is still starting? | It asks again at a later look, and the wait ends at its limit. A person watches SteamVR during a wait |
+| Does Steam start SteamVR with `-applaunch` when Steam itself was off? | When Steam cannot be started, OxiVR starts `vrstartup.exe`. Otherwise the wait ends at its limit. A person tries a start with Steam closed |
 | Does SteamVR write `vrappconfig\oxivr.*` again when it ends after OxiVR was uninstalled? | The uninstaller deletes the files once. A person looks after the next start of SteamVR |
 | Where does Virtual Desktop keep its manifest? | The rule for the client also looks one folder up |
 | Which sizes do covers of store games have? | The window scales them, SteamVR gets the file as it is |
