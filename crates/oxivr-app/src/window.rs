@@ -449,6 +449,7 @@ impl Component for Window {
                 if let Some(open) = self.open.as_mut().filter(|o| o.phase != Phase::Leaving) {
                     open.has_card = true;
                 }
+                self.draw_step(context);
             }
             Message::Back => self.go_back(context),
             Message::Moved => match self.open.as_mut().map(|open| &mut open.phase) {
@@ -795,6 +796,10 @@ impl Window {
         let Some(open) = &mut self.open else {
             return;
         };
+        // Before the card is there nobody would see the motion.
+        if !open.has_card {
+            return;
+        }
         let target = start::target(done);
         if self.stepping.is_some() && open.shown < target {
             return;

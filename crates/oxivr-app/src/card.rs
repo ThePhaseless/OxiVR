@@ -428,18 +428,18 @@ impl Window {
             .tooltip(name)
     }
 
-    /// Fills from the left: the scale works around the middle, so the line also moves by half of
-    /// what it lacks.
+    /// Fills from the left: the whole filled line moves in, and the empty one cuts it off. A scale
+    /// from 0 would not do, because Windows may hide such a part without any motion.
     fn step_line(&self, width: f64, is_filled: bool) -> Border {
         let filled = Border::new()
             .background(self.dark.accent)
-            .scale(if is_filled { 1.0 } else { 0.0 }, 1.0)
-            .scale_transition(self.time(LINE))
-            .translation(if is_filled { 0.0 } else { -width / 2.0 }, 0.0)
+            .translation(if is_filled { 0.0 } else { -width }, 0.0)
             .translation_transition(self.time(LINE));
         Border::new()
             .width(width)
             .height(2.0)
+            // Only a border with round corners cuts off what lies outside.
+            .corner_radius(1.0)
             .margin(Thickness::xy(8.0, 0.0))
             .vertical_alignment(VerticalAlignment::Center)
             .background(self.dark.line)

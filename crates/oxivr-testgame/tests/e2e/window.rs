@@ -724,6 +724,50 @@ fn game_that_ends_at_once() {
     app.close();
 }
 
+/// With animations, the player sees how the first line of a start fills from the left.
+#[test]
+#[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
+fn a_line_fills_from_the_left() {
+    let sandbox = Sandbox::new("window-line");
+    let library = sandbox.library("first", &sandbox.big.join("first"));
+    let parameters = "--plain --hidden --reach library";
+    sandbox.install(&library, "loading", "Loading.exe", parameters);
+    cover("loading", [90, 80, 200]);
+    let app = App::open_with(&sandbox, true);
+    app.wait_for_rows(&[("Loading", "")]);
+    app.tile("Loading").press();
+    // The place of the line is known only later, so the pictures come first.
+    let mut screens = Vec::new();
+    let begin = Instant::now();
+    while begin.elapsed() < Duration::from_secs(5) && screens.len() < 200 {
+        screens.push(app.frame.screen());
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    app.wait_for_steps([DONE, DONE, NOW, WAITS]);
+    let frame = app.frame.place();
+    let [from, to] = ["step0", "step1"].map(|id| app.find(&[By::Id(id)]).place());
+    let y = (from.top + from.bottom) / 2 - frame.top;
+    // From the edges of the circles, which are 9 or 10 outside of their icons, and the space of 8.
+    let (left, right) = (from.right - frame.left + 22, to.left - frame.left - 22);
+    // The accent is blue, the empty line grey.
+    let is_filled = |screen: &Picture, x| {
+        let [blue, _, red] = screen.at(x, y);
+        i32::from(blue) - i32::from(red) > 60
+    };
+    let filled: Vec<[bool; 2]> = screens
+        .iter()
+        .map(|screen| [left, right].map(|x| is_filled(screen, x)))
+        .collect();
+    assert_eq!(filled.last(), Some(&[true, true]), "{filled:?}");
+    assert!(
+        filled.contains(&[true, false]),
+        "never half full: {filled:?}"
+    );
+    app.press("kill");
+    app.wait_for_shelf();
+    app.close();
+}
+
 #[test]
 #[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
 fn kill() {
