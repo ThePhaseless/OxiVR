@@ -27,7 +27,7 @@ $Out = (New-Item -ItemType Directory -Force $Out).FullName
 $package = (New-Item -ItemType Directory "$Out-package").FullName
 Copy-Item "$Target/oxivr-app.exe" "$package/oxivr.exe"
 Copy-Item "$Target/oxivr-launch.exe", "$Target/oxivr.dll", "$Target/openxr_loader.dll",
-    "$Target/oxivr-testgame.exe", "$root/docs/gry-nieobslugiwane.md", "$root/docs/licencje.md" $package
+    "$Target/oxivr-testgame.exe", "$root/crates/oxivr-app/oxivr.ico", "$root/docs/gry-nieobslugiwane.md", "$root/docs/licencje.md" $package
 & (Join-Path $PSScriptRoot 'app-sdk.ps1') -Target $Target -Package $package
 Build-Installer $package $version $Out
 

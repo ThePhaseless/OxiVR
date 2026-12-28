@@ -69,6 +69,8 @@ en.ButtonNext=&Install
 pl.ButtonNext=&Zainstaluj
 en.WizardInstalling=Installing OxiVR
 pl.WizardInstalling=Instalowanie OxiVR
+en.WizardUninstalling=Uninstalling OxiVR
+pl.WizardUninstalling=Odinstalowywanie OxiVR
 en.WinVersionTooLowError=OxiVR needs 64-bit Windows 11.
 pl.WinVersionTooLowError=OxiVR wymaga 64-bitowego Windows 11.
 en.OnlyOnTheseArchitectures=OxiVR needs 64-bit Windows 11.
@@ -284,10 +286,34 @@ begin
   end;
 end;
 
+// The part that each page has: the icon, and beside it the title and what is below it.
+procedure PlaceHeader(Panel: TPanel; Icon: TBitmapImage; Title, Below: TNewStaticText; Width: Integer);
+var
+  Margin, Left: Integer;
+begin
+  Margin := ScaleX(20);
+  Left := Margin + ScaleX(82);
+  Panel.Height := ScaleY(100);
+  Icon.SetBounds(Margin, ScaleY(20), ScaleY(64), ScaleY(64));
+  Title.Font.Name := 'Segoe UI Semibold';
+  Title.Font.Style := [];
+  Title.Font.Size := 15;
+  Title.SetBounds(Left, ScaleY(18), Width - Left - Margin, ScaleY(28));
+  Below.SetBounds(Left, ScaleY(50), Width - Left - Margin, ScaleY(36));
+end;
+
+// Shows a bar in place of the text below the title.
+procedure PlaceBar(Bar: TNewProgressBar; Panel: TPanel; Below: TNewStaticText);
+begin
+  Below.Visible := False;
+  Bar.Parent := Panel;
+  Bar.SetBounds(Below.Left, ScaleY(58), Below.Width, ScaleY(6));
+end;
+
 procedure InitializeWizard;
 var
   Form: TWizardForm;
-  Margin, Left, Width, Header, Bottom: Integer;
+  Margin, Header, Bottom: Integer;
 begin
   Form := WizardForm;
   ButtonText := SetupMessage(msgButtonNext);
@@ -295,7 +321,6 @@ begin
 
   // The size first, because Windows moves the parts that hang at the bottom along with it.
   Margin := ScaleX(20);
-  Left := Margin + ScaleX(82);
   Header := ScaleY(100);
   Bottom := Header;
   if not IsInstalled then
@@ -304,15 +329,7 @@ begin
   Form.ClientHeight := Bottom + Form.NextButton.Height + ScaleY(20);
   Form.OuterNotebook.Height := Bottom;
 
-  // The header is on both pages: the icon, and beside it the title and what is below it.
-  Width := Form.ClientWidth - Left - Margin;
-  Form.MainPanel.Height := Header;
-  Form.WizardSmallBitmapImage.SetBounds(Margin, ScaleY(20), ScaleY(64), ScaleY(64));
-  Form.PageNameLabel.Font.Name := 'Segoe UI Semibold';
-  Form.PageNameLabel.Font.Style := [];
-  Form.PageNameLabel.Font.Size := 15;
-  Form.PageNameLabel.SetBounds(Left, ScaleY(18), Width, ScaleY(28));
-  Form.PageDescriptionLabel.SetBounds(Left, ScaleY(50), Width, ScaleY(36));
+  PlaceHeader(Form.MainPanel, Form.WizardSmallBitmapImage, Form.PageNameLabel, Form.PageDescriptionLabel, Form.ClientWidth);
 
   // Below it only the folder and its button, and nothing for an installed copy.
   if IsInstalled then
@@ -348,25 +365,21 @@ begin
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
-var
-  Below: TNewStaticText;
 begin
   case CurPageID of
     wpSelectDir: begin
       WizardForm.NextButton.Caption := ButtonText;
-      // Setup gives the focus to the first button, and Enter would open the folder dialog.
-      WizardForm.ActiveControl := WizardForm.NextButton;
+      // Setup gives the focus to the first button, and Enter would open the folder dialog. Without
+      // a focus, Enter presses the default button, and that one is blue.
+      WizardForm.ActiveControl := nil;
     end;
     // Only the icon, the title and the bar. Setup has already greyed out the X of the window.
     wpInstalling: begin
       WizardForm.CancelButton.Visible := False;
       WizardForm.InnerNotebook.Visible := False;
-      Below := WizardForm.PageDescriptionLabel;
-      Below.Visible := False;
       WizardForm.ClientHeight := ScaleY(104);
       WizardForm.OuterNotebook.Height := WizardForm.ClientHeight;
-      WizardForm.ProgressGauge.Parent := WizardForm.MainPanel;
-      WizardForm.ProgressGauge.SetBounds(Below.Left, ScaleY(58), Below.Width, ScaleY(6));
+      PlaceBar(WizardForm.ProgressGauge, WizardForm.MainPanel, WizardForm.PageDescriptionLabel);
     end;
   end;
 end;
@@ -397,6 +410,23 @@ begin
     if not IsSilent then
       MsgBox(Text, mbError, MB_OK);
   end;
+end;
+
+// The same as the page with the progress of Setup.
+procedure InitializeUninstallProgressForm;
+var
+  Form: TUninstallProgressForm;
+begin
+  Form := UninstallProgressForm;
+  Form.CancelButton.Visible := False;
+  Form.InnerNotebook.Visible := False;
+  Form.ClientWidth := ScaleX(440);
+  Form.ClientHeight := ScaleY(104);
+  Form.OuterNotebook.Height := Form.ClientHeight;
+  // Inno Setup has loaded a small picture, which would be blurred.
+  InitializeBitmapImageFromIcon(Form.WizardSmallBitmapImage, ExpandConstant('{app}\oxivr.ico'), clNone, [256]);
+  PlaceHeader(Form.MainPanel, Form.WizardSmallBitmapImage, Form.PageNameLabel, Form.PageDescriptionLabel, Form.ClientWidth);
+  PlaceBar(Form.ProgressBar, Form.MainPanel, Form.PageDescriptionLabel);
 end;
 
 function InitializeUninstall: Boolean;

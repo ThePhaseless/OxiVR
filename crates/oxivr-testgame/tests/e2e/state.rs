@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// Where Windows itself notes programs that ran.
-const NOTES_OF_WINDOWS: [&str; 5] = [
+const NOTES_OF_WINDOWS: [&str; 6] = [
     // The names of programs whose windows it has shown
     r"\MuiCache",
     // Programs that it has looked at for known problems
@@ -17,6 +17,8 @@ const NOTES_OF_WINDOWS: [&str; 5] = [
     r"\Explorer\FeatureUsage",
     // When each program with a window was opened last, for the search
     r"\Search\JumplistData",
+    // Links in the Start menu that it marks as new
+    r"\UFH\SHC",
     // Programs that have used much memory
     r"\RADAR\HeapLeakDetection",
 ];
@@ -103,7 +105,10 @@ impl State {
         self.0.extend(match search {
             [] => entries(text),
             // The last line of a search is how much it has found.
-            _ => entries(text.rsplit_once('\n').map_or("", |(found, _)| found)),
+            _ => entries(
+                text.rsplit_once('\n')
+                    .map_or("", |(found, _)| found.trim_end()),
+            ),
         });
         // Also for a key that does not exist, so that it differs from one that does.
         let error = String::from_utf8_lossy(&done.stderr).trim().to_owned();
