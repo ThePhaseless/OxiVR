@@ -165,15 +165,7 @@ impl Window {
         let can_play = row.state == State::Ready && !row.run.is_running();
         let (width, height) = layout.picture;
 
-        let name = TextBlock::new()
-            .text(&row.name)
-            .margin(Thickness::new(0.0, 8.0, 0.0, 0.0))
-            .width((width - 30.0).max(1.0))
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .font_weight(FontWeight::SEMI_BOLD)
-            .font_size(14.0)
-            .line_height(20.0)
-            .text_trimming(TextTrimming::CharacterEllipsis);
+        let name = name_below(&row.name, width - 30.0);
         let picture = self.picture(layout, row, is_lit && can_play);
         let full_name = play_name(&row.name, self.language);
         let tile = self
@@ -494,17 +486,28 @@ impl Window {
             .horizontal_alignment(HorizontalAlignment::Left)
             .background(colours.bone)
             .content(Grid::new().keyed_children(parts));
-        let bone = Border::new()
-            .width(bone_width)
-            .height(12.0)
-            .margin(Thickness::new(0.0, 12.0, 0.0, 4.0))
-            .corner_radius(4.0)
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .background(colours.bone)
-            .content(Grid::new().keyed_children(self.band((bone_width, 12.0))));
         let name = self.text(Label::Add);
+        // Without a game on its way a bone would look as if something were loading.
+        let below: View = if self.is_adding {
+            Border::new()
+                .width(bone_width)
+                .height(12.0)
+                .margin(Thickness::new(0.0, 12.0, 0.0, 4.0))
+                .corner_radius(4.0)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .background(colours.bone)
+                .content(Grid::new().keyed_children(self.band((bone_width, 12.0))))
+                .into()
+        } else {
+            let colour = if self.is_lit(ADD) {
+                colours.text
+            } else {
+                colours.muted
+            };
+            name_below(name, width).foreground(colour).into()
+        };
         let tile = self
-            .tile(ADD, name, picture, bone.into(), context)
+            .tile(ADD, name, picture, below, context)
             .on_click(context.message(Message::Add))
             .tooltip(name);
         self.plate(layout, ADD, vec![keyed("tile", tile)], context)
@@ -521,4 +524,17 @@ impl Window {
             .content(self.drawings.band(size, self.colours.bone));
         Some(keyed("band", band))
     }
+}
+
+/// The name below a picture.
+fn name_below(name: &str, width: f64) -> TextBlock {
+    TextBlock::new()
+        .text(name)
+        .margin(Thickness::new(0.0, 8.0, 0.0, 0.0))
+        .width(width.max(1.0))
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .font_weight(FontWeight::SEMI_BOLD)
+        .font_size(14.0)
+        .line_height(20.0)
+        .text_trimming(TextTrimming::CharacterEllipsis)
 }
