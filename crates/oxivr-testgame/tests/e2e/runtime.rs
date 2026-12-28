@@ -50,13 +50,16 @@ impl Sandbox {
         write(&self.data.join("device.ini"), device);
     }
 
-    /// How often a program has asked the simulator for a headset.
+    /// How often a program has asked the simulator for a headset, whatever the answer was.
     fn questions(&self) -> usize {
         if !self.data.join("trace.txt").exists() {
             return 0;
         }
         let calls = trace::read(&read(&self.data, "trace.txt")).unwrap();
-        trace::named(&calls, "xrGetSystem").count()
+        calls
+            .iter()
+            .filter(|call| call.name == "xrGetSystem")
+            .count()
     }
 }
 
