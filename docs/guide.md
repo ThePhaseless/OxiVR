@@ -13,6 +13,8 @@
 3. Check the name of the runtime on the right of the title bar. Your games run on it. Click it to choose another one.
 4. Click the cover of a game.
 
+The title bar shows the installed version next to the name OxiVR.
+
 The installer is not signed with a certificate, so Windows may stop it:
 
 - SmartScreen shows a blue warning. Click **More info**, then **Run anyway**.

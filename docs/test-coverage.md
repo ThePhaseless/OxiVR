@@ -286,7 +286,7 @@ The test `every_behaviour_names_its_tests` makes sure that every name in the lis
 | State of Meta's software | `window::meta`, `system::running`, person |
 | A game also starts without Meta's software | `library::without_metas_library`, person |
 | An OpenXR runtime whose library has the name or the place of LibOVR gets its own file, and the game gets OxiVR | `runtime::a_runtime_with_the_name_of_libovr`, `runtime::a_runtime_in_the_very_place_that_games_ask`, `swap::callers_on_the_stack` |
-| Window: shelf with covers and badges, two themes, narrow window and one copy of the window | `window::shelf`, `pictures::a_picture_for_every_game`, `pictures::covers_the_whole_area`, `layout::tiles`, person |
+| Window: shelf with covers and badges, the installed version in the title bar, two themes, narrow window and one copy of the window | `window::shelf`, `pictures::a_picture_for_every_game`, `pictures::covers_the_whole_area`, `layout::tiles`, person |
 | Closing the window with an open list saves the last change | `window::closes_with_an_open_list` |
 | The log in the window is the end of the logs of this start, without the window's own logs; a very long one neither stops the window nor enlarges the card | `window::failed_start`, `window::long_log`, `files::lines_of_two_logs`, `files::lines_from_before_the_start_come_first`, `files::only_the_end_of_a_log_is_read`, `files::logs_of_single_processes` |
 | Using the window from the keyboard, and names for a screen reader | `window::keyboard`, `texts::texts_of_the_window` |

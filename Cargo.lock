@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "oxivr"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ash",
  "minhook",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "oxivr-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "oxivr-core",
  "oxivr-library",
@@ -92,11 +92,11 @@ dependencies = [
 
 [[package]]
 name = "oxivr-core"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "oxivr-inject"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "oxivr-core",
  "windows",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "oxivr-launch"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "oxivr-core",
  "oxivr-inject",
@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "oxivr-library"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "openxr-sys",
  "oxivr-core",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "oxivr-testgame"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ash",
  "oxivr-core",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "oxivr-testloader"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "openxr-sys",
  "windows",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "oxivr-testopenvr"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pin-project-lite"

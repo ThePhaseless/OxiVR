@@ -33,7 +33,7 @@ The installer has one page, "Install OxiVR?", with the version, the folder and t
 
 The program is for one Windows user only, and the installer never asks for administrator rights. The player's data and the logs are always in `%LOCALAPPDATA%\OxiVR`, whatever folder was chosen. The installer takes its language from Windows.
 
-An update means running a newer installer. It shows the old and the new version and does not ask for a folder, because it updates the program where it is. The same version can be installed again. So can an older one, but the installer then asks "Install an older version?". When the OxiVR window or a game is running, the installer asks the player to close them and waits. It closes nothing by itself, and until then it changes no file.
+The title bar of the window shows the installed version next to the name. An update means running a newer installer. It shows the old and the new version and does not ask for a folder, because it updates the program where it is. The same version can be installed again. So can an older one, but the installer then asks "Install an older version?". When the OxiVR window or a game is running, the installer asks the player to close them and waits. It closes nothing by itself, and until then it changes no file.
 
 The program is removed in "Installed apps" of Windows. The uninstaller asks whether to keep the player's data: added games, their names and the chosen runtimes. The default answer is "Keep". "Cancel" stops the whole uninstallation and changes nothing. The uninstaller removes the rest of its files without asking.
 

@@ -1367,6 +1367,7 @@ impl Window {
             .vertical_alignment(VerticalAlignment::Top)
             .preferred_height(WindowTitleBarHeight::Tall)
             .title(TITLE)
+            .subtitle(env!("CARGO_PKG_VERSION"))
             .left_header(logo)
             .is_back_button_visible(has_back)
             .on_back_requested(context.message(Message::Back));

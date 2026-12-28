@@ -600,6 +600,7 @@ fn shelf() {
         ("Far Tunnel", "Disk not connected"),
     ]);
     app.wait_for_runtime("First runtime");
+    assert!(app.shows(env!("CARGO_PKG_VERSION")));
     let pill = |game| app.in_tile(game, "own-runtime");
     assert_eq!(pill("Blue Cave").as_deref(), Some("Second runtime"));
     assert_eq!(pill("Amber Valley"), None);
