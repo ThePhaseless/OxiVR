@@ -309,7 +309,7 @@ impl Window {
             };
             icon.map(|icon| {
                 let name = state_name(&row.state, self.language);
-                let icon = named_glyph(icon, name, 20.0, colours.text).automation_id("badge");
+                let icon = named_glyph(icon, name, 16.0, colours.text).automation_id("badge");
                 (icon.into(), name, colours.flyout)
             })
         };
@@ -339,9 +339,9 @@ impl Window {
 
     /// The runtime of a game that has its own.
     fn pill(&self, row: &Row, width: f64) -> View {
-        let icon = glyph(icons::HEADSET, 14.0).foreground(WHITE);
+        let icon = glyph(icons::HEADSET, 16.0).foreground(WHITE);
         // Without the sides, the icon and the space behind it.
-        let most = (width - 54.0 - 16.0 - 20.0).max(1.0);
+        let most = (width - 54.0 - 16.0 - 22.0).max(1.0);
         let name = TextBlock::new()
             .text(self.runtime_name(row.runtime.as_deref()))
             .automation_id("own-runtime")

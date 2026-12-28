@@ -320,8 +320,8 @@ Unit tests for Windows: own process is found in its own folder and not in anothe
 | Hover on a picture | Veil `rgb(0 0 0 / 18 %)`. Play circle of 54 in the middle, `rgb(20 20 22 / 72 %)`, white triangle of about 26 |
 | Arrow for another runtime | Circle of 32, the same dark colour; its middle is 52 to the right of the picture's middle, so 9 lie between the two circles. Accent on hover and while its list is open |
 | Three dots | 30x30, 6 from the right and the bottom edge of the plate |
-| Badge | Circle of 30, 8 from the right and the bottom edge of the picture, shadow. Flyout colour with a ring of 16 or an icon of 20; accent with the full headset for a running game |
-| Pill | 24 high, radius 12, 8 from the left and the bottom edge of the picture, at most the picture's width minus 54. Padding 7 left and 9 right, headset 14, gap 6, text 12/16 white on `rgb(20 20 22 / 72 %)` |
+| Badge | Circle of 30, 8 from the right and the bottom edge of the picture, shadow. Flyout colour with a ring or an icon of 16 (at 20 the crossed-out disk touched the edge); accent with the full headset for a running game |
+| Pill | 24 high, radius 12, 8 from the left and the bottom edge of the picture, at most the picture's width minus 54. Padding 7 left and 9 right, headset 16, gap 6, text 12/16 white on `rgb(20 20 22 / 72 %)` |
 | Skeleton | Picture in the bone colour (`rgb(0 0 0 / 7.5 %)`, dark `rgb(255 255 255 / 7.5 %)`) with radius 6. **Thin dashed outline of 1.5** (dashes of 4, gaps of 3) in `rgb(0 0 0 / 16 %)`, dark `rgb(255 255 255 / 9.3 %)`. Plus of 28, muted, in the text colour on hover. Bone for the name: 12 high, 58 % of the width, radius 4, 12 below the picture |
 | Shimmer | Gradient at 100°, transparent to 30 %, bone colour at 50 %, transparent from 70 %; 1.1 s for one way |
 | Lists | 212 wide in the title bar, 236 beside a cover or Retry; padding 4; rows 36 with 11 at the sides, 8 between the parts, radius 4. Accent bar 3x16 at the left edge, only in the title bar. Marks 14, muted. At most 234 high, then the list scrolls |
@@ -329,7 +329,7 @@ Unit tests for Windows: own process is found in its own folder and not in anothe
 | Card | Radius 8, border 1 in `rgb(255 255 255 / 8 %)`, shadow. It comes up by 24 with a fade of 0.25 s, 0.15 s after the cover began to grow |
 | Top line of the card | At least 64 high, padding 12, at the left 20, gap 8. Name semibold 20/28 in the display font, one line with an ellipsis |
 | Buttons of the card | 32 high, radius 4, padding 5 and 12, icon and word 8 apart. Kill: padding 5 and 8, the word 8 after the cross. The arrow of Retry: padding 7 at the sides |
-| Steps | Padding 4 above, 28 at the sides (narrow 18), 20 below (narrow 18). Circles of 40 with a border of 1.5, icon 20; ring of 50 around the running one, 2 thick. Lines 2 high, 8 of space at both ends, filled in 0.45 s |
+| Steps | Padding 4 above, 28 at the sides (narrow 18), 20 below (narrow 18). Circles of 40 with a border of 1.5, icons of 22, the square monitor of 18; ring of 50 around the running one, 2 thick. Lines 2 high, 8 of space at both ends, filled in 0.45 s |
 | Log | Line of 1 above it, padding 12, at the left 20. Monospace 12/18, muted, errors critical, at most 112 high. Copy and folder are subtle buttons of 40x36 at the top right |
 | Cover | Grows in 0.5 s, goes back in 0.32 s. Zoom of the picture 1.14, 1.10, 1.06, 1.03 for steps 0 to 3, 1.0 when the game runs, 1.10 for an error |
 

@@ -385,7 +385,8 @@ impl Window {
         };
         let state_text = self.text(state);
         let id = format!("step{step}");
-        let icon = named_glyph(icons::STEPS[step], name, 20.0, colour)
+        let (icon, size) = icons::STEPS[step];
+        let icon = named_glyph(icon, name, size, colour)
             .automation_id(id)
             .automation_help_text(state_text);
         let circle = || Border::new().corner_radius(20.0);

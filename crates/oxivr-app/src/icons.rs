@@ -97,7 +97,13 @@ pub const WARNING: &str = "\u{E7BA}";
 pub const AWAY: &str = "\u{E8CD}";
 pub const UPDATING: &str = "\u{E895}";
 /// The four steps: the game, OxiVR, OpenXR and the headset.
-pub const STEPS: [&str; 4] = ["\u{E7FC}", "\u{E71B}", "\u{E7F4}", HEADSET];
+/// With sizes that look the same: the monitor is a square, the others are only half as high as wide.
+pub const STEPS: [(&str, f64); 4] = [
+    ("\u{E7FC}", 22.0),
+    ("\u{E71B}", 22.0),
+    ("\u{E7F4}", 18.0),
+    (HEADSET, 22.0),
+];
 
 const ICON_FONT: &str = "Segoe Fluent Icons, Segoe MDL2 Assets";
 

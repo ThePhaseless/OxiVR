@@ -25,6 +25,12 @@ if (-not $Inside) {
     # The sandbox has neither the VC++ runtime nor this PowerShell.
     $system = New-Item -ItemType Directory -Force (Join-Path $Package 'system')
     Copy-Item "$env:SystemRoot\System32\vcruntime140.dll", "$env:SystemRoot\System32\vcruntime140_1.dll" $system
+    # The sandbox cannot open a PowerShell from the Microsoft Store, whose folder is protected.
+    $shell = $PSHOME
+    if ($shell -like '*\WindowsApps\*') {
+        $shell = "$Package-pwsh"
+        if (-not (Test-Path $shell)) { Copy-Item -Recurse $PSHOME $shell }
+    }
     $folder = { param($from, $to, $readOnly) @"
     <MappedFolder>
       <HostFolder>$([Security.SecurityElement]::Escape($from))</HostFolder>
@@ -43,7 +49,7 @@ if (-not $Inside) {
   <MappedFolders>
 $(& $folder $Package 'C:\package' 'true')
 $(& $folder $Out 'C:\out' 'false')
-$(& $folder $PSHOME 'C:\pwsh' 'true')
+$(& $folder $shell 'C:\pwsh' 'true')
   </MappedFolders>
   <LogonCommand><Command>$([Security.SecurityElement]::Escape($start))</Command></LogonCommand>
 </Configuration>
@@ -60,7 +66,16 @@ $(& $folder $PSHOME 'C:\pwsh' 'true')
         }
         Start-Sleep 2
     }
-    Get-Process WindowsSandbox* -ErrorAction SilentlyContinue | Stop-Process -Force
+    # It shuts itself down after its last file. Its window alone would leave the virtual machine
+    # behind, and that one keeps every later sandbox from starting.
+    $end = [DateTime]::Now.AddMinutes(1)
+    while ($why -eq 'done' -and [DateTime]::Now -lt $end -and (Get-Process WindowsSandbox* -ErrorAction SilentlyContinue)) {
+        Start-Sleep 1
+    }
+    if (Get-Process WindowsSandbox* -ErrorAction SilentlyContinue) {
+        Get-Process WindowsSandbox* | Stop-Process -Force
+        Write-Warning 'The sandbox had to be ended. If the next one does not start, restart Windows.'
+    }
     "ended: $why"
     if (Test-Path "$Out\done.txt") { Get-Content "$Out\done.txt" }
     if ($why -ne 'done' -or (Select-String -Quiet 'FAILED|error' "$Out\done.txt")) { exit 1 }
@@ -105,3 +120,4 @@ try {
 # Under another name first, so that the other side never reads half of it.
 Set-Content "$Out\summary.txt" $summary
 Rename-Item "$Out\summary.txt" 'done.txt'
+shutdown /s /t 5

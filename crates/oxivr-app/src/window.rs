@@ -1362,14 +1362,14 @@ impl Window {
             let key = format!("list {}", runtime.file.display());
             let mark: Option<View> = if starts {
                 is_chosen.then(|| {
-                    glyph(icons::HEADSET, 14.0)
+                    glyph(icons::HEADSET, 16.0)
                         .foreground(self.colours.muted)
                         .into()
                 })
             } else {
                 runtime.is_default.then(|| {
                     let name = self.text(Label::WindowsDefault);
-                    named_glyph(icons::SYSTEM, name, 14.0, self.colours.muted).tooltip(name)
+                    named_glyph(icons::SYSTEM, name, 16.0, self.colours.muted).tooltip(name)
                 })
             };
             // The mark, the warning and the play icon take 14 and 8 of space each.
