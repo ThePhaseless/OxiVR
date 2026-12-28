@@ -6,7 +6,7 @@ State: approved on 26 December 2026, revised on 27 December 2026 after the game 
 
 OxiVR runs games from the Oculus PC library on headsets of other makers. The player installs the program, sees their games in the SteamVR library and starts them.
 
-It is written from scratch, with tests that compare it with Meta's original software.
+It is written from scratch, with tests for the behaviour that we found in Meta's original software.
 
 ## Principles
 
@@ -64,7 +64,7 @@ Two cases do not follow this choice:
 - A game started from the SteamVR library uses SteamVR, because the player is already wearing a headset in SteamVR.
 - A game with administrator rights uses the default runtime of Windows. That is how the OpenXR loader works, and the window and the log say so.
 
-The headset icon in the title bar says whether the headset is connected. Solid means "connected", crossed out "not connected", and pale that this is not known. OxiVR asks the shared runtime about it only when the runtime's program is already running, the OxiVR window is in front and no game from the list is running. So the question does not start SteamVR and does not disturb another VR program. During a game the last answer stays.
+The headset icon in the title bar says whether the headset is connected. Plain means "connected", a small warning mark in its corner "not connected", and a pale icon that this is not known. OxiVR asks the shared runtime about it only when the runtime's program is already running, the OxiVR window is in front and no game from the list is running. So the question does not start SteamVR and does not disturb another VR program. During a game the last answer stays.
 
 ### Logs
 
@@ -152,7 +152,7 @@ This is a separate program in the same repository. It uses all public LibOVR fun
 - The automatic mode runs the tests without a player and writes a report with three results: works, does not work, needs a person to judge.
 - The measuring mode runs on Meta's software. It records returned values, the order of events and times, and the report of OxiVR is compared with them.
 - The graphics API and the API version that the game claims to have can be chosen.
-- Every kind of behaviour that a game sees through LibOVR calls has its test; [test-coverage.md](test-coverage.md) lists them. The installer and the window have their own tests.
+- [test-coverage.md](test-coverage.md) lists the kinds of behaviour that a game sees through LibOVR calls, with the tests for each, and says what no test checks. The installer and the window have their own tests.
 
 The test game does not replace trials with real games.
 

@@ -17,7 +17,7 @@ GitHub Actions cannot check everything. These trials need a person, a headset or
 This trial checks milestone 7. It is best done on a computer with Revive or Revived. Before every uninstallation, copy the folder `%LOCALAPPDATA%\OxiVR\logs`, because the uninstaller deletes it.
 
 1. Download `OxiVR-Setup.exe` and install OxiVR. If you have a second disk, choose a folder on it with **Change…**. Write down exactly what SmartScreen showed.
-2. If you have Revive or Revived, click **Move**. Note which program Windows asks about. Check the game list, then click **Uninstall**.
+2. If you have Revive or Revived, click **Move**. Note which program Windows asks about. Check the game list, then click **Uninstall Revive** or **Uninstall Revived**.
 3. Start SteamVR and one game in the headset.
 4. While the game is running, start the installer again. It should ask you to close OxiVR and your games. Close them and click **Try again**: the installation should finish.
 5. Uninstall OxiVR while SteamVR is running. Close SteamVR and start it again. There must be no OxiVR entries in its library. Also look for `oxivr.*` files in SteamVR's folder `config\vrappconfig`, usually `C:\Program Files (x86)\Steam\config\vrappconfig`, and note whether any came back.

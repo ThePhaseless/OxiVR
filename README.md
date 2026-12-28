@@ -29,7 +29,7 @@ Games from the Oculus PC library talk to Meta's LibOVR. OxiVR gives them its own
 ## What you get
 
 - **Your games on one shelf.** OxiVR finds the games in every Oculus library, on every disk, and you can add others by their `.exe` file.
-- **In SteamVR too.** The same games appear in the SteamVR library, with their covers.
+- **In SteamVR too.** The same games appear in the SteamVR library, with their covers (SteamVR shows none on a Steam Frame).
 - **Any OpenXR runtime.** Choose one for all games, for one game or for a single start.
 - **A start you can follow.** You see which step a game has reached. If it fails, you get the step, the reason if it is known, and the log.
 - **Files left alone.** The library is swapped in memory. Game files and Meta's files are never changed.

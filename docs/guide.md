@@ -57,13 +57,13 @@ A game that runs on the monitor and has not asked for LibOVR stops at the first 
 
 ## OpenXR runtime
 
-- The list in the title bar sets the runtime of all games. The Windows logo marks the Windows default.
+- The list in the title bar sets the runtime of all games. The small laptop icon marks the Windows default.
 - The menu of a game (three dots or the right mouse button) sets the runtime of that game only. Its name is then on the cover.
 - The arrow next to the start button on the cover starts the game on another runtime just once.
 
 A game started from the SteamVR library always uses SteamVR. A game with administrator rights uses the default runtime of Windows, whatever you chose in the window.
 
-The headset icon next to the name of the runtime is solid when the headset is connected and crossed out when it is not. Pale means that this is not known, for example because the runtime's program is not running. OxiVR checks the headset only while its window is in front and no game from the list is running.
+The headset icon next to the name of the runtime is plain when the headset is connected and has a small warning mark in its corner when it is not. Pale means that this is not known, for example because the runtime's program is not running. OxiVR checks the headset only while its window is in front and no game from the list is running.
 
 ## Game list
 

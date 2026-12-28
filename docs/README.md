@@ -30,3 +30,4 @@ These were written before each milestone and record why things are the way they 
 - [Milestone 6](plans/milestone-6.md): game list, window and SteamVR library
 - [Window](plans/window.md): the new window, with its measures and its deviations from the design
 - [Milestone 7](plans/milestone-7.md): installer and the move from Revive
+- [XRMimic requirements, first version](xrmimic-requirements.md): a dated copy of the list above
