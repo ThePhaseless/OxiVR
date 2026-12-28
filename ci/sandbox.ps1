@@ -24,7 +24,9 @@ if (-not $Inside) {
     if (Get-ChildItem $Out) { throw "$Out is not empty." }
     # The sandbox has neither the VC++ runtime nor this PowerShell.
     $system = New-Item -ItemType Directory -Force (Join-Path $Package 'system')
-    Copy-Item "$env:SystemRoot\System32\vcruntime140.dll", "$env:SystemRoot\System32\vcruntime140_1.dll" $system
+    foreach ($file in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
+        Copy-Item "$env:SystemRoot\System32\$file" $system
+    }
     # The sandbox cannot open a PowerShell from the Microsoft Store, whose folder is protected.
     $shell = $PSHOME
     if ($shell -like '*\WindowsApps\*') {
