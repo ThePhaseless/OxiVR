@@ -66,6 +66,8 @@ PowerShell instead of `reg.exe` was dropped: its search for modules and .NET's v
 
 ### 1.3 Decisions
 
+> Changed since: the page of the installer, its texts, the choice of the folder and the question about the player's data. For these, `docs/opis.md` and `installer/oxivr.iss` are valid, and the plan below stays as it was written.
+
 1. **One click installs.** Setup shows one page with "Install", then the progress, and then the window of OxiVR opens. No licence, folder or finish page. The language follows Windows at every run, also at an update.
 2. **An update never starts while a file of OxiVR is in use.** After the click on "Install", Setup asks Windows for write access to `{app}\oxivr*`. That covers the window (`oxivr.exe`), the launcher (`oxivr-launch.exe`) and every running game (`oxivr.dll`), also one started from SteamVR. A box with "Retry" and "Cancel" asks to close them; "Cancel" leaves the player on the page with "Install". Nothing is closed by force and nothing is copied before all files are free. Cancel is off while files are copied. What stays open: a power cut or a start in that second leaves a mix, which the same installer repairs.
 3. **A version that drops a file names it in `[InstallDelete]`**, file by file and never with a pattern. Today there is none, so the section is missing. A forgotten one does no harm: it stays until the uninstaller removes it. A pattern would take away the uninstaller itself, and foreign files when somebody installs with `/DIR=`.

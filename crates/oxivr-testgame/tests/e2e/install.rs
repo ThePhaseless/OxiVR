@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::json;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows::Win32::UI::Accessibility::UIA_ButtonControlTypeId;
+use windows::Win32::UI::Accessibility::{UIA_ButtonControlTypeId, UIA_ProgressBarControlTypeId};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserProgramFiles, KF_FLAG_CREATE,
     SHGetKnownFolderPath,
@@ -21,9 +21,9 @@ use windows::core::GUID;
 
 use crate::library::{Sandbox, exit_code, registry_text, same_file, write};
 use crate::run::{oculus, read, target};
-use crate::screen::{By, Reader, Window, has_oxivr, image_path, wait};
+use crate::screen::{By, Element, Reader, Window, has_oxivr, image_path, wait};
 use crate::state::{State, assert_same};
-use crate::window::{App, set_theme};
+use crate::window::{App, THEMES, set_theme};
 
 /// What Windows knows about the installed OxiVR, below `HKCU`. The number is the `AppId` of
 /// `installer/oxivr.iss`.
@@ -31,15 +31,25 @@ const ENTRY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{35F07
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const GAME: &str = "oxivr.game.a-game";
 
-/// The text on the only page of the installer, and its button.
-const PAGE: &str = "One click and it is done.";
-const INSTALL: &str = "Install";
-const POLISH_PAGE: &str = "Jedno kliknięcie i gotowe.";
-const POLISH_INSTALL: &str = "Instaluj";
+/// The windows of Inno Setup: the installer, each box of it and of the uninstaller, and the progress
+/// of the uninstaller.
+const WIZARD: &str = "TWizardForm";
+const BOX: &str = "TTaskDialogForm";
+const UNINSTALL_PROGRESS: &str = "TUninstallProgressForm";
 
-const IN_USE: &str = "Close OxiVR and the running games.";
-const CONFIRM: &str = "Uninstall OxiVR?";
-const DELETE_DATA: &str = "Also delete your names of games, added games and chosen runtimes?";
+/// The title of the page and its button, without OxiVR on the computer and with an older version.
+const PAGE: &str = "Install OxiVR?";
+const INSTALL: &str = "Install";
+const UPDATE_PAGE: &str = "Update OxiVR?";
+const UPDATE: &str = "Update";
+const CHANGE: &str = "Change…";
+
+const NO_ACCESS: &str = "Choose another folder. You cannot write to this one.";
+const NO_ACCESS_INSTALLED: &str = "You cannot write to the folder of OxiVR.";
+const IN_USE: &str = "Close OxiVR and your games";
+const RETRY: &str = "Try again";
+const CONFIRM: &str = "Uninstall OxiVR? Your games stay on the computer.";
+const KEEP_DATA: &str = "Keep your OxiVR settings?";
 const UNINSTALLED: &str = "OxiVR is uninstalled.";
 
 /// The program that does the work of the uninstaller, a copy of it in the temp folder.
@@ -74,9 +84,17 @@ fn known_folder(id: &GUID) -> PathBuf {
     }
 }
 
-/// The folder of the installed programs.
-fn programs() -> PathBuf {
+/// Where OxiVR goes when the player chooses nothing.
+fn default_programs() -> PathBuf {
     known_folder(&FOLDERID_UserProgramFiles).join("OxiVR")
+}
+
+/// The folder of the installed programs, or the default one while there are none.
+fn programs() -> PathBuf {
+    match entry("InstallLocation") {
+        Some(folder) => folder.trim_end_matches('\\').into(),
+        None => default_programs(),
+    }
 }
 
 fn installed(file: &str) -> PathBuf {
@@ -109,18 +127,32 @@ fn assert_new(more: &[&str]) {
     assert_eq!(entry("DisplayVersion").as_deref(), Some(VERSION));
 }
 
+/// Nobody may make a file or a folder in this folder any more.
+#[track_caller]
+fn lock(folder: &Path) {
+    let mut command = Command::new("icacls");
+    let done = command
+        .arg(folder)
+        .args(["/deny", "*S-1-1-0:(AD,WD)"])
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+}
+
 /// Takes away what a failed test has left, so that the next one starts without OxiVR.
 struct Leftovers;
 
 impl Drop for Leftovers {
     fn drop(&mut self) {
+        // The entry says where they are, so this comes before its end.
+        let programs = programs();
         // No panic here, because the test may have failed already.
         let _ = fs::remove_file(start_menu_link());
         let mut command = Command::new("reg");
         let _ = command.args(["delete", &entry_key(), "/f"]).output();
         // Windows may hold a program for a moment after its end.
         for _ in 0..100 {
-            if !programs().exists() || fs::remove_dir_all(programs()).is_ok() {
+            if !programs.exists() || fs::remove_dir_all(&programs).is_ok() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -210,8 +242,9 @@ impl Computer {
     #[track_caller]
     fn wait_for_page(&self, text: &str, button: &str) -> Window {
         let page = wait("the installer", || {
-            self.sandbox.windows("TWizardForm").first().copied()
+            self.sandbox.windows(WIZARD).first().copied()
         });
+        assert_eq!(page.text(), "OxiVR");
         for by in [
             &[By::Name(text)][..],
             &[By::Name(button), By::Kind(UIA_ButtonControlTypeId)],
@@ -233,13 +266,35 @@ impl Computer {
         button.press();
     }
 
-    /// Waits for the message box with exactly this text.
+    /// What a screen reader says for each part of this window.
+    fn texts(&self, window: Window) -> Vec<String> {
+        let Ok(root) = self.reader.element(window) else {
+            return Vec::new();
+        };
+        let parts = self.reader.below(&root, &[]);
+        parts.iter().map(Element::name).collect()
+    }
+
+    /// Waits until a text in this window has these words.
+    #[track_caller]
+    fn shows(&self, window: Window, words: &str) {
+        wait(&format!("a text with: {words}"), || {
+            let texts = self.texts(window);
+            texts.iter().any(|text| text.contains(words)).then_some(())
+        });
+    }
+
+    /// Waits for the box with exactly this heading or text.
+    ///
+    /// Inno Setup draws it itself, so it is not a message box of Windows.
     #[track_caller]
     fn wait_for_box(&self, text: &str) -> Window {
-        wait(&format!("the box: {text}"), || {
-            let mut boxes = self.sandbox.windows("#32770").into_iter();
-            boxes.find(|window| window.message() == text)
-        })
+        let window = wait(&format!("the box: {text}"), || {
+            let mut boxes = self.sandbox.windows(BOX).into_iter();
+            boxes.find(|window| self.texts(*window).iter().any(|part| part == text))
+        });
+        assert_eq!(window.text(), "OxiVR", "{text}");
+        window
     }
 
     #[track_caller]
@@ -252,6 +307,48 @@ impl Computer {
     fn picture(&self, window: Window, name: &str) {
         window.lay_on_top();
         self.sandbox.picture(window, name);
+    }
+
+    /// Saves the window of this class as soon as its bar has moved. It never stands still.
+    #[track_caller]
+    fn picture_of_progress(&self, class: &str, name: &str) {
+        let window = wait("the window with the progress", || {
+            self.sandbox.windows(class).first().copied()
+        });
+        window.lay_on_top();
+        wait("a bar that has moved", || {
+            let root = self.reader.element(window).ok()?;
+            let by = [By::Kind(UIA_ProgressBarControlTypeId)];
+            let bar = self.reader.below(&root, &by).into_iter().next()?;
+            (bar.progress()? > 0.0).then_some(())
+        });
+        self.sandbox.save(name, &window.screen());
+    }
+
+    /// Chooses this folder on the page of the installer.
+    #[track_caller]
+    fn change_folder(&self, page: Window, folder: &Path) {
+        self.press(page, CHANGE);
+        let dialog = wait("the folder dialog", || {
+            self.sandbox.windows("#32770").first().copied()
+        });
+        self.reader.choose_file(dialog, folder.to_str().unwrap());
+    }
+
+    /// Leaves the page of the installer.
+    #[track_caller]
+    fn cancel(&self, mut setup: Child, page: Window, button: &str) {
+        self.press(page, button);
+        assert_eq!(exit_code(&mut setup), 2);
+    }
+
+    /// Waits for the window of the installed OxiVR, which nothing in the test has started.
+    #[track_caller]
+    fn take_over(&self) -> App<'_> {
+        let app = App::take_over(&self.sandbox);
+        let program = image_path(app.frame.process()).unwrap();
+        assert!(same_file(&program, &installed("oxivr.exe")));
+        app
     }
 
     /// Waits until nothing of OxiVR runs and Windows lets everybody write its files.
@@ -358,21 +455,21 @@ impl Computer {
         assert!(window.exists());
 
         let mut setup = self.start_setup(&setup(), &[]);
-        let page = self.wait_for_page(PAGE, INSTALL);
-        self.press(page, INSTALL);
+        let page = self.wait_for_page(UPDATE_PAGE, UPDATE);
+        self.press(page, UPDATE);
         let in_use = self.wait_for_box(IN_USE);
         self.picture(in_use, &format!("install-waits-{name}"));
         self.answer(IN_USE, "Cancel");
-        assert_eq!(self.wait_for_page(PAGE, INSTALL), page);
+        assert_eq!(self.wait_for_page(UPDATE_PAGE, UPDATE), page);
         assert_same(&before, &self.state());
         assert!(window.exists());
 
-        self.press(page, INSTALL);
+        self.press(page, UPDATE);
         self.wait_for_box(IN_USE);
         close();
-        self.answer(IN_USE, "Retry");
+        self.answer(IN_USE, RETRY);
         assert_eq!(exit_code(&mut setup), 0);
-        self.close_app(App::take_over(&self.sandbox));
+        self.close_app(self.take_over());
         assert_new(&["unins000", "dropped.txt"]);
     }
 }
@@ -381,34 +478,21 @@ impl Computer {
 #[ignore = "needs the installers that ci/installer.ps1 builds"]
 fn one_click_installs() {
     let computer = Computer::new("install-one-click");
-    let sandbox = &computer.sandbox;
-
-    set_theme("dark");
-    let mut polish = computer.start_setup(&setup(), &["/LANG=pl"]);
-    let page = computer.wait_for_page(POLISH_PAGE, POLISH_INSTALL);
-    computer.picture(page, "install-page-polish-dark");
-    sandbox.end("OxiVR-Setup.tmp");
-    exit_code(&mut polish);
-    assert!(!programs().exists());
-
-    set_theme("light");
-    let mut english = computer.start_setup(&setup(), &[]);
+    let mut setup = computer.start_setup(&setup(), &[]);
     let page = computer.wait_for_page(PAGE, INSTALL);
-    computer.picture(page, "install-page-light");
+    computer.shows(page, &format!("Version {VERSION}"));
+    computer.picture(page, "install-page-english");
     computer.press(page, INSTALL);
     // Nothing else is asked.
-    assert_eq!(exit_code(&mut english), 0);
-    let is_ours = |app: &App| {
-        let program = image_path(app.frame.process()).unwrap();
-        assert!(same_file(&program, &installed("oxivr.exe")));
-    };
-    let app = App::take_over(sandbox);
-    is_ours(&app);
+    assert_eq!(exit_code(&mut setup), 0);
+    let app = computer.take_over();
     app.picture("install-window-light");
     computer.close_app(app);
     assert_new(&["unins000"]);
 
+    let folder = format!(r"{}\", default_programs().display());
     for (name, expected) in [
+        ("InstallLocation", &*folder),
         ("DisplayName", "OxiVR"),
         ("DisplayVersion", VERSION),
         ("DisplayIcon", installed("oxivr.exe").to_str().unwrap()),
@@ -421,9 +505,7 @@ fn one_click_installs() {
     let shell = Path::new(r"C:\Windows\System32\cmd.exe");
     let mut start = computer.start(shell, &["/c", "start", "", link.to_str().unwrap()]);
     assert_eq!(exit_code(&mut start), 0);
-    let app = App::take_over(sandbox);
-    is_ours(&app);
-    computer.close_app(app);
+    computer.close_app(computer.take_over());
 }
 
 #[test]
@@ -436,10 +518,11 @@ fn an_update_replaces_all() {
     let before = data();
 
     let mut update = computer.start_setup(&setup(), &[]);
-    let page = computer.wait_for_page(PAGE, INSTALL);
-    computer.press(page, INSTALL);
+    let page = computer.wait_for_page(UPDATE_PAGE, UPDATE);
+    computer.shows(page, &format!("From version 0.0.1 to {VERSION}"));
+    computer.press(page, UPDATE);
     assert_eq!(exit_code(&mut update), 0);
-    computer.close_app(App::take_over(&computer.sandbox));
+    computer.close_app(computer.take_over());
     // No version names the file in [InstallDelete], so it stays until the end.
     assert_new(&["unins000", "dropped.txt"]);
     assert_same(&before, &data());
@@ -529,7 +612,7 @@ fn uninstall_asks_for_the_data() {
     let computer = Computer::new("uninstall-asks");
     let own = computer.sandbox.data.join("OxiVR");
     // `None`: the silent uninstall.
-    for button in [Some("No"), None, Some("Yes")] {
+    for button in [Some("Keep"), None, Some("Delete")] {
         computer.install();
         computer.write_player_files();
         let app = installed("oxivr.exe");
@@ -540,9 +623,9 @@ fn uninstall_asks_for_the_data() {
             Some(button) => {
                 let mut uninstaller = computer.start_uninstaller("UninstallString");
                 computer.answer(CONFIRM, "Yes");
-                let question = computer.wait_for_box(DELETE_DATA);
+                let question = computer.wait_for_box(KEEP_DATA);
                 computer.picture(question, "uninstall-asks");
-                computer.answer(DELETE_DATA, button);
+                computer.answer(KEEP_DATA, button);
                 computer.answer(UNINSTALLED, "OK");
                 assert_eq!(exit_code(&mut uninstaller), 0);
                 computer.sandbox.wait_for_end(UNINSTALLER);
@@ -555,7 +638,7 @@ fn uninstall_asks_for_the_data() {
         let mut kept = computer.player_files().to_vec();
         kept.sort();
         match button {
-            Some("Yes") => assert!(!own.exists(), "{left:?}"),
+            Some("Delete") => assert!(!own.exists(), "{left:?}"),
             _ => assert_eq!(left, kept, "{button:?}"),
         }
     }
@@ -588,9 +671,198 @@ fn uninstall_waits() {
 
     let uninstaller = computer.start_uninstaller("UninstallString");
     computer.answer(CONFIRM, "Yes");
-    computer.wait_for_box(DELETE_DATA);
+    computer.wait_for_box(KEEP_DATA);
     let game = computer.start_game();
-    computer.answer(DELETE_DATA, "Yes");
+    computer.answer(KEEP_DATA, "Delete");
     refused(uninstaller);
     computer.close_game(game);
+}
+
+#[test]
+#[ignore = "needs the installers that ci/installer.ps1 builds"]
+fn cancelling_the_question_changes_nothing() {
+    let computer = Computer::new("uninstall-cancelled");
+    computer.install();
+    computer.write_player_files();
+    let app = installed("oxivr.exe");
+    assert_eq!(exit_code(&mut computer.start(&app, &["--sync"])), 0);
+    computer.wait_until_free();
+    let before = computer.state();
+
+    let mut uninstaller = computer.start_uninstaller("UninstallString");
+    computer.answer(CONFIRM, "Yes");
+    computer.answer(KEEP_DATA, "Cancel");
+    assert_eq!(exit_code(&mut uninstaller), 1);
+    computer.sandbox.wait_for_end(UNINSTALLER);
+    assert_same(&before, &computer.state());
+}
+
+#[test]
+#[ignore = "needs the installers that ci/installer.ps1 builds"]
+fn a_chosen_folder_stays() {
+    let computer = Computer::new("install-chosen-folder");
+    let sandbox = &computer.sandbox;
+    let parent = sandbox.big.join("Zażółć gry 测试");
+    let chosen = parent.join("OxiVR");
+    fs::create_dir_all(&chosen).unwrap();
+
+    // The folder of OxiVR itself gets no second one inside.
+    let before = computer.everything();
+    let setup_of_older = computer.start_setup(&older_setup(), &[]);
+    let page = computer.wait_for_page(PAGE, INSTALL);
+    computer.change_folder(page, &chosen);
+    computer.shows(page, "Zażółć");
+    let texts = computer.texts(page);
+    assert!(
+        !texts.iter().any(|text| text.ends_with(r"\OxiVR\OxiVR")),
+        "{texts:?}"
+    );
+    computer.cancel(setup_of_older, page, "Cancel");
+    assert_same(&before, &computer.everything());
+
+    // Now Setup has to make it, as for a player.
+    fs::remove_dir(&chosen).unwrap();
+    let (before, ours_before) = (computer.everything(), State::of_oxivr());
+    let mut setup_of_older = computer.start_setup(&older_setup(), &[]);
+    let page = computer.wait_for_page(PAGE, INSTALL);
+    computer.change_folder(page, &parent);
+    computer.shows(page, "Zażółć");
+    computer.press(page, INSTALL);
+    assert_eq!(exit_code(&mut setup_of_older), 0);
+    assert!(same_file(&programs(), &chosen));
+    computer.close_app(computer.take_over());
+
+    let mut update = computer.start_setup(&setup(), &[]);
+    let page = computer.wait_for_page(UPDATE_PAGE, UPDATE);
+    let texts = computer.texts(page);
+    assert!(!texts.iter().any(|text| text == CHANGE), "{texts:?}");
+    computer.press(page, UPDATE);
+    assert_eq!(exit_code(&mut update), 0);
+    computer.close_app(computer.take_over());
+    assert!(same_file(&programs(), &chosen));
+    assert_new(&["unins000", "dropped.txt"]);
+    assert!(!default_programs().exists());
+
+    let app = installed("oxivr.exe");
+    assert_eq!(exit_code(&mut computer.start(&app, &["--sync"])), 0);
+    computer.close_game(computer.start_game());
+    assert_eq!(computer.uninstall_silently(), 0);
+    assert_same(&before, &computer.everything());
+    assert_same(&ours_before, &State::of_oxivr());
+    let calls = sandbox.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call[0] == "RemoveApplicationManifest")
+    );
+}
+
+#[test]
+#[ignore = "needs the installers that ci/installer.ps1 builds"]
+fn a_folder_without_write_access_is_refused() {
+    let computer = Computer::new("install-no-access");
+    let folder = computer.sandbox.big.join("locked");
+    fs::create_dir(&folder).unwrap();
+    lock(&folder);
+    let before = computer.everything();
+    let folder = format!("/DIR={}", folder.join("OxiVR").display());
+
+    assert_eq!(computer.install_silently(&setup(), &[&folder]), 1);
+    let log = read(&computer.sandbox.data, "setup.txt");
+    assert!(log.contains("Cannot write to"), "{log}");
+    assert_same(&before, &computer.everything());
+
+    for theme in THEMES {
+        set_theme(theme);
+        let setup = computer.start_setup(&setup(), &[&folder]);
+        let page = computer.wait_for_page(PAGE, INSTALL);
+        computer.press(page, INSTALL);
+        let refusal = computer.wait_for_box(NO_ACCESS);
+        computer.picture(refusal, &format!("install-no-access-{theme}"));
+        computer.answer(NO_ACCESS, "OK");
+        // The player can choose another folder there.
+        assert_eq!(computer.wait_for_page(PAGE, INSTALL), page);
+        computer.cancel(setup, page, "Cancel");
+        assert_same(&before, &computer.everything());
+    }
+
+    // An installed copy stays where it is, so nothing asks for another folder.
+    computer.install_older(&[]);
+    lock(&programs());
+    let before = computer.everything();
+    let setup = computer.start_setup(&setup(), &[]);
+    let page = computer.wait_for_page(UPDATE_PAGE, UPDATE);
+    computer.press(page, UPDATE);
+    computer.answer(NO_ACCESS_INSTALLED, "OK");
+    computer.cancel(setup, page, "Cancel");
+    assert_same(&before, &computer.everything());
+}
+
+/// In Polish, because its texts are longer than the English ones.
+#[test]
+#[ignore = "needs the installers that ci/installer.ps1 builds"]
+fn every_page_and_box() {
+    const INSTALL: &str = "Zainstaluj";
+    const UPDATE: &str = "Zaktualizuj";
+    const CANCEL: &str = "Anuluj";
+    const IN_USE: &str = "Zamknij OxiVR i gry";
+    const CONFIRM: &str = "Odinstalować OxiVR? Gry zostaną na komputerze.";
+    const KEEP_DATA: &str = "Zachować ustawienia OxiVR?";
+    const UNINSTALLED: &str = "OxiVR odinstalowane.";
+
+    let computer = Computer::new("install-pictures");
+    let start = |setup: &Path| computer.start_setup(setup, &["/LANG=pl"]);
+    let (new, older) = (setup(), older_setup());
+    for theme in THEMES {
+        set_theme(theme);
+        let picture = |window, name| computer.picture(window, &format!("{name}-{theme}"));
+
+        let mut setup = start(&older);
+        let page = computer.wait_for_page("Zainstalować OxiVR?", INSTALL);
+        picture(page, "install-page");
+        computer.press(page, INSTALL);
+        computer.picture_of_progress(WIZARD, &format!("install-progress-{theme}"));
+        assert_eq!(exit_code(&mut setup), 0);
+        let app = computer.take_over();
+
+        let mut setup = start(&new);
+        let page = computer.wait_for_page("Zaktualizować OxiVR?", UPDATE);
+        picture(page, "install-update");
+        computer.press(page, UPDATE);
+        picture(computer.wait_for_box(IN_USE), "install-in-use");
+        computer.close_app(app);
+        computer.answer(IN_USE, "Spróbuj ponownie");
+        assert_eq!(exit_code(&mut setup), 0);
+        let app = computer.take_over();
+
+        for (program, title, name) in [
+            (&new, "Zainstalować OxiVR ponownie?", "install-again"),
+            (&older, "Zainstalować starszą wersję?", "install-older"),
+        ] {
+            let setup = start(program);
+            let page = computer.wait_for_page(title, INSTALL);
+            picture(page, name);
+            computer.cancel(setup, page, CANCEL);
+        }
+
+        let mut uninstaller = computer.start_uninstaller("UninstallString");
+        picture(computer.wait_for_box(IN_USE), "uninstall-in-use");
+        computer.answer(IN_USE, CANCEL);
+        assert_eq!(exit_code(&mut uninstaller), 1);
+        computer.sandbox.wait_for_end(UNINSTALLER);
+        computer.close_app(app);
+
+        computer.write_player_files();
+        let mut uninstaller = computer.start_uninstaller("UninstallString");
+        picture(computer.wait_for_box(CONFIRM), "uninstall-confirm");
+        computer.answer(CONFIRM, "Tak");
+        picture(computer.wait_for_box(KEEP_DATA), "uninstall-keep");
+        computer.answer(KEEP_DATA, "Usuń");
+        computer.picture_of_progress(UNINSTALL_PROGRESS, &format!("uninstall-progress-{theme}"));
+        picture(computer.wait_for_box(UNINSTALLED), "uninstall-done");
+        computer.answer(UNINSTALLED, "OK");
+        assert_eq!(exit_code(&mut uninstaller), 0);
+        computer.sandbox.wait_for_end(UNINSTALLER);
+        assert!(!programs().exists());
+    }
 }

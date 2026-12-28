@@ -531,7 +531,7 @@ impl Sandbox {
         self.save(name, &last);
     }
 
-    fn save(&self, name: &str, picture: &Picture) {
+    pub fn save(&self, name: &str, picture: &Picture) {
         let file = self.data.join(format!("{name}.bmp"));
         fs::write(file, picture.file()).unwrap();
     }

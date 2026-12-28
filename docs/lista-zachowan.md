@@ -304,12 +304,16 @@ Test `every_behaviour_names_its_tests` pilnuje, żeby każda nazwa z listy istni
 
 | Zachowanie | Testy |
 |---|---|
-| Instalacja jednym kliknięciem, po polsku i angielsku: pliki, menu Start, wpis w zainstalowanych aplikacjach i otwarte okno | `install::one_click_installs`, człowiek |
-| Aktualizacja wymienia wszystkie pliki, zostawia dane gracza i mówi językiem Windows | `install::an_update_replaces_all` |
+| Instalacja jednym kliknięciem w domyślnym folderze: pliki, menu Start, wpis w zainstalowanych aplikacjach i otwarte okno | `install::one_click_installs`, człowiek |
+| Wybrany folder, także z polskimi i obcymi znakami: OxiVR dostaje w nim własny folder, działa z niego, tam się aktualizuje i znika bez śladu | `install::a_chosen_folder_stays`, człowiek |
+| Folder, w którym nie można zapisywać, jest odrzucany przed pierwszą zmianą, także w cichej instalacji | `install::a_folder_without_write_access_is_refused` |
+| Strony i komunikaty instalatora i dezinstalatora po polsku, w jasnym i ciemnym motywie, także przy ponownej instalacji i przy starszej wersji | `install::every_page_and_box` |
+| Aktualizacja pokazuje obie wersje, wymienia wszystkie pliki, zostawia dane gracza i mówi językiem Windows | `install::an_update_replaces_all` |
 | Aktualizacja nie rusza żadnego pliku, dopóki działa okno albo gra | `install::an_update_waits`, człowiek |
 | Po odinstalowaniu pliki, rejestr i SteamVR są takie jak przed instalacją | `install::uninstall_leaves_nothing`, `steamvr::states_of_our_entries`, człowiek |
 | Odinstalowanie, gdy SteamVR jest wyłączony albo nie odpowiada | `install::uninstall_without_steamvr`, `sync::stuck_work_is_left_alone`, `sync::an_error_does_not_stop_the_rest`, człowiek |
-| Dane gracza znikają tylko za jego zgodą | `install::uninstall_asks_for_the_data` |
+| Dane gracza znikają tylko wtedy, gdy wybierze „Usuń”. Domyślnie zostają | `install::uninstall_asks_for_the_data` |
+| „Anuluj” w pytaniu o dane przerywa odinstalowanie i niczego nie zmienia | `install::cancelling_the_question_changes_nothing` |
 | Odinstalowanie czeka na zamknięcie gry, także włączonej w trakcie pytań | `install::uninstall_waits` |
 | Cicha instalacja i ciche odinstalowanie nie pokazują żadnego komunikatu | `install::an_update_waits`, `install::uninstall_asks_for_the_data`, `install::uninstall_waits` |
 | Porównanie plików i rejestru, na którym stoją te testy, widzi każdą różnicę | `state::every_difference_is_named`, `state::registry_text_is_read` |
@@ -330,5 +334,9 @@ Test `every_behaviour_names_its_tests` pilnuje, żeby każda nazwa z listy istni
 - Ślady po usuniętych teksturach w Vulkanie.
 - Odmowa instalatora na Windows starszym niż 11.
 - Ostrzeżenie SmartScreen przed niepodpisanym instalatorem.
+- Instalator przy wysokim kontraście.
+- Wybór prawdziwego folderu Program Files. Test bierze zwykły folder z odebranym prawem zapisu.
+- Odmowa instalatora i dezinstalatora uruchomionych jako administrator. Testy nie przechodzą przez pytanie Windows o uprawnienia.
+- Ostrzeżenie Inno Setup, że na dysku jest za mało miejsca.
 - Prawdziwe pytanie Windows o uprawnienia administratora. W GitHub Actions jest wyłączone.
 - Przejście z Revive w oknie uruchomionym jako administrator.

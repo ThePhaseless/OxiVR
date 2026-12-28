@@ -25,11 +25,11 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement,
-    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationScrollPattern,
-    IUIAutomationValuePattern, TreeScope_Descendants, UIA_AutomationIdPropertyId,
-    UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId, UIA_EditControlTypeId,
-    UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_NamePropertyId, UIA_PATTERN_ID,
-    UIA_ScrollPatternId, UIA_ValuePatternId,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
+    IUIAutomationScrollPattern, IUIAutomationValuePattern, TreeScope_Descendants,
+    UIA_AutomationIdPropertyId, UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId,
+    UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_NamePropertyId,
+    UIA_PATTERN_ID, UIA_RangeValuePatternId, UIA_ScrollPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
@@ -401,7 +401,7 @@ impl Reader {
         }
     }
 
-    fn element(&self, window: Window) -> WinResult<Element> {
+    pub fn element(&self, window: Window) -> WinResult<Element> {
         unsafe { self.0.ElementFromHandle(window.0) }.map(Element)
     }
 
@@ -449,13 +449,16 @@ impl Reader {
         unsafe { self.0.GetFocusedElement() }.ok().map(Element)
     }
 
-    /// Chooses the file in an open file dialog of Windows.
+    /// Chooses the file in an open file dialog of Windows, or the folder in one for folders.
     #[track_caller]
     pub fn choose_file(&self, dialog: Window, file: &str) {
         wait("the name in the file dialog", || {
-            let by = [By::Id("1148"), By::Kind(UIA_EditControlTypeId)];
             let root = self.element(dialog).ok()?;
-            let field = self.below(&root, &by).into_iter().next()?;
+            // The first one is for a file, the other one for a folder.
+            let field = ["1148", "1152"].into_iter().find_map(|id| {
+                let by = [By::Id(id), By::Kind(UIA_EditControlTypeId)];
+                self.below(&root, &by).into_iter().next()
+            })?;
             // The dialog may still empty the field while it opens, so it is read back later.
             if field.value()? == file {
                 return Some(());
@@ -546,6 +549,12 @@ impl Element {
         if let Some(field) = field {
             let _ = unsafe { field.SetValue(&BSTR::from(value)) };
         }
+    }
+
+    /// How far a progress bar is. `None` for anything else.
+    pub fn progress(&self) -> Option<f64> {
+        let bar: IUIAutomationRangeValuePattern = self.pattern(UIA_RangeValuePatternId)?;
+        unsafe { bar.CurrentValue() }.ok()
     }
 
     /// How far it is scrolled down, in percent. `None` when everything fits.

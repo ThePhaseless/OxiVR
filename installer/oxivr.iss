@@ -20,8 +20,9 @@ MinVersion=10.0.22000
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DefaultDirName={autopf}\OxiVR
-; One page with the button "Install", then the progress, then the window of OxiVR.
-DisableDirPage=yes
+; One page with the folder and one button, then the progress, then the window of OxiVR.
+DisableDirPage=no
+DisableReadyPage=yes
 DisableProgramGroupPage=yes
 DisableFinishedPage=yes
 DirExistsWarning=no
@@ -29,14 +30,16 @@ AllowCancelDuringInstall=no
 ; IsFree asks the player instead. Nothing is closed by force.
 CloseApplications=no
 SetupMutex=OxiVR-Setup
+; It refuses folders behind junctions that the player has made, such as games moved to another disk.
+; It protects elevated installers, and this one is never elevated.
+RedirectionGuard=no
 UsePreviousLanguage=no
-; Without windows11, which replaces the message boxes of Windows in the light theme.
-WizardStyle=modern dynamic
+WizardStyle=modern dynamic windows11 hidebevels
 WizardSizePercent=100
 SetupIconFile=..\crates\oxivr-app\oxivr.ico
-WizardSmallImageFile=..\crates\oxivr-app\oxivr.png
+WizardSmallImageFile=oxivr.png
 ; Without it, Inno Setup shows its own picture in the dark theme.
-WizardSmallImageFileDynamicDark=..\crates\oxivr-app\oxivr.png
+WizardSmallImageFileDynamicDark=oxivr.png
 UninstallDisplayName=OxiVR
 UninstallDisplayIcon={app}\oxivr.exe
 Compression=lzma2/max
@@ -50,28 +53,64 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "pl"; MessagesFile: "compiler:Languages\Polish.isl"
 
 [Messages]
-WizardReady=OxiVR
-ReadyLabel2b=
-en.ReadyLabel1=One click and it is done.
-pl.ReadyLabel1=Jedno kliknięcie i gotowe.
+; The title bar of every window and box.
+SetupWindowTitle=OxiVR
+SetupAppTitle=OxiVR
+UninstallAppTitle=OxiVR
+UninstallAppFullTitle=OxiVR
+ErrorTitle=OxiVR
+en.WizardSelectDir=Install OxiVR?
+pl.WizardSelectDir=Zainstalować OxiVR?
+en.SelectDirDesc=Version {#Version}%nThePhaseless
+pl.SelectDirDesc=Wersja {#Version}%nThePhaseless
+en.ButtonWizardBrowse=C&hange…
+pl.ButtonWizardBrowse=Z&mień…
+en.ButtonNext=&Install
+pl.ButtonNext=&Zainstaluj
+en.WizardInstalling=Installing OxiVR
+pl.WizardInstalling=Instalowanie OxiVR
 en.WinVersionTooLowError=OxiVR needs 64-bit Windows 11.
 pl.WinVersionTooLowError=OxiVR wymaga 64-bitowego Windows 11.
 en.OnlyOnTheseArchitectures=OxiVR needs 64-bit Windows 11.
 pl.OnlyOnTheseArchitectures=OxiVR wymaga 64-bitowego Windows 11.
-en.ConfirmUninstall=Uninstall OxiVR?
-pl.ConfirmUninstall=Odinstalować OxiVR?
+en.ConfirmUninstall=Uninstall OxiVR? Your games stay on the computer.
+pl.ConfirmUninstall=Odinstalować OxiVR? Gry zostaną na komputerze.
 en.UninstalledAll=OxiVR is uninstalled.
 pl.UninstalledAll=OxiVR odinstalowane.
 en.UninstalledMost=OxiVR is uninstalled. Some files are left.
 pl.UninstalledMost=OxiVR odinstalowane. Część plików została.
 
 [CustomMessages]
-en.InUse=Close OxiVR and the running games.
-pl.InUse=Zamknij OxiVR i uruchomione gry.
 en.Elevated=Start it without administrator rights.
 pl.Elevated=Uruchom bez uprawnień administratora.
-en.KeepData=Also delete your names of games, added games and chosen runtimes?
-pl.KeepData=Usunąć też Twoje nazwy gier, dodane gry i wybrane środowiska?
+en.Update=Update OxiVR?
+pl.Update=Zaktualizować OxiVR?
+en.UpdateButton=&Update
+pl.UpdateButton=&Zaktualizuj
+en.Again=Reinstall OxiVR?
+pl.Again=Zainstalować OxiVR ponownie?
+en.Older=Install an older version?
+pl.Older=Zainstalować starszą wersję?
+en.FromTo=From version %1 to %2%nThePhaseless
+pl.FromTo=Z wersji %1 do %2%nThePhaseless
+en.NoAccess=Choose another folder. You cannot write to this one.
+pl.NoAccess=Wybierz inny folder. W tym nie można zapisywać.
+en.NoAccessInstalled=You cannot write to the folder of OxiVR.
+pl.NoAccessInstalled=Nie można zapisywać w folderze OxiVR.
+en.InUse=Close OxiVR and your games
+pl.InUse=Zamknij OxiVR i gry
+en.InUseSetup=Setup cannot replace files that are in use.
+pl.InUseSetup=Instalator nie może podmienić plików, które są w użyciu.
+en.InUseUninstall=Uninstall cannot remove files that are in use.
+pl.InUseUninstall=Dezinstalator nie może usunąć plików, które są w użyciu.
+en.KeepData=Keep your OxiVR settings?
+pl.KeepData=Zachować ustawienia OxiVR?
+en.KeepDataText=Your added games, their names and the chosen runtimes will be useful if you install it again.
+pl.KeepDataText=Dodane gry, ich nazwy i wybrane środowiska przydadzą się po ponownej instalacji.
+en.Keep=&Keep
+pl.Keep=&Zachowaj
+en.Delete=&Delete
+pl.Delete=&Usuń
 
 [Files]
 ; Setup leaves a file that only an older version had. A version that drops a file names it in a line
@@ -92,6 +131,10 @@ const
 
 var
   IsDataUnwanted: Boolean;
+  // Whether there is an installed copy. Its page has no other folder to choose.
+  IsInstalled: Boolean;
+  // What the button of the page says.
+  ButtonText: String;
 
 function GetCurrentProcess: THandle;
 external 'GetCurrentProcess@kernel32.dll stdcall';
@@ -150,7 +193,8 @@ begin
     try
       repeat
         // Opens the file and changes nothing.
-        Result := SaveStringToFile(ExpandConstant('{app}\') + Found.Name, '', True);
+        if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+          Result := SaveStringToFile(ExpandConstant('{app}\') + Found.Name, '', True);
         if not Result then
           Log('In use: ' + Found.Name);
       until not Result or not FindNext(Found);
@@ -161,19 +205,136 @@ end;
 
 // Asks the player to close OxiVR and the games until they are closed or the player cancels.
 function IsFree: Boolean;
+var
+  Text: String;
 begin
+  if IsUninstaller then
+    Text := CustomMessage('InUseUninstall')
+  else
+    Text := CustomMessage('InUseSetup');
   Result := CanWriteAll;
   while not Result and not IsSilent do begin
-    if MsgBox(CustomMessage('InUse'), mbError, MB_RETRYCANCEL) <> IDRETRY then
+    // mbConfirmation is the kind without an icon.
+    if TaskDialogMsgBox(CustomMessage('InUse'), Text, mbConfirmation, MB_RETRYCANCEL, [], 0) <> IDRETRY then
       Exit;
     Result := CanWriteAll;
   end;
 end;
 
-procedure InitializeWizard;
+// Whether the player may write to this folder, or to the one where Setup would make it. Leaves
+// nothing behind.
+function CanWrite(Folder: String): Boolean;
+var
+  Probe: String;
 begin
-  // The two pages have one line each.
-  WizardForm.ClientHeight := WizardForm.ClientHeight - ScaleY(170);
+  while not DirExists(Folder) and (ExtractFileDir(Folder) <> Folder) do
+    Folder := ExtractFileDir(Folder);
+  Probe := GenerateUniqueName(Folder, '.tmp');
+  Result := CreateDir(Probe) and RemoveDir(Probe);
+end;
+
+procedure ShowFolder;
+var
+  Shown: TNewStaticText;
+begin
+  Shown := WizardForm.SelectDirBrowseLabel;
+  Shown.Caption := MinimizePathName(WizardForm.DirEdit.Text, Shown.Font, Shown.Width);
+end;
+
+procedure ChangeFolder(Sender: TObject);
+var
+  Folder: String;
+begin
+  // The folder of OxiVR itself is not there yet.
+  Folder := ExtractFileDir(WizardForm.DirEdit.Text);
+  if BrowseForFolder('', Folder, True) then begin
+    if not SameText(ExtractFileName(Folder), 'OxiVR') then
+      Folder := AddBackslash(Folder) + 'OxiVR';
+    WizardForm.DirEdit.Text := Folder;
+    ShowFolder;
+  end;
+end;
+
+// Fills the page for an installed copy. Returns whether there is one.
+function ShowInstalled: Boolean;
+var
+  Page: TWizardPage;
+  Installed: String;
+  OldVersion, NewVersion: Int64;
+begin
+  Result := (WizardForm.PrevAppDir <> '') and
+    FileExists(AddBackslash(WizardForm.PrevAppDir) + 'oxivr.exe') and
+    RegQueryStringValue(HKCU, ExpandConstant('Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1'), 'DisplayVersion', Installed);
+  if not Result then
+    Exit;
+  // Also against /DIR=, or two copies would share one entry in Windows.
+  WizardForm.DirEdit.Text := WizardForm.PrevAppDir;
+  Page := PageFromID(wpSelectDir);
+  StrToVersion(Installed, OldVersion);
+  StrToVersion('{#Version}', NewVersion);
+  if OldVersion = NewVersion then
+    Page.Caption := CustomMessage('Again')
+  else begin
+    Page.Description := FmtMessage(CustomMessage('FromTo'), [Installed, '{#Version}']);
+    if OldVersion < NewVersion then begin
+      Page.Caption := CustomMessage('Update');
+      ButtonText := CustomMessage('UpdateButton');
+    end else
+      Page.Caption := CustomMessage('Older');
+  end;
+end;
+
+procedure InitializeWizard;
+var
+  Form: TWizardForm;
+  Margin, Left, Width, Header, Bottom: Integer;
+begin
+  Form := WizardForm;
+  ButtonText := SetupMessage(msgButtonNext);
+  IsInstalled := ShowInstalled;
+
+  // The size first, because Windows moves the parts that hang at the bottom along with it.
+  Margin := ScaleX(20);
+  Left := Margin + ScaleX(82);
+  Header := ScaleY(100);
+  Bottom := Header;
+  if not IsInstalled then
+    Bottom := Bottom + Form.DirBrowseButton.Height + ScaleY(16);
+  Form.ClientWidth := ScaleX(440);
+  Form.ClientHeight := Bottom + Form.NextButton.Height + ScaleY(20);
+  Form.OuterNotebook.Height := Bottom;
+
+  // The header is on both pages: the icon, and beside it the title and what is below it.
+  Width := Form.ClientWidth - Left - Margin;
+  Form.MainPanel.Height := Header;
+  Form.WizardSmallBitmapImage.SetBounds(Margin, ScaleY(20), ScaleY(64), ScaleY(64));
+  Form.PageNameLabel.Font.Name := 'Segoe UI Semibold';
+  Form.PageNameLabel.Font.Style := [];
+  Form.PageNameLabel.Font.Size := 15;
+  Form.PageNameLabel.SetBounds(Left, ScaleY(18), Width, ScaleY(28));
+  Form.PageDescriptionLabel.SetBounds(Left, ScaleY(50), Width, ScaleY(36));
+
+  // Below it only the folder and its button, and nothing for an installed copy.
+  if IsInstalled then
+    Form.InnerNotebook.Visible := False
+  else begin
+    Form.SelectDirBitmapImage.Visible := False;
+    Form.SelectDirLabel.Visible := False;
+    Form.DirEdit.Visible := False;
+    Form.DiskSpaceLabel.Visible := False;
+    Form.InnerNotebook.SetBounds(Margin, Header, Form.ClientWidth - 2 * Margin, Form.DirBrowseButton.Height);
+    Form.DirBrowseButton.Left := Form.InnerNotebook.Width - Form.DirBrowseButton.Width;
+    Form.DirBrowseButton.Top := 0;
+    Form.DirBrowseButton.OnClick := @ChangeFolder;
+    Form.SelectDirBrowseLabel.WordWrap := False;
+    Form.SelectDirBrowseLabel.SetBounds(0, ScaleY(4), Form.DirBrowseButton.Left - ScaleX(10), ScaleY(16));
+    ShowFolder;
+  end;
+
+  Form.CancelButton.Left := Form.ClientWidth - Margin - Form.CancelButton.Width;
+  Form.CancelButton.Top := Bottom;
+  Form.NextButton.Left := Form.CancelButton.Left - ScaleX(8) - Form.NextButton.Width;
+  Form.NextButton.Top := Bottom;
 end;
 
 function InitializeSetup: Boolean;
@@ -186,10 +347,56 @@ begin
   end;
 end;
 
+procedure CurPageChanged(CurPageID: Integer);
+var
+  Below: TNewStaticText;
+begin
+  case CurPageID of
+    wpSelectDir: begin
+      WizardForm.NextButton.Caption := ButtonText;
+      // Setup gives the focus to the first button, and Enter would open the folder dialog.
+      WizardForm.ActiveControl := WizardForm.NextButton;
+    end;
+    // Only the icon, the title and the bar. Setup has already greyed out the X of the window.
+    wpInstalling: begin
+      WizardForm.CancelButton.Visible := False;
+      WizardForm.InnerNotebook.Visible := False;
+      Below := WizardForm.PageDescriptionLabel;
+      Below.Visible := False;
+      WizardForm.ClientHeight := ScaleY(104);
+      WizardForm.OuterNotebook.Height := WizardForm.ClientHeight;
+      WizardForm.ProgressGauge.Parent := WizardForm.MainPanel;
+      WizardForm.ProgressGauge.SetBounds(Below.Left, ScaleY(58), Below.Width, ScaleY(6));
+    end;
+  end;
+end;
+
+// Nothing has changed yet, so there is nothing to ask.
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  Confirm := False;
+end;
+
 // Not in PrepareToInstall, because Setup shows its text in a box in a silent run, too.
 function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Text: String;
 begin
-  Result := (CurPageID <> wpReady) or IsFree;
+  Result := True;
+  if CurPageID <> wpSelectDir then
+    Exit;
+  if CanWrite(ExpandConstant('{app}')) then
+    Result := IsFree
+  else begin
+    Result := False;
+    Log('Cannot write to ' + ExpandConstant('{app}'));
+    if IsInstalled then
+      Text := CustomMessage('NoAccessInstalled')
+    else
+      Text := CustomMessage('NoAccess');
+    if not IsSilent then
+      MsgBox(Text, mbError, MB_OK);
+  end;
 end;
 
 function InitializeUninstall: Boolean;
@@ -214,7 +421,11 @@ begin
     // After the question of Inno Setup, before the first change.
     usAppMutexCheck: begin
       if not UninstallSilent and (FileExists(Player) or FileExists(Broken)) then
-        IsDataUnwanted := MsgBox(CustomMessage('KeepData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+        case TaskDialogMsgBox(CustomMessage('KeepData'), CustomMessage('KeepDataText'), mbConfirmation,
+          MB_YESNOCANCEL, [CustomMessage('Keep'), CustomMessage('Delete')], 0) of
+          IDNO: IsDataUnwanted := True;
+          IDCANCEL: Abort;
+        end;
       // A game may have started while a question was open.
       if not IsFree then
         Abort;

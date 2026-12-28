@@ -35,7 +35,7 @@ Zawiera bibliotekę JsonCpp na licencji MIT:
 
 ## Inno Setup
 
-Instalator `OxiVR-Setup.exe` i dezinstalator `unins000.exe` powstają w programie [Inno Setup](https://jrsoftware.org/isinfo.php) i zawierają jego kod. Wolno go używać do każdego celu, a noty w tych plikach muszą zostać. Całe warunki są w [licencji Inno Setup](https://jrsoftware.org/files/is/license.txt).
+Instalator `OxiVR-Setup.exe` i dezinstalator `unins000.exe` powstają w programie [Inno Setup](https://jrsoftware.org/isinfo.php) i zawierają jego kod. Wolno go używać do każdego celu, a noty w tych plikach muszą zostać. Całe warunki są w [licencji Inno Setup](https://jrsoftware.org/files/is/license.txt). Jasny i ciemny wygląd okien instalatora i dezinstalatora też pochodzi z Inno Setup. Nasza jest w nich tylko ikona.
 
 - Copyright (C) 1997-2026 Jordan Russell. All rights reserved.
 - Portions Copyright (C) 2000-2026 Martijn Laan. All rights reserved.

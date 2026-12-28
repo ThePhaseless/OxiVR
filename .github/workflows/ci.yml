@@ -204,8 +204,8 @@ jobs:
           if (-not ($tests -match ': test$')) { throw 'e2e.exe has no test in xr::' }
           ./target/release/e2e.exe --ignored --test-threads=1 xr::
 
-      # The page of the installer, its box while OxiVR runs, the installed window and the question of
-      # the uninstaller.
+      # Each page of the installer and each box that a test can open, also those of the uninstaller, in
+      # both themes, and the installed window.
       - name: Turn the pictures of the installer into PNGs
         if: always()
         run: ./ci/pictures.ps1 -Runs target/release/e2e/runs -Out pictures

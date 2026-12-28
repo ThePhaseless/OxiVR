@@ -110,9 +110,9 @@ bash ci/check-exports.sh target/x86_64-pc-windows-gnu/debug/oxivr.dll
 
 Testy całości uruchamiają zadania `windows` i `installer` w `.github/workflows/ci.yml`. Testy `swap::` sprawdzają podmianę biblioteki i nie potrzebują OpenXR. Testy `library::` sprawdzają listę gier, ich uruchamianie i wpisy w SteamVR. Testy `window::` klikają i piszą w prawdziwym oknie, tak jak gracz, a `takeover::` sprawdzają w nim przejście ze zmyślonego Revive. Testy `xr::` działają na XRMimic, czyli udawanych goglach, a testy `runtime::` uruchamiają na nim gry z okna. Część z nich bierze `oxivr_testloader.dll` zamiast prawdziwego `openxr_loader.dll`, żeby utracić sesję albo całe środowisko OpenXR.
 
-Zadanie `installer` buduje programy w wersji dla graczy, a z nich instalator. Testy `install::` instalują nim OxiVR, aktualizują i usuwają, a potem porównują pliki i rejestr ze stanem sprzed instalacji. Na tych samych programach działają drugi raz testy `swap::` i `xr::`.
+Zadanie `installer` buduje programy w wersji dla graczy, a z nich instalator. Testy `install::` instalują nim OxiVR, także w wybranym folderze, aktualizują i usuwają, a potem porównują pliki i rejestr ze stanem sprzed instalacji. Na tych samych programach działają drugi raz testy `swap::` i `xr::`.
 
-Testy `library::`, `window::`, `takeover::` i `runtime::` zmieniają rejestr, a testy okna także motyw i animacje Windows, więc działają tylko w GitHub Actions i w Piaskownicy Windows (Windows Sandbox). Testy `install::` działają tylko w GitHub Actions. Okno działa w nich z prawami zwykłego użytkownika i na dokładnie tych plikach Windows App SDK, które są w instalatorze. Zdjęcia okna w kolejnych stanach są potem w plikach zadania pod nazwą `window`, na przykład `shelf-light.png` i `start-dark.png`. Nazwy zdjęć przejścia z Revive zaczynają się od `move-`. Zdjęcia instalatora są pod nazwą `installer-pictures`.
+Testy `library::`, `window::`, `takeover::` i `runtime::` zmieniają rejestr, a testy okna także motyw i animacje Windows, więc działają tylko w GitHub Actions i w Piaskownicy Windows (Windows Sandbox). Testy `install::` działają tylko w GitHub Actions. Okno działa w nich z prawami zwykłego użytkownika i na dokładnie tych plikach Windows App SDK, które są w instalatorze. Zdjęcia okna w kolejnych stanach są potem w plikach zadania pod nazwą `window`, na przykład `shelf-light.png` i `start-dark.png`. Nazwy zdjęć przejścia z Revive zaczynają się od `move-`. Zdjęcia stron i komunikatów instalatora i dezinstalatora, w jasnym i ciemnym motywie, są pod nazwą `installer-pictures`.
 
 Gra testowa ma dla tych testów osobne opcje. `--as-user <program>` uruchamia program z prawami zwykłego użytkownika. Przy `--plain`, czyli grze bez LibOVR, `--reach library`, `--reach session` albo `--reach picture` wykonuje kroki startu do podanego, `--hidden` ukrywa jej okno, a `--exit <kod>` kończy ją od razu z tym kodem.
 
@@ -145,7 +145,7 @@ Potrzebne są:
 - gry. Te ze sklepu Mety instaluje jej aplikacja na PC, a inne wskazujesz sam.
 
 1. Pobierz `OxiVR-Setup.exe` z GitHub Actions: otwórz najnowszy udany przebieg i znajdź plik na dole strony. Trzeba być zalogowanym w GitHubie.
-2. Uruchom go zwykłym podwójnym kliknięciem, bez uprawnień administratora, i kliknij „Instaluj”. Po chwili otworzy się okno OxiVR. Później znajdziesz je w menu Start.
+2. Uruchom go zwykłym podwójnym kliknięciem, bez uprawnień administratora, i kliknij „Zainstaluj”. Jeśli wolisz inny folder, wybierz go wcześniej przyciskiem „Zmień…”. Po chwili otworzy się okno OxiVR. Później znajdziesz je w menu Start.
 3. Sprawdź nazwę środowiska po prawej stronie paska tytułu. To na nim działają gry. Kliknij ją, żeby wybrać inne.
 4. Kliknij okładkę gry.
 
@@ -156,9 +156,15 @@ Instalator nie jest podpisany certyfikatem, więc Windows może go zatrzymać:
 
 ### Aktualizacja i odinstalowanie
 
-Żeby zaktualizować OxiVR, uruchom nowszy instalator. Gdy działa okno OxiVR albo gra, poprosi o ich zamknięcie. Twoje dane zostają.
+Żeby zaktualizować OxiVR, uruchom nowszy instalator i kliknij „Zaktualizuj”. Gdy działa okno OxiVR albo gra, instalator poprosi o ich zamknięcie. Folder się nie zmienia, a twoje dane zostają.
 
-Odinstalujesz OxiVR w Ustawieniach Windows, w „Zainstalowanych aplikacjach”. Dezinstalator zapyta, czy usunąć też twoje nazwy gier, dodane gry i wybrane środowiska. Jeśli wybierzesz „Nie”, zostaną w `%LOCALAPPDATA%\OxiVR` dla następnej instalacji. Dzienniki znikają zawsze.
+Odinstalujesz OxiVR w Ustawieniach Windows, w „Zainstalowanych aplikacjach”. Dezinstalator zapyta: „Zachować ustawienia OxiVR?”. Chodzi o dodane gry, ich nazwy i wybrane środowiska.
+
+- „Zachowaj” zostawia je w `%LOCALAPPDATA%\OxiVR` dla następnej instalacji.
+- „Usuń” kasuje je razem z programem.
+- „Anuluj” przerywa odinstalowanie i niczego nie zmienia.
+
+Jeśli OxiVR nie ma jeszcze takich danych, pytania nie będzie. Dzienniki znikają przy każdym odinstalowaniu.
 
 Gdy SteamVR jest przy tym włączony, OxiVR od razu znika z jego biblioteki. Gdy jest wyłączony, na jego liście zostaje jedna ścieżka do pliku, którego już nie ma. SteamVR usunie ją przy następnym starcie.
 
@@ -224,7 +230,7 @@ Folder `%LOCALAPPDATA%\OxiVR\logs` otworzysz przyciskiem „Dziennik” pod list
 
 ## Uruchamianie gry z wiersza poleceń
 
-Potrzebne są Windows 11, środowisko OpenXR ustawione w Windows jako domyślne i 64-bitowa gra. Otwórz PowerShell i przejdź do folderu OxiVR:
+Potrzebne są Windows 11, środowisko OpenXR ustawione w Windows jako domyślne i 64-bitowa gra. Otwórz PowerShell i przejdź do folderu OxiVR. Domyślnie jest tutaj, a jeśli przy instalacji wybrałeś inny, wpisz jego ścieżkę:
 
 ```powershell
 cd "$env:LOCALAPPDATA\Programs\OxiVR"
@@ -252,10 +258,10 @@ Każdy uruchomiony przez grę program ma w [dziennikach](#dzienniki) wiersz z na
 
 Ta próba sprawdza etap 7 i zajmuje około 15 minut. Najlepiej zrobić ją na komputerze z Revive albo Revived. Przed każdym odinstalowaniem skopiuj folder `%LOCALAPPDATA%\OxiVR\logs`, bo dezinstalator go usuwa.
 
-1. Pobierz `OxiVR-Setup.exe` i zainstaluj OxiVR. Zapisz dokładnie, co pokazał SmartScreen.
+1. Pobierz `OxiVR-Setup.exe` i zainstaluj OxiVR. Jeśli masz drugi dysk, wybierz na nim folder przyciskiem „Zmień…”. Zapisz dokładnie, co pokazał SmartScreen.
 2. Jeśli masz Revive albo Revived, kliknij „Przenieś”. Zanotuj, o jaki program pyta Windows. Sprawdź listę gier, a potem kliknij „Odinstaluj”.
 3. Uruchom SteamVR i jedną grę w goglach.
-4. Gdy gra działa, uruchom instalator jeszcze raz. Ma poprosić o zamknięcie OxiVR i gier. Zamknij je i kliknij „Ponów próbę”: instalacja ma dojść do końca.
+4. Gdy gra działa, uruchom instalator jeszcze raz. Ma poprosić o zamknięcie OxiVR i gier. Zamknij je i kliknij „Spróbuj ponownie”: instalacja ma dojść do końca.
 5. Odinstaluj OxiVR przy włączonym SteamVR. Zamknij SteamVR i uruchom go ponownie. W jego bibliotece nie może być pozycji OxiVR. Poszukaj też plików `oxivr.*` w folderze `config\vrappconfig` SteamVR, zwykle `C:\Program Files (x86)\Steam\config\vrappconfig`, i zanotuj, czy jakieś wróciły.
 6. Zainstaluj OxiVR jeszcze raz, uruchom SteamVR, poczekaj na gry w jego bibliotece i zamknij go. Odinstaluj OxiVR przy wyłączonym SteamVR, a potem powtórz sprawdzenie z punktu 5.
 
@@ -296,7 +302,7 @@ Odeślij folder `%LOCALAPPDATA%\OxiVR\logs`, notatki i zdjęcia tego, co wygląd
 
 Potrzebne są Windows 11, dowolne gogle i SteamVR ustawiony jako środowisko OpenXR. Część z etapu 3, czyli punkty 3 i 8–10, zajmuje około 45 minut.
 
-1. [Zainstaluj OxiVR](#jak-używać) i uruchom SteamVR. Polecenia wpisuj w PowerShellu bez uprawnień administratora, w folderze programu:
+1. [Zainstaluj OxiVR](#jak-używać) i uruchom SteamVR. Polecenia wpisuj w PowerShellu bez uprawnień administratora, w folderze programu. Domyślnie jest tutaj, a jeśli przy instalacji wybrałeś inny, wpisz jego ścieżkę:
 
 ```powershell
 cd "$env:LOCALAPPDATA\Programs\OxiVR"

@@ -29,11 +29,13 @@ Własnej zakładki w goglach nie ma, bo tę rolę pełni biblioteka SteamVR.
 
 ### Instalacja
 
-Instalator ma jedną stronę z przyciskiem „Instaluj”. Po kliknięciu pokazuje postęp, a potem otwiera okno OxiVR. Instaluje program tylko dla jednego użytkownika Windows, w `%LOCALAPPDATA%\Programs\OxiVR`, i nie prosi o uprawnienia administratora. Język bierze z Windows.
+Instalator ma jedną stronę, „Zainstalować OxiVR?”, z wersją, folderem i przyciskiem „Zainstaluj”. Jedno kliknięcie wystarcza: instalator pokazuje postęp, a potem otwiera okno OxiVR. Domyślny folder to `%LOCALAPPDATA%\Programs\OxiVR`. „Zmień…” pozwala wybrać inny, a OxiVR dostaje w nim własny folder `OxiVR`. Jeśli w wybranym miejscu nie można zapisywać, instalator prosi o inne, zanim cokolwiek zmieni.
 
-Aktualizacja to uruchomienie nowszego instalatora. Gdy działa okno OxiVR albo gra, instalator prosi o ich zamknięcie i czeka. Sam niczego nie zamyka, a do tego czasu nie zmienia żadnego pliku.
+Program jest tylko dla jednego użytkownika Windows, a instalator nigdy nie prosi o uprawnienia administratora. Dane gracza i dzienniki leżą zawsze w `%LOCALAPPDATA%\OxiVR`, bez względu na wybrany folder. Język instalator bierze z Windows.
 
-Program usuwa się w „Zainstalowanych aplikacjach” Windows. Dezinstalator pyta, czy skasować też dane gracza: nazwy gier, dodane gry i wybrane środowiska. Domyślna odpowiedź brzmi „Nie”. Resztę swoich plików usuwa bez pytania.
+Aktualizacja to uruchomienie nowszego instalatora. Pokazuje on starą i nową wersję, a o folder nie pyta, bo aktualizuje program tam, gdzie jest. Tę samą wersję można zainstalować ponownie. Starszą też, ale instalator pyta wtedy „Zainstalować starszą wersję?”. Gdy działa okno OxiVR albo gra, instalator prosi o ich zamknięcie i czeka. Sam niczego nie zamyka, a do tego czasu nie zmienia żadnego pliku.
+
+Program usuwa się w „Zainstalowanych aplikacjach” Windows. Dezinstalator pyta, czy zachować dane gracza: dodane gry, ich nazwy i wybrane środowiska. Domyślna odpowiedź to „Zachowaj”. „Anuluj” przerywa całe odinstalowanie i niczego nie zmienia. Resztę swoich plików dezinstalator usuwa bez pytania.
 
 ### Przejście z Revive lub Revived
 
