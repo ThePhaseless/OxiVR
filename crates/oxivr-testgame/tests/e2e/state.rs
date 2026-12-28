@@ -208,7 +208,7 @@ fn every_difference_is_named() {
     }
     assert_eq!(found.next(), None);
     let relative = before.clone().relative_to(&folder);
-    let same = Path::new("/").join("same").display().to_string();
+    let same = format!("{}same", std::path::MAIN_SEPARATOR);
     assert!(relative.0.contains_key("") && relative.0.contains_key(&same));
     let left = differences(&before.without("inner"), &after);
     assert_eq!(left.len(), 2, "{left:?}");
