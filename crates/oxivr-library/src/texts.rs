@@ -165,11 +165,11 @@ impl Problem {
             Self::Incomplete => (
                 format!(
                     "Nie można uruchomić gry „{game}”, bo brakuje pliku OxiVR. Program \
-                     antywirusowy mógł go usunąć. Rozpakuj całe OxiVR jeszcze raz."
+                     antywirusowy mógł go usunąć. Zainstaluj OxiVR jeszcze raz."
                 ),
                 format!(
                     "The game “{game}” cannot be started because a file of OxiVR is missing. An \
-                     antivirus program may have removed it. Unpack the whole of OxiVR again."
+                     antivirus program may have removed it. Install OxiVR again."
                 ),
             ),
             Self::Windows => (
@@ -268,6 +268,20 @@ pub enum Label {
     NotKilled,
     Administrator,
     SyncFailed,
+    MoveGames,
+    MoveHooks,
+    MoveSteamVr,
+    /// The tooltip of the shield.
+    MoveAsks,
+    MoveNoReturn,
+    Move,
+    NotNow,
+    Keep,
+    HooksStay,
+    SteamVrSilent,
+    SteamVrKeeps,
+    StartNormally,
+    OldNotStarted,
 }
 
 impl Label {
@@ -367,9 +381,49 @@ impl Label {
                 "Nie udało się wpisać gier do biblioteki SteamVR.",
                 "The games could not be entered into SteamVR's library.",
             ),
+            Self::MoveGames => ("Dodane gry", "Added games"),
+            Self::MoveHooks => ("Wpisy hook.cmd", "hook.cmd entries"),
+            Self::MoveSteamVr => ("Pozycje w SteamVR", "SteamVR entries"),
+            Self::MoveAsks => ("Windows zapyta o zgodę", "Windows will ask you"),
+            Self::MoveNoReturn => (
+                "OxiVR nie przywróci usuniętych wpisów, także po odinstalowaniu.",
+                "OxiVR does not bring removed entries back, not even when it is uninstalled.",
+            ),
+            Self::Move => ("Przenieś", "Move"),
+            Self::NotNow => ("Nie teraz", "Not now"),
+            Self::Keep => ("Zostaw", "Keep"),
+            Self::HooksStay => (
+                "Windows nie usunął wpisów.",
+                "Windows did not remove the entries.",
+            ),
+            Self::SteamVrSilent => (
+                "SteamVR nie odpowiada. Uruchom go i ponów.",
+                "SteamVR does not answer. Start it and retry.",
+            ),
+            Self::SteamVrKeeps => (
+                "Nie udało się usunąć pozycji.",
+                "The entries could not be removed.",
+            ),
+            Self::StartNormally => (
+                "Uruchom OxiVR zwykłym kliknięciem.",
+                "Start OxiVR normally.",
+            ),
+            Self::OldNotStarted => (
+                "Nie udało się uruchomić dezinstalatora.",
+                "The uninstaller could not be started.",
+            ),
         };
         language.pick(polish, english)
     }
+}
+
+/// The offer to move from the old program.
+pub fn move_title(old: &str, language: Language) -> String {
+    language.pick(format!("Przejdź z {old}"), format!("Move from {old}"))
+}
+
+pub fn uninstall_old(old: &str, language: Language) -> String {
+    language.pick(format!("Odinstaluj {old}"), format!("Uninstall {old}"))
 }
 
 /// The name of a tile for screen readers.
@@ -501,11 +555,28 @@ mod tests {
             NotKilled,
             Administrator,
             SyncFailed,
+            MoveGames,
+            MoveHooks,
+            MoveSteamVr,
+            MoveAsks,
+            MoveNoReturn,
+            Move,
+            NotNow,
+            Keep,
+            HooksStay,
+            SteamVrSilent,
+            SteamVrKeeps,
+            StartNormally,
+            OldNotStarted,
         ] {
             differ(|language| label.text(language).to_owned());
         }
         differ(|language| log_hint("a.log", language));
         differ(|language| play_name("A", language));
+        for text in [move_title, uninstall_old] {
+            let texts = differ(|language| text("Revive", language));
+            assert!(texts.iter().all(|text| text.ends_with(" Revive")));
+        }
     }
 
     #[test]

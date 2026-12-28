@@ -9,7 +9,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Program};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -20,11 +20,12 @@ use oxivr_library::files::{
     Added, HEADSET_LOG, Known, LogLine, Player, end_of_log, log_lines, program_of,
 };
 use oxivr_library::games::{Game, Scanner, State, added_key};
+use oxivr_library::revive::{Found, Old};
 use oxivr_library::running::{self, Events, Progress};
 use oxivr_library::runtimes::{Runtime, is_same};
 use oxivr_library::start::{End, plays};
-use oxivr_library::system;
 use oxivr_library::texts::{Label, Language, Meta, Problem};
+use oxivr_library::{old, openvr, system};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::GetBinaryTypeW;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -65,7 +66,40 @@ pub enum Command {
         done: usize,
         is_blocked: bool,
     },
+    /// Looks for the old program again.
+    LookForOld,
+    /// The page of the move has opened, or the player closes it.
+    MovePage(bool),
+    /// Carries out the move that the page shows. The number is the window, here and below.
+    Move(Old, isize),
+    /// Adds the games of the move. The answer: they are in `player.json`.
+    Take(Vec<Found>, Sender<bool>),
+    /// The move has ended.
+    Moved(Option<Fault>),
+    /// Starts the uninstaller of the old program.
+    UninstallOld(isize),
+    OldNotStarted(String),
     Quit,
+}
+
+/// The parts of a move, in their order.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub enum Part {
+    Hooks,
+    Games,
+    SteamVr,
+}
+
+/// The step that failed, and why, unless the bar at the top says it.
+pub type Fault = (Part, Option<Label>);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Move {
+    #[default]
+    Offered,
+    Running,
+    Failed(Fault),
+    Done,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -139,6 +173,11 @@ pub struct View {
     /// `None`: nobody can tell.
     pub headset: Option<bool>,
     pub meta: Meta,
+    /// What the page of the move shows. `None`: there is nothing of an old program.
+    pub old: Option<Old>,
+    pub moving: Move,
+    /// The page does not open by itself.
+    pub is_move_settled: bool,
     /// This view is the first one after an `Add`.
     pub answered: bool,
     /// What the player must know, each only once.
@@ -206,6 +245,18 @@ struct Worker {
     /// The player knows already that the libraries cannot be read.
     unread: bool,
     errors: Vec<String>,
+    /// What the last look for the old program offers.
+    found: Old,
+    /// What the player has agreed to move, until the page closes.
+    asked: Option<Old>,
+    /// The manifests that `--forget` has removed. SteamVR may write its list later.
+    forgotten: Vec<String>,
+    moving: Move,
+    is_move_page: bool,
+    /// Look for the old program as soon as the games are known.
+    must_find: bool,
+    /// The problems of the last look for the old program.
+    old_problems: Vec<String>,
 }
 
 impl Worker {
@@ -249,6 +300,13 @@ impl Worker {
             problems: Vec::new(),
             unread: false,
             errors: Vec::new(),
+            found: Old::default(),
+            asked: None,
+            forgotten: Vec::new(),
+            moving: Move::default(),
+            is_move_page: false,
+            must_find: true,
+            old_problems: Vec::new(),
         };
         match Player::load(&worker.folder) {
             Ok(player) => worker.player = player,
@@ -297,18 +355,20 @@ impl Worker {
             }
             Command::Add(exe) => {
                 self.answered = true;
-                match self.check_added(&exe) {
-                    Ok(added) => self.change(|player| player.added.push(added)),
-                    Err(text) => self.errors.push(text),
+                match self.check_added(&exe, &[]) {
+                    Ok(added) => _ = self.change(|player| player.added.push(added)),
+                    Err(refusal) => self.refused(&exe, refusal),
                 }
             }
-            Command::Remove(key) => self.change(|player| {
-                if player.added.iter().any(|added| added.key == key) {
-                    player.added.retain(|added| added.key != key);
-                    player.names.remove(&key);
-                    player.runtimes.remove(&key);
-                }
-            }),
+            Command::Remove(key) => {
+                self.change(|player| {
+                    if player.added.iter().any(|added| added.key == key) {
+                        player.added.retain(|added| added.key != key);
+                        player.names.remove(&key);
+                        player.runtimes.remove(&key);
+                    }
+                });
+            }
             Command::Start(key, once) => {
                 self.must_send = true;
                 self.start(key, once);
@@ -336,6 +396,20 @@ impl Worker {
                 done,
                 is_blocked,
             } => self.ended(&key, code, done, is_blocked),
+            Command::LookForOld => self.must_find = true,
+            Command::MovePage(true) => {
+                self.is_move_page = true;
+                self.must_find = true;
+            }
+            Command::MovePage(false) => self.close_move(),
+            Command::Move(wanted, owner) => self.start_move(wanted, owner),
+            Command::Take(games, reply) => {
+                let taken = self.take_games(&games);
+                let _ = reply.send(taken);
+            }
+            Command::Moved(fault) => self.moved(fault),
+            Command::UninstallOld(owner) => self.uninstall_old(owner),
+            Command::OldNotStarted(text) => self.fail(&text, Label::OldNotStarted),
         }
     }
 
@@ -516,12 +590,13 @@ impl Worker {
         }
     }
 
-    /// Changes the player's data, but only together with the file.
-    fn change(&mut self, change: impl FnOnce(&mut Player)) {
+    /// Changes the player's data, but only together with the file. `false`: the file could not be
+    /// written, and nothing has changed.
+    fn change(&mut self, change: impl FnOnce(&mut Player)) -> bool {
         let mut player = self.player.clone();
         change(&mut player);
         if player == self.player {
-            return;
+            return true;
         }
         let kept = match self.broken {
             true => Player::set_aside(&self.folder),
@@ -531,29 +606,25 @@ impl Worker {
             Ok(()) => {
                 self.player = player;
                 self.broken = false;
+                true
             }
             Err(e) => {
                 let text = format!("cannot write player.json: {e}");
                 self.fail(&text, Label::PlayerFileNotSaved);
+                false
             }
         }
     }
 
-    /// The error is a text for the player.
-    fn check_added(&self, exe: &Path) -> Result<Added, String> {
-        let name = exe.file_name().unwrap_or_default().to_string_lossy();
-        let no_program = |reason: &dyn std::fmt::Display| {
-            write_file(
-                LOG_ERROR,
-                &format!("cannot add {}: {reason}", exe.display()),
-            );
-            Problem::NotAProgram.text(&name, self.language)
-        };
+    /// Whether the player can add this program. `accepted` are others that come with it.
+    fn check_added(&self, exe: &Path, accepted: &[(Found, Added)]) -> Result<Added, Refusal> {
+        let no_program =
+            |reason: &dyn std::fmt::Display| Refusal::NoProgram(cannot_add(exe, reason));
         let mut kind = 0;
         unsafe { GetBinaryTypeW(&HSTRING::from(exe), &mut kind) }.map_err(|e| no_program(&e))?;
         match kind {
             system::BINARY_64_BIT => {}
-            system::BINARY_32_BIT => return Err(Problem::Not64Bit.text(&name, self.language)),
+            system::BINARY_32_BIT => return Err(Refusal::Not64Bit),
             // Any file named .exe that Windows cannot read counts as a program for DOS.
             _ => return Err(no_program(&format!("a program of kind {kind}"))),
         }
@@ -565,12 +636,144 @@ impl Worker {
         };
         // The list shows a game of an earlier command only after the next pass, so both are asked.
         let mut listed = self.games.iter().flatten().map(|game| game.exe.as_path());
-        let mut own = self.player.added.iter().map(|added| Path::new(&added.path));
+        let accepted = accepted.iter().map(|(_, added)| added);
+        let own = self.player.added.iter().chain(accepted);
+        let mut own = own.map(|added| Path::new(&added.path));
         let is_same = |other: &Path| system::file_id(other).is_ok_and(|other| other == id);
         if listed.any(is_same) || own.any(is_same) {
-            return Err(Label::AlreadyListed.text(self.language).to_owned());
+            return Err(Refusal::Listed);
         }
         Ok(added)
+    }
+
+    /// Tells the player why this program was not added.
+    fn refused(&mut self, exe: &Path, refusal: Refusal) {
+        let name = exe.file_name().unwrap_or_default().to_string_lossy();
+        self.errors.push(match refusal {
+            Refusal::Listed => Label::AlreadyListed.text(self.language).to_owned(),
+            Refusal::Not64Bit => Problem::Not64Bit.text(&name, self.language),
+            Refusal::NoProgram(text) => {
+                write_file(LOG_ERROR, &text);
+                Problem::NotAProgram.text(&name, self.language)
+            }
+        });
+    }
+
+    /// The games of the old program that the list does not have yet, each only once.
+    fn addable(&self, found: &[Found], problems: &mut Vec<String>) -> Vec<(Found, Added)> {
+        let mut games = Vec::new();
+        for game in found {
+            let exe = Path::new(&game.path);
+            match self.check_added(exe, &games) {
+                Ok(added) => games.push((game.clone(), added)),
+                Err(Refusal::Listed) => {}
+                Err(Refusal::Not64Bit) => problems.push(cannot_add(exe, &"not for 64 bits")),
+                Err(Refusal::NoProgram(text)) => problems.push(text),
+            }
+        }
+        games
+    }
+
+    /// What the page of the move shows.
+    fn old(&self) -> Option<&Old> {
+        let old = self.asked.as_ref().unwrap_or(&self.found);
+        (old.has_changes() || old.uninstaller.is_some()).then_some(old)
+    }
+
+    /// Looks for the old program. After an error the last result stays.
+    fn find_old(&mut self) {
+        let mut problems = Vec::new();
+        match old::find(&mut problems) {
+            Ok(mut found) => {
+                let games = self.addable(&found.games, &mut problems);
+                found.games = games.into_iter().map(|(game, _)| game).collect();
+                leave_out(&mut found.manifests, &mut self.forgotten);
+                self.found = found;
+            }
+            Err(text) => problems.push(text),
+        }
+        self.old_problems = problems;
+    }
+
+    fn start_move(&mut self, wanted: Old, owner: isize) {
+        if self.moving == Move::Running {
+            return;
+        }
+        self.must_send = true;
+        self.asked = Some(wanted.clone());
+        self.moving = Move::Running;
+        let sender = self.sender.clone();
+        let thread = thread::Builder::new().spawn(move || {
+            let fault = carry_out(&wanted, owner, &sender).err();
+            let _ = sender.send(Command::Moved(fault));
+        });
+        if let Err(e) = thread {
+            write_file(LOG_ERROR, &format!("no thread for the move: {e}"));
+            let text = crate::with_log(&e.to_string(), self.language);
+            self.errors.push(text);
+            self.moved(Some((Part::Hooks, None)));
+        }
+    }
+
+    fn take_games(&mut self, games: &[Found]) -> bool {
+        let mut problems = Vec::new();
+        let games = self.addable(games, &mut problems);
+        for problem in problems {
+            write_file(LOG_ERROR, &problem);
+        }
+        self.change(|player| {
+            for (found, added) in games {
+                if let Some(name) = found.name {
+                    player.names.insert(added.key.clone(), name);
+                }
+                player.added.push(added);
+            }
+        })
+    }
+
+    fn moved(&mut self, fault: Option<Fault>) {
+        self.must_find = true;
+        self.moving = match fault {
+            Some(fault) => Move::Failed(fault),
+            None => {
+                let asked = self.asked.iter();
+                let manifests = asked.flat_map(|asked| asked.manifests.iter().cloned());
+                self.forgotten.extend(manifests);
+                self.change(|player| player.move_settled = true);
+                Move::Done
+            }
+        };
+    }
+
+    fn close_move(&mut self) {
+        if self.moving == Move::Running {
+            return;
+        }
+        // Closing a page must not push a `player.json` aside that could not be read.
+        if self.old().is_some() && !self.broken {
+            self.change(|player| player.move_settled = true);
+        }
+        self.is_move_page = false;
+        self.must_find = true;
+        self.asked = None;
+        self.moving = Move::Offered;
+    }
+
+    fn uninstall_old(&mut self, owner: isize) {
+        let Some(program) = self.old().and_then(|old| old.uninstaller.clone()) else {
+            return;
+        };
+        let sender = self.sender.clone();
+        // The question of Windows holds it up.
+        let thread = thread::Builder::new().spawn(move || {
+            if let Err(text) = old::uninstall(&program, owner) {
+                let _ = sender.send(Command::OldNotStarted(text));
+            }
+        });
+        if let Err(e) = thread {
+            let text = format!("no thread for the uninstaller: {e}");
+            self.fail(&text, Label::OldNotStarted);
+        }
     }
 
     /// Logs the reason and tells the player where it is.
@@ -594,6 +797,12 @@ impl Worker {
         let runtimes = known(system::runtimes(&in_use), &mut problems);
         self.ask_for_headset(&runtimes, &mut problems);
         let meta = known(system::meta(), &mut problems);
+        // Without the list, games of a library would be offered too.
+        let is_shown = self.is_move_page && self.asked.is_none();
+        if self.games.is_some() && (take(&mut self.must_find) || changed || is_shown) {
+            self.find_old();
+        }
+        problems.extend(self.old_problems.iter().cloned());
         for problem in problems.iter().filter(|p| !self.problems.contains(p)) {
             write_file(LOG_ERROR, problem);
         }
@@ -605,6 +814,10 @@ impl Worker {
             runtimes,
             headset: self.headset.answer,
             meta,
+            old: self.old().cloned(),
+            moving: self.moving.clone(),
+            // The page must not open again and again while nobody can store the answer.
+            is_move_settled: self.player.move_settled || self.broken,
             ..View::default()
         };
         let must_send = take(&mut self.must_send) | self.answered | !self.errors.is_empty();
@@ -802,6 +1015,75 @@ impl Worker {
             }
         }
     }
+}
+
+/// Why a program cannot be added.
+enum Refusal {
+    Listed,
+    Not64Bit,
+    /// With the line for the log.
+    NoProgram(String),
+}
+
+fn cannot_add(exe: &Path, reason: &dyn std::fmt::Display) -> String {
+    format!("cannot add {}: {reason}", exe.display())
+}
+
+/// Takes the forgotten ones out of what SteamVR lists. One that has left the list is not forgotten
+/// any more, so that it is offered when it comes back.
+fn leave_out(manifests: &mut Vec<String>, forgotten: &mut Vec<String>) {
+    forgotten.retain(|path| manifests.contains(path));
+    manifests.retain(|path| !forgotten.contains(path));
+}
+
+/// Carries out the move step by step. Each step skips what is done already, so the whole can be
+/// repeated.
+fn carry_out(wanted: &Old, owner: isize, worker: &Sender<Command>) -> Result<(), Fault> {
+    let log = |text: String| write_file(LOG_ERROR, &text);
+    if !wanted.manifests.is_empty() {
+        match openvr::is_elevated() {
+            // SteamVR would refuse the last step, so there is no first one.
+            Ok(true) => return Err((Part::SteamVr, Some(Label::StartNormally))),
+            Ok(false) => {}
+            Err(text) => log(text),
+        }
+    }
+    // First, because it is the only one that the player can still refuse.
+    if !wanted.hooks.is_empty() {
+        old::remove_hooks(&wanted.hooks, owner).map_err(|text| {
+            log(text);
+            (Part::Hooks, Some(Label::HooksStay))
+        })?;
+    }
+    if !wanted.games.is_empty() {
+        let (reply, answer) = channel();
+        let _ = worker.send(Command::Take(wanted.games.clone(), reply));
+        if answer.recv() != Ok(true) {
+            return Err((Part::Games, None));
+        }
+    }
+    if !wanted.manifests.is_empty() {
+        let ended = std::env::current_exe().and_then(|own| {
+            let mut program = Program::new(own);
+            program.arg("--forget").args(&wanted.manifests).status()
+        });
+        let reason = match ended {
+            Ok(status) if status.code() == Some(DONE) => return Ok(()),
+            Ok(status) => {
+                log(format!("--forget ended with {status}"));
+                match status.code() {
+                    Some(NOT_YET) => Label::SteamVrSilent,
+                    _ => Label::SteamVrKeeps,
+                }
+            }
+            Err(e) => {
+                log(format!("cannot start --forget: {e}"));
+                Label::SteamVrKeeps
+            }
+        };
+        return Err((Part::SteamVr, Some(reason)));
+    }
+    Ok(())
 }
 
 /// When `--sync` runs.
@@ -1110,6 +1392,22 @@ mod tests {
             schedule.is_due(false, true, false),
             "SteamVR has started again"
         );
+    }
+
+    #[test]
+    fn a_forgotten_manifest_can_come_back() {
+        let paths = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let mut forgotten = paths(&["a", "b"]);
+        let mut offered = |listed: &[&str]| {
+            let mut manifests = paths(listed);
+            leave_out(&mut manifests, &mut forgotten);
+            manifests
+        };
+        assert_eq!(offered(&["a", "b", "c"]), ["c"], "SteamVR's list is old");
+        assert!(offered(&["a"]).is_empty());
+        assert_eq!(offered(&["a", "b"]), ["b"], "it had left the list");
+        assert!(offered(&[]).is_empty());
+        assert_eq!(offered(&["a"]), ["a"]);
     }
 
     fn now(runtime: &str) -> Now<'_> {

@@ -18,7 +18,7 @@ use oxivr_library::layout::{Layout, TITLE_BAR};
 use oxivr_library::runtimes::{self, Runtime, is_same};
 use oxivr_library::start;
 use oxivr_library::system;
-use oxivr_library::texts::{Label, Language, Meta, TITLE};
+use oxivr_library::texts::{Label, Language, Meta, TITLE, move_title};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -40,7 +40,7 @@ use windows_reactor::*;
 
 use crate::icons::{self, Drawings, Palette, glyph, named_glyph};
 use crate::pictures::BACKDROPS;
-use crate::worker::{self, Command, Row, Run};
+use crate::worker::{self, Command, Move, Row, Run};
 
 /// The class that the library gives to every window.
 const CLASS: PCWSTR = w!("WinUIDesktopWin32WindowClass");
@@ -156,6 +156,8 @@ pub enum Message {
     Backdrop(String, [EncodedImage; BACKDROPS]),
     Size(WindowSize),
     Scheme(ColorScheme),
+    /// The window itself, for the dialogs that belong to it.
+    Handle(isize),
     /// Only draws the window again.
     Redraw,
     Scrolled(ScrollViewMetrics),
@@ -195,13 +197,17 @@ pub enum Message {
     NameDone(bool),
     NameUnfocused,
     Add,
-    Owner(isize),
     /// The answer of the file dialog. `None`: the player closed it.
     Chosen(Result<Option<PathBuf>, String>),
     Band,
     CloseError,
     Logs,
     Copy,
+    /// Opens the page of the move.
+    MovePage,
+    /// Starts the move, also after a failure.
+    Move,
+    UninstallOld,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -263,6 +269,8 @@ pub struct Pointer {
 pub struct Window {
     pub language: Language,
     commands: Sender<Command>,
+    /// 0 until the window has told it.
+    handle: isize,
     /// Windows' setting for animations.
     has_motion: bool,
     /// Our icon in the title bar
@@ -300,6 +308,14 @@ pub struct Window {
     /// The file dialog is open or on its way.
     is_choosing: bool,
     pub is_adding: bool,
+    /// The page of the move lies in the place of the shelf.
+    is_move_page: bool,
+    /// The page opens by itself only once.
+    was_move_offered: bool,
+    /// The player has opened the page from the list in the title bar.
+    is_from_row: bool,
+    /// The card of that page.
+    pub page: ElementRef,
     /// The light band over the skeleton. `true`: it runs to its right end.
     pub band: Option<bool>,
     /// The first one is shown.
@@ -340,7 +356,7 @@ impl Component for Window {
             if let Err(e) = set_icon(HWND(window.as_raw() as _)) {
                 write_file(LOG_ERROR, &format!("the window has no icon: {e}"));
             }
-            Message::Redraw
+            Message::Handle(window.as_raw() as isize)
         });
         let mut has_motion = BOOL(1);
         // SAFETY: this question writes one BOOL.
@@ -355,6 +371,7 @@ impl Component for Window {
         Self {
             language: link.language,
             commands: link.commands.clone(),
+            handle: 0,
             has_motion: has_motion.as_bool(),
             logo: EncodedImage::new(include_bytes!("../oxivr.png").as_slice()),
             colours: Palette::new(ColorScheme::Light),
@@ -383,6 +400,10 @@ impl Component for Window {
             renaming: None,
             is_choosing: false,
             is_adding: false,
+            is_move_page: false,
+            was_move_offered: false,
+            is_from_row: false,
+            page: ElementRef::new(),
             band: None,
             errors,
             closed_errors: 0,
@@ -409,6 +430,7 @@ impl Component for Window {
                 // The accent may have changed too.
                 self.dark = Palette::new(ColorScheme::Dark);
             }
+            Message::Handle(handle) => self.handle = handle,
             Message::Redraw => {}
             Message::Restored => self.is_restoring = false,
             Message::Scrolled(view) if self.is_restoring => {
@@ -421,7 +443,9 @@ impl Component for Window {
                     });
                 }
             }
-            Message::Scrolled(view) if self.open.is_none() => self.scroll = view.vertical_offset,
+            Message::Scrolled(view) if self.open.is_none() && !self.is_move_page => {
+                self.scroll = view.vertical_offset;
+            }
             Message::Scrolled(_) => {}
             Message::LogScrolled(view) => {
                 if let Some(open) = &mut self.open
@@ -462,6 +486,12 @@ impl Component for Window {
                 }
                 self.draw_step(context);
             }
+            Message::Back if self.is_move_page => {
+                // The question of Windows is the place to refuse a move that runs.
+                if self.moving_state() != Move::Running {
+                    self.close_move();
+                }
+            }
             Message::Back => self.go_back(context),
             Message::Moved => match self.open.as_mut().map(|open| &mut open.phase) {
                 Some(phase @ Phase::Growing) => *phase = Phase::Filled,
@@ -491,7 +521,12 @@ impl Component for Window {
                 }
             }
 
-            Message::ListOpened(list) => self.open_list = Some(list),
+            Message::ListOpened(list) => {
+                if list == List::Common {
+                    self.send(Command::LookForOld);
+                }
+                self.open_list = Some(list);
+            }
             Message::Picked(list, file) => self.picked(list, file, context),
             Message::Menu(key, item) => match item.as_str() {
                 "rename" => self.rename(&key),
@@ -534,13 +569,11 @@ impl Component for Window {
             },
 
             Message::Add => {
-                if !self.is_adding && !self.is_choosing {
-                    self.is_choosing =
-                        context.run_window(|window| Message::Owner(window.as_raw() as isize));
+                if self.is_adding || self.is_choosing {
+                    return;
                 }
-            }
-            Message::Owner(owner) => {
-                let language = self.language;
+                self.is_choosing = true;
+                let (owner, language) = (self.handle, self.language);
                 let window = context.completion();
                 let thread = thread::Builder::new().spawn(move || {
                     // The window may be gone already.
@@ -575,6 +608,15 @@ impl Component for Window {
             }
             Message::Logs => self.open_logs(),
             Message::Copy => self.copy_log(),
+            Message::MovePage => {
+                self.close_list(&List::Common);
+                self.show_move(true);
+            }
+            Message::Move => self.start_move(),
+            Message::UninstallOld => {
+                self.send(Command::UninstallOld(self.handle));
+                self.close_move();
+            }
         }
     }
 
@@ -627,7 +669,14 @@ impl Component for Window {
         let layout = Layout::new(self.size.width, self.size.height);
         // The later ones are on top.
         let mut layers = Vec::new();
-        if !matches!(&self.open, Some(open) if open.phase == Phase::Filled) {
+        if self.is_move_page {
+            if let Some(view) = &self.view
+                && let Some(old) = &view.old
+            {
+                let page = self.move_page(&layout, old, &view.moving, context);
+                layers.push(keyed("move", page));
+            }
+        } else if !matches!(&self.open, Some(open) if open.phase == Phase::Filled) {
             layers.push(keyed("shelf", self.shelf(&layout, context)));
         }
         if let Some(open) = &self.open
@@ -759,6 +808,7 @@ impl Window {
             self.band_timer = None;
             let is_new = |key: &&String| old.rows.iter().all(|row| row.key != **key);
             if self.open.is_none()
+                && !self.is_move_page
                 && let Some(key) = keys.iter().find(is_new)
             {
                 self.focus_tile(key);
@@ -770,6 +820,89 @@ impl Window {
             self.renaming = None;
         }
         self.follow(&old, context);
+        self.follow_move(&old.moving);
+    }
+
+    fn moving_state(&self) -> Move {
+        let view = self.view.as_ref();
+        view.map(|view| view.moving.clone()).unwrap_or_default()
+    }
+
+    /// Opens or closes the page of the move after a new view, and tells screen readers how the move
+    /// went.
+    fn follow_move(&mut self, before: &Move) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        let moving = view.moving.clone();
+        let is_running = moving == Move::Running;
+        let has_old = view.old.is_some();
+        let has_uninstaller = view
+            .old
+            .as_ref()
+            .is_some_and(|old| old.uninstaller.is_some());
+        let is_new = has_old && !view.is_move_settled && !self.was_move_offered;
+        if moving != *before
+            && let Some(text) = self.move_result(&moving)
+        {
+            self.notify(text, "move");
+        }
+        if self.is_move_page {
+            let has_nothing_left = moving == Move::Done && !has_uninstaller;
+            if !is_running && (!has_old || has_nothing_left) {
+                self.close_move();
+            }
+            return;
+        }
+        let is_free = self.open.is_none() && self.renaming.is_none() && !self.is_choosing;
+        // One that runs without its page was closed just before the worker told of it.
+        if is_free && (is_new || is_running) {
+            self.show_move(false);
+        }
+    }
+
+    fn show_move(&mut self, is_from_row: bool) {
+        if self.is_move_page || self.open.is_some() {
+            return;
+        }
+        self.is_move_page = true;
+        self.was_move_offered = true;
+        self.is_from_row = is_from_row;
+        self.renaming = None;
+        // The shelf hears nothing of the pointer while it is away.
+        self.pointer.take();
+        self.send(Command::MovePage(true));
+        // Never a button, so that a held Enter presses nothing.
+        self.focus_on(&self.page.clone());
+    }
+
+    /// Brings the shelf back.
+    fn close_move(&mut self) {
+        self.is_move_page = false;
+        self.is_restoring = true;
+        self.send(Command::MovePage(false));
+        if self.is_from_row {
+            self.focus_on(&self.common_list.clone());
+        } else {
+            let first = self.rows().first().map_or(ADD, |row| &row.key).to_owned();
+            self.focus_tile(&first);
+        }
+    }
+
+    fn start_move(&mut self) {
+        let Some(view) = &mut self.view else {
+            return;
+        };
+        if view.moving == Move::Running {
+            return;
+        }
+        if let Some(old) = view.old.clone() {
+            // At once, so that a second click does nothing.
+            view.moving = Move::Running;
+            self.send(Command::Move(old, self.handle));
+            // The button goes away.
+            self.focus_on(&self.page.clone());
+        }
     }
 
     /// Moves the open game on to what the worker says of it.
@@ -856,8 +989,12 @@ impl Window {
                 format!("{}: {failed}. {reason}", names[*step])
             }
         };
+        self.notify(text, "start");
+    }
+
+    fn notify(&self, text: String, activity: &str) {
         let notification = AutomationNotification::new(text)
-            .activity_id("start")
+            .activity_id(activity)
             .processing(AutomationNotificationProcessing::All);
         // The button is always there.
         let _ = self.common_list.request_notification(notification);
@@ -1163,7 +1300,7 @@ impl Window {
     fn keys(&self, context: &ViewContext<Self>) -> RoutedCallback<KeyEventInfo> {
         let pointer = Rc::clone(&self.pointer);
         let (sender, back) = (context.sender(), context.callback(|()| Message::Back));
-        let is_open = self.open.is_some();
+        let is_open = self.open.is_some() || self.is_move_page;
         RoutedCallback::new(move |info: KeyEventInfo| {
             if !std::mem::replace(&mut pointer.borrow_mut().is_away, true) {
                 let _ = sender.send(Message::Redraw);
@@ -1204,9 +1341,9 @@ impl Window {
     }
 
     fn title_bar(&self, context: &mut ViewContext<Self>) -> TitleBar {
-        let is_open = self.is_open();
+        let has_back = self.is_open() || self.is_move_page;
         // The bar has other spaces of its own with and without the back button.
-        let margin = match is_open {
+        let margin = match has_back {
             true => Thickness::new(10.0, 0.0, 8.0, 0.0),
             false => Thickness::new(14.0, 0.0, -4.0, 0.0),
         };
@@ -1220,7 +1357,7 @@ impl Window {
             .preferred_height(WindowTitleBarHeight::Tall)
             .title(TITLE)
             .left_header(logo)
-            .is_back_button_visible(is_open)
+            .is_back_button_visible(has_back)
             .on_back_requested(context.message(Message::Back));
         match &self.view {
             None => bar,
@@ -1316,7 +1453,7 @@ impl Window {
         }
     }
 
-    /// The common runtime, Meta's software and the logs.
+    /// The common runtime, Meta's software, the move and the logs.
     fn common_flyout(&self, view: &worker::View, context: &mut ViewContext<Self>) -> Flyout {
         let line = || {
             Border::new()
@@ -1352,25 +1489,35 @@ impl Window {
             .background(Color::transparent())
             .content(in_row(name, icon.into()))
             .tooltip(meta);
-        let log = self.text(Label::Log);
-        let logs = Button::new()
-            .style(ButtonStyle::Subtle)
-            .height(36.0)
-            .padding(Thickness::xy(10.0, 0.0))
-            .horizontal_alignment(HorizontalAlignment::Stretch)
-            .horizontal_content_alignment(HorizontalAlignment::Stretch)
-            .automation_id("logs")
-            .automation_name(log)
-            .on_click(context.message(Message::Logs))
-            .content(in_row(text(log), glyph(icons::LOG, 16.0).into()));
-        let parts = StackPanel::new().children((
-            self.runtime_list(view.common.as_deref(), 212.0, &List::Common, context),
-            line(),
-            meta,
-            line(),
-            logs,
-        ));
-        flyout(212.0, parts).placement(FlyoutPlacement::BottomEdgeAlignedRight)
+        let button = |id, name: &str, icon, message| {
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .height(36.0)
+                .padding(Thickness::xy(10.0, 0.0))
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                .automation_id(id)
+                .automation_name(name)
+                .on_click(context.message(message))
+                .content(in_row(text(name), glyph(icon, 16.0).into()))
+        };
+        let logs = button("logs", self.text(Label::Log), icons::LOG, Message::Logs);
+        let old = view.old.as_ref().filter(|_| self.open.is_none());
+        let to_move = old.map(|old| {
+            let name = move_title(&old.name, self.language);
+            button("move-row", &name, icons::IMPORT, Message::MovePage)
+        });
+        let runtimes = self.runtime_list(view.common.as_deref(), 212.0, &List::Common, context);
+        let mut parts = vec![
+            keyed("runtimes", runtimes),
+            keyed("line", line()),
+            keyed("meta", meta),
+            keyed("line below", line()),
+        ];
+        parts.extend(to_move.map(|row| keyed("move", row)));
+        parts.push(keyed("logs", logs));
+        flyout(212.0, StackPanel::new().keyed_children(parts))
+            .placement(FlyoutPlacement::BottomEdgeAlignedRight)
     }
 
     /// The runtimes that the player can pick here. In the title bar a click chooses, elsewhere it

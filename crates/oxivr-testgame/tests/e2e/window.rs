@@ -9,7 +9,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
 use windows::Win32::Security::{
     ACL, ACL_REVISION, AddAccessAllowedAce, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
     InitializeAcl, InitializeSecurityDescriptor, PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR,
@@ -40,14 +40,14 @@ use crate::screen::{By, Element, Picture, Reader, Window, has_oxivr, wait, wait_
 /// The class that the window's library gives to it.
 const CLASS: &str = "WinUIDesktopWin32WindowClass";
 
-const ADD: &str = "Add game";
+pub const ADD: &str = "Add game";
 const BROKEN: &str = "This runtime does not work. Its files are missing.";
 const NOT_KILLED: &str = "Windows did not allow the game to be ended.";
 
-const DONE: &str = "Done";
+pub const DONE: &str = "Done";
 const NOW: &str = "In progress";
-const WAITS: &str = "Waiting";
-const FAILED: &str = "Failed";
+pub const WAITS: &str = "Waiting";
+pub const FAILED: &str = "Failed";
 
 /// The steps of a game that has loaded LibOVR and does nothing with it.
 pub const LIBRARY_LOADED: [&str; 4] = [DONE, DONE, NOW, WAITS];
@@ -57,10 +57,10 @@ pub const SESSION_MADE: [&str; 4] = [DONE, DONE, DONE, NOW];
 const FLAT: [&str; 4] = [DONE, WAITS, WAITS, WAITS];
 
 /// The theme of Windows, light or dark, as the names of the pictures have it.
-const THEMES: [&str; 2] = ["light", "dark"];
+pub const THEMES: [&str; 2] = ["light", "dark"];
 
 /// Sets the theme and tells every window, as the Settings app does.
-fn set_theme(theme: &str) {
+pub fn set_theme(theme: &str) {
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     let is_light = if theme == "light" { "1" } else { "0" };
     for name in ["AppsUseLightTheme", "SystemUsesLightTheme"] {
@@ -91,7 +91,8 @@ fn set_animations(are_on: bool) {
 /// Our window.
 pub struct App<'a> {
     sandbox: &'a Sandbox,
-    program: Child,
+    /// `None`: something else has opened the window.
+    program: Option<Child>,
     pub frame: Window,
     reader: Reader,
 }
@@ -105,37 +106,76 @@ impl<'a> App<'a> {
 
     #[track_caller]
     fn open_with(sandbox: &'a Sandbox, has_animations: bool) -> Self {
-        set_animations(has_animations);
-        set_theme("light");
-        let program = sandbox.start(&mut sandbox.as_user(&target().join("oxivr-app.exe")));
-        let frame = wait("the window", || sandbox.windows(CLASS).first().copied());
-        let app = Self {
-            sandbox,
-            program,
-            frame,
-            reader: Reader::new(),
-        };
-        frame.lay_on_top();
-        frame.to_front();
+        let app = Self::start(sandbox, &target().join("oxivr-app.exe"), has_animations);
+        app.find(&[By::Id("tile"), By::Name(ADD)]);
+        app
+    }
+
+    /// Opens the window that shows the page of the move by itself, in the place of the shelf.
+    #[track_caller]
+    pub fn open_on_move(sandbox: &'a Sandbox) -> Self {
+        let app = Self::start(sandbox, &target().join("oxivr-app.exe"), false);
+        app.find(&[By::Id("move")]);
+        app
+    }
+
+    /// Opens the window of another copy of the program.
+    #[track_caller]
+    pub fn open_program(sandbox: &'a Sandbox, program: &Path) -> Self {
+        let app = Self::start(sandbox, program, false);
+        app.find(&[By::Id("tile"), By::Name(ADD)]);
+        app
+    }
+
+    /// Waits for a window that another program of the test opens.
+    #[track_caller]
+    pub fn take_over(sandbox: &'a Sandbox) -> Self {
+        let app = Self::wait_for_window(sandbox, None);
         app.find(&[By::Id("tile"), By::Name(ADD)]);
         app
     }
 
     #[track_caller]
-    pub fn close(mut self) {
-        self.frame.close();
-        assert_eq!(exit_code(&mut self.program), 0);
+    fn start(sandbox: &'a Sandbox, program: &Path, has_animations: bool) -> Self {
+        set_animations(has_animations);
+        set_theme("light");
+        let program = sandbox.start(&mut sandbox.as_user(program));
+        Self::wait_for_window(sandbox, Some(program))
+    }
+
+    #[track_caller]
+    fn wait_for_window(sandbox: &'a Sandbox, program: Option<Child>) -> Self {
+        let frame = wait("the window", || sandbox.windows(CLASS).first().copied());
+        frame.lay_on_top();
+        frame.to_front();
+        Self {
+            sandbox,
+            program,
+            frame,
+            reader: Reader::new(),
+        }
+    }
+
+    #[track_caller]
+    pub fn close(self) {
+        match self.program {
+            Some(mut program) => {
+                self.frame.close();
+                assert_eq!(exit_code(&mut program), 0);
+            }
+            None => self.frame.close_program(),
+        }
     }
 
     fn all(&self, by: &[By]) -> Vec<Element> {
         self.reader.all(self.frame.process(), by)
     }
 
-    fn first(&self, by: &[By]) -> Option<Element> {
+    pub fn first(&self, by: &[By]) -> Option<Element> {
         self.all(by).into_iter().next()
     }
 
-    fn has(&self, id: &str) -> bool {
+    pub fn has(&self, id: &str) -> bool {
         self.first(&[By::Id(id)]).is_some()
     }
 
@@ -145,7 +185,7 @@ impl<'a> App<'a> {
     }
 
     #[track_caller]
-    fn wait_until_gone(&self, id: &str) {
+    pub fn wait_until_gone(&self, id: &str) {
         wait(&format!("the end of {id}"), || {
             (!self.has(id)).then_some(())
         });
@@ -159,10 +199,20 @@ impl<'a> App<'a> {
 
     /// Waits until the keyboard is at an element with this name.
     #[track_caller]
-    fn wait_for_focus(&self, name: &str) {
+    pub fn wait_for_focus(&self, name: &str) {
         wait_for("the element with the focus", &name.to_owned(), || {
             self.reader.focused().map(|e| e.name()).unwrap_or_default()
         });
+    }
+
+    /// The same by the id of the element.
+    #[track_caller]
+    pub fn wait_for_focus_on(&self, id: &str) {
+        wait_for(
+            "the id of the element with the focus",
+            &id.to_owned(),
+            || self.reader.focused().map(|e| e.id()).unwrap_or_default(),
+        );
     }
 
     /// Does a text with these words show?
@@ -234,7 +284,7 @@ impl<'a> App<'a> {
     }
 
     #[track_caller]
-    fn wait_for_shelf(&self) {
+    pub fn wait_for_shelf(&self) {
         self.wait_until_gone("game");
         self.find(&[By::Id("tile"), By::Name(ADD)]);
     }
@@ -403,7 +453,7 @@ impl<'a> App<'a> {
 
     /// Changes the theme of Windows and waits until the shelf has it.
     #[track_caller]
-    fn set_theme(&self, theme: &str) {
+    pub fn set_theme(&self, theme: &str) {
         set_theme(theme);
         wait("the theme in the window", || {
             // An empty place in the title bar.
@@ -425,29 +475,11 @@ impl<'a> App<'a> {
 
     /// Saves what the player sees, as soon as it stands still.
     pub fn picture(&self, name: &str) {
-        const STILL: Duration = Duration::from_millis(300);
-        // The ring of a start never stands still.
-        const LONGEST: Duration = Duration::from_secs(3);
-        let begin = Instant::now();
-        let (mut last, mut since) = (self.frame.screen(), begin);
-        while since.elapsed() < STILL && begin.elapsed() < LONGEST {
-            std::thread::sleep(Duration::from_millis(20));
-            let next = self.frame.screen();
-            if next.pixels != last.pixels {
-                since = Instant::now();
-            }
-            last = next;
-        }
-        self.save(name, &last);
-    }
-
-    fn save(&self, name: &str, picture: &Picture) {
-        let file = self.sandbox.data.join(format!("{name}.bmp"));
-        fs::write(file, picture.file()).unwrap();
+        self.sandbox.picture(self.frame, name);
     }
 
     /// The log of this window.
-    fn log(&self) -> String {
+    pub fn log(&self) -> String {
         let log = format!("oxivr-app-{}.log", self.frame.process());
         self.sandbox.logs(&log)
     }
@@ -472,13 +504,36 @@ pub fn cover(game: &str, [red, green, blue]: [u8; 3]) {
 
 impl Sandbox {
     /// `player.json`, or null without one.
-    fn player(&self) -> Value {
+    pub fn player(&self) -> Value {
         let file = fs::read(self.own_file("player.json"));
         // While it is written there is none.
         let file = file
             .ok()
             .and_then(|file| serde_json::from_slice(&file).ok());
         file.unwrap_or_default()
+    }
+
+    /// Saves what the player sees, as soon as it stands still.
+    pub fn picture(&self, window: Window, name: &str) {
+        const STILL: Duration = Duration::from_millis(300);
+        // The ring of a start never stands still.
+        const LONGEST: Duration = Duration::from_secs(3);
+        let begin = Instant::now();
+        let (mut last, mut since) = (window.screen(), begin);
+        while since.elapsed() < STILL && begin.elapsed() < LONGEST {
+            std::thread::sleep(Duration::from_millis(20));
+            let next = window.screen();
+            if next.pixels != last.pixels {
+                since = Instant::now();
+            }
+            last = next;
+        }
+        self.save(name, &last);
+    }
+
+    fn save(&self, name: &str, picture: &Picture) {
+        let file = self.data.join(format!("{name}.bmp"));
+        fs::write(file, picture.file()).unwrap();
     }
 
     /// An OpenXR runtime of which only the files exist.
@@ -490,7 +545,7 @@ impl Sandbox {
 
     /// Ends all programs with this name from outside, as the Task Manager does.
     #[track_caller]
-    fn end(&self, name: &str) {
+    pub fn end(&self, name: &str) {
         for id in self.programs(name) {
             let id = id.to_string();
             let mut command = Command::new("taskkill");
@@ -500,7 +555,7 @@ impl Sandbox {
     }
 
     #[track_caller]
-    fn wait_for_end(&self, name: &str) {
+    pub fn wait_for_end(&self, name: &str) {
         wait(&format!("the end of {name}"), || {
             self.programs(name).is_empty().then_some(())
         });
@@ -866,29 +921,35 @@ fn kill_ends_one_run_only() {
     app.close();
 }
 
-/// Takes the right to end this process from every program without the debug privilege.
-fn forbid_the_end(process: u32) {
+/// Gives everyone only these rights to the object, which needs a handle with `WRITE_DAC`.
+pub fn allow_only(object: HANDLE, rights: u32) {
     // Numbers of 4 bytes, because Windows wants a SID and a list to lie like them.
     let mut sid = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
     let mut size = size_of_val(&sid) as u32;
     let mut list = [0u32; 64];
     let mut descriptor = SECURITY_DESCRIPTOR::default();
-    let rights = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
     unsafe {
-        // SAFETY: the new handle belongs only to us, and every structure lives until the last call.
-        let process = Owned::new(OpenProcess(PROCESS_WRITE_DAC, false, process).unwrap());
+        // SAFETY: every structure lives until the last call.
         let everyone = PSID(sid.as_mut_ptr().cast());
         CreateWellKnownSid(WinWorldSid, None, Some(everyone), &mut size).unwrap();
         let length = size_of_val(&list) as u32;
         let list: *mut ACL = list.as_mut_ptr().cast();
         InitializeAcl(list, length, ACL_REVISION).unwrap();
         // What the list does not name is forbidden.
-        AddAccessAllowedAce(list, ACL_REVISION, rights.0, everyone).unwrap();
+        AddAccessAllowedAce(list, ACL_REVISION, rights, everyone).unwrap();
         let descriptor = PSECURITY_DESCRIPTOR((&raw mut descriptor).cast());
         InitializeSecurityDescriptor(descriptor, SECURITY_DESCRIPTOR_REVISION).unwrap();
         SetSecurityDescriptorDacl(descriptor, true, Some(list), false).unwrap();
-        SetKernelObjectSecurity(*process, DACL_SECURITY_INFORMATION, descriptor).unwrap();
+        SetKernelObjectSecurity(object, DACL_SECURITY_INFORMATION, descriptor).unwrap();
     }
+}
+
+/// Takes the right to end this process from every program without the debug privilege.
+fn forbid_the_end(process: u32) {
+    // SAFETY: the new handle belongs only to us.
+    let process = unsafe { Owned::new(OpenProcess(PROCESS_WRITE_DAC, false, process).unwrap()) };
+    let rights = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+    allow_only(*process, rights.0);
 }
 
 #[test]
@@ -1143,7 +1204,7 @@ fn add_rename_remove() {
             let differs = |side: i32| (middle - side).abs() >= 8;
             (differs(left) && differs(right)).then_some(screen)
         });
-        app.save(&format!("adding-{theme}"), &picture);
+        sandbox.save(&format!("adding-{theme}"), &picture);
     }
     drop(stopped);
     app.wait_for_rows(&[("Added Game", ""), ("B Game", "")]);

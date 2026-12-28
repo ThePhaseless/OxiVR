@@ -1,8 +1,8 @@
-# Meta's game libraries, SteamVR's library and OpenXR runtimes
+# Meta's game libraries, SteamVR's library, OpenXR runtimes and what Revive leaves
 
 What OxiVR has to know to list the player's games, to enter them into SteamVR and to start them on the OpenXR runtime
-that the player wants. Research of 27 December 2026, for
-interoperability. No program of Meta was executed. Descriptions are in our own words.
+that the player wants, and to take over the games of a player who comes from Revive or Revived. Research of 27 and 28
+December 2026, for interoperability. No program of Meta was executed. Descriptions are in our own words.
 
 Labels: **[O]** observed in a file, in code or in strings, **[D]** documented by the maker, **[3]** measured or done by
 another open project and not by us, **[I]** inferred, **[U]** unknown.
@@ -18,6 +18,7 @@ Sources:
   (`#106` and so on).
 - Other projects: ReviveNext, ed-unofficial-patch, Quest1-SteamOS, VipleStream, bs-manager, MelonLoader,
   MetaQuestTrayTool, Playnite, Revive. Only facts were taken from them, no code.
+- For section 10: the public sources and the history of Revive and Revived.
 
 ## 1. Where the libraries are
 
@@ -147,6 +148,14 @@ use the same names, and probably the same sizes [I].
 `VR_ShutdownInternal` [O]. Every program of the player can write the path file, so a process elevated through UAC must
 not load a library that it names.
 
+The first element of the array `config` in the same file is the folder of SteamVR's settings [O]. OxiVR uses two things
+in it:
+
+- `appconfig.json`: its array `manifest_paths` is SteamVR's list of manifests [O]. OxiVR only reads it, because it is not
+  documented and holds the entries of others.
+- `vrappconfig\<app_key>.vrappconfig`: what SteamVR keeps about one entry [O]. The uninstaller deletes the files of our
+  keys and no others.
+
 SteamVR's own OpenXR runtime is the manifest `steamxr_win64.json` in SteamVR's folder [O].
 
 ### Connection
@@ -154,6 +163,10 @@ SteamVR's own OpenXR runtime is the manifest `steamxr_win64.json` in SteamVR's f
 A connection of the type Background never starts SteamVR. When SteamVR does not run, the error is 121 [D]. A SteamVR
 that is just starting can give others. Repeated connects leak memory in SteamVR's library (`#195`, `#310`, `#467`), so
 a short process of its own (`--sync`) does this work.
+
+A connection of the type Utility (4) also works while SteamVR is off. It loads no drivers and is meant for installers
+[D]. Whether it starts SteamVR for a moment is [U], so OxiVR uses it only for the move from Revive, after a click of the
+player and with a time limit.
 
 ### Entries
 
@@ -176,6 +189,9 @@ A `.vrmanifest` is JSON with `source` and the array `applications`. Fields that 
   `#106`]. Whether an open list changes at once is [U], so OxiVR promises only "after the next start".
 - **A manifest that is missing at the start of SteamVR leaves its list** [O], [3]. OxiVR therefore replaces the file and
   never deletes it.
+- **Removal.** `RemoveApplicationManifest` takes a manifest off the list [D]. It is function 1 of `IVRApplications_008`,
+  right after `AddApplicationManifest` [O]. OxiVR gives it the path exactly as the list has it [I]. Without a running
+  SteamVR the uninstaller of OxiVR leaves its path on the list, and SteamVR drops it at its next start, as above.
 - SteamVR starts only entries with `is_dashboard_overlay` by itself [D]. `is_internal` hides the entry. `oxivr.sync` is
   such an entry: it draws nothing and ends at once. ReviveNext works in the same way [3].
 
@@ -273,7 +289,24 @@ integrity level ignores the variable [O]. When Meta's file is missing and the va
 to OxiVR's folder. SDKs 1.3 to 1.55 that we checked also want Meta's signature on the file; 1.64 does not. The versions
 between were not checked [O]. OxiVR changes nothing about that check, so such a game needs Meta's software.
 
-## 10. Open points
+## 10. What Revive and Revived leave
+
+All of it is [O]. OxiVR reads it to offer the move, and section "Migrator" of `opis.md` says what it changes.
+
+| Trace | Where |
+|---|---|
+| Folder of the program | default value of `HKLM\SOFTWARE\Revive`, 32-bit view; before September 2019 `HKCU\Software\Revive` |
+| Injector | `ReviveInjector.exe`; before 2020 `Revive\ReviveInjector_x64.exe` |
+| Uninstaller | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Revive`, 32-bit view, `DisplayName` "Revive Dashboard" or "Revived Dashboard", `UninstallString` = `Uninstall.exe` in the folder. Both programs use the same two keys |
+| `hook.cmd` (since 2021) | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\<exe>`, value `Debugger`, which starts `ReviveInjector.exe` of the folder. It refuses an exe that has a key already, so the key is entirely its own. It holds a file name and no path |
+| Games added by hand | only the tray item "Shortcut…" (since 2023) keeps something: a link on the desktop to `ReviveInjector.exe` with the path of the game in its arguments. The icon is the exe itself. "Inject…" keeps nothing |
+| SteamVR | `app.vrmanifest`, `revive.vrmanifest`, `support.vrmanifest`, `support-*.vrmanifest` in the folder; every key starts with `revive.` |
+| Settings | `HKCU\Software\Revived`: colours, runtime, paths |
+
+Revive's dashboard enters its manifests into SteamVR again at each start. So removing the entries does not break a
+Revive that the player keeps.
+
+## 11. Open points
 
 | Unknown | What OxiVR does |
 |---|---|
@@ -281,5 +314,6 @@ between were not checked [O]. OxiVR changes nothing about that check, so such a 
 | Does a cancelled start free SteamVR on Windows? | It cancels in any case. A person checks a second start |
 | Does the list in SteamVR change at once? | It says "after the next start" |
 | Does a question about the headset disturb another VR program of the same runtime? | It asks only while its own window is active. A person plays a game that OxiVR does not know with the window open |
+| Does SteamVR write `vrappconfig\oxivr.*` again when it ends after OxiVR was uninstalled? | The uninstaller deletes the files once. A person looks after the next start of SteamVR |
 | Where does Virtual Desktop keep its manifest? | The rule for the client also looks one folder up |
 | Which sizes do covers of store games have? | The window scales them, SteamVR gets the file as it is |

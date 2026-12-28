@@ -1,4 +1,5 @@
-//! The two files that SteamVR and OxiVR share: where SteamVR is, and our entries for its library.
+//! The files that SteamVR and OxiVR share: where SteamVR is, what it lists, and our entries for its
+//! library.
 
 use std::path::{Path, PathBuf};
 
@@ -9,11 +10,37 @@ use crate::games::Game;
 /// The entry by which SteamVR runs our `--sync` at each start.
 pub const SYNC_KEY: &str = "oxivr.sync";
 
+/// Our entries for SteamVR's library, in our own folder.
+pub const MANIFEST: &str = "oxivr.vrmanifest";
+
 /// SteamVR's folder, from the text of `openvrpaths.vrpath`.
 pub fn runtime_folder(vrpath: &str) -> Option<PathBuf> {
-    let json = crate::manifest::json(vrpath.as_bytes()).ok()?;
-    let mut folders = json.get("runtime")?.as_array()?.iter();
-    folders.find_map(Value::as_str).map(PathBuf::from)
+    texts(vrpath, "runtime").into_iter().next().map(Into::into)
+}
+
+/// The folder of SteamVR's settings, from the text of `openvrpaths.vrpath`.
+pub fn config_folder(vrpath: &str) -> Option<PathBuf> {
+    texts(vrpath, "config").into_iter().next().map(Into::into)
+}
+
+/// The manifests that SteamVR knows, from the text of `appconfig.json`.
+pub fn listed(appconfig: &str) -> Vec<String> {
+    texts(appconfig, "manifest_paths")
+}
+
+/// The texts of one list in a file of SteamVR. A broken file has none.
+fn texts(file: &str, list: &str) -> Vec<String> {
+    let json = crate::manifest::json(file.as_bytes()).unwrap_or_default();
+    let list = json.get(list).and_then(Value::as_array);
+    let texts = list.into_iter().flatten().filter_map(Value::as_str);
+    texts.map(str::to_owned).collect()
+}
+
+/// Whether SteamVR keeps the state of one of our entries in this file of its `vrappconfig` folder.
+pub fn is_our_state(file: &str) -> bool {
+    file.strip_suffix(".vrappconfig").is_some_and(|key| {
+        key == SYNC_KEY || key.starts_with("oxivr.game.") || key.starts_with("oxivr.added.")
+    })
 }
 
 /// The text of `oxivr.vrmanifest`. An entry names only the game's key, never its exe or library, so
@@ -79,7 +106,35 @@ mod tests {
             ("{}", None),
             ("", None),
         ] {
-            assert_eq!(runtime_folder(text), folder.map(PathBuf::from), "{text}");
+            let folder = folder.map(PathBuf::from);
+            assert_eq!(runtime_folder(text), folder, "{text}");
+            let text = text.replace("runtime", "config");
+            assert_eq!(config_folder(&text), folder, "{text}");
+        }
+    }
+
+    #[test]
+    fn listed_manifests() {
+        let text = r#"{"manifest_paths":["C:\\a\\app.vrmanifest",1,"d:/ż.vrmanifest"]}"#;
+        assert_eq!(listed(text), [r"C:\a\app.vrmanifest", "d:/ż.vrmanifest"]);
+        for text in [
+            "",
+            "{}",
+            r#"{"manifest_paths":"a"}"#,
+            r#"{"manifest_paths":["a""#,
+        ] {
+            assert_eq!(listed(text), [""; 0], "{text}");
+        }
+    }
+
+    #[test]
+    fn states_of_our_entries() {
+        for file in ["oxivr.sync", "oxivr.game.a.b", "oxivr.added.0123"] {
+            assert!(is_our_state(&format!("{file}.vrappconfig")), "{file}");
+            assert!(!is_our_state(file), "{file}");
+        }
+        for file in ["oxivr", "oxivr-x", "oxivr.sync.x", "steam.app.1"] {
+            assert!(!is_our_state(&format!("{file}.vrappconfig")), "{file}");
         }
     }
 

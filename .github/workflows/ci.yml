@@ -45,7 +45,7 @@ jobs:
       - name: Leave only the shipped files of the Windows App SDK
         run: ./ci/app-sdk.ps1 -Target target/debug
 
-      # Up to the package, nothing needs XRMimic.
+      # Up to the tests of the move, nothing needs XRMimic.
       - run: ./ci/setup-windows.ps1 -Target target/debug
       - name: Library swap tests
         run: 'cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 swap::'
@@ -53,19 +53,8 @@ jobs:
         run: 'cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 library::'
       - name: Window tests
         run: 'cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 window::'
-      - name: Collect the package
-        run: |
-          New-Item -ItemType Directory package | Out-Null
-          Copy-Item target/debug/oxivr-app.exe package/oxivr.exe
-          Copy-Item target/debug/oxivr-launch.exe, target/debug/oxivr.dll, target/debug/openxr_loader.dll,
-            target/debug/oxivr-testgame.exe, docs/gry-nieobslugiwane.md, docs/licencje.md package
-          ./ci/app-sdk.ps1 -Target target/debug -Package package
-      - name: Package for the test with a headset
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: oxivr
-          if-no-files-found: error
-          path: package
+      - name: Move tests
+        run: 'cargo test -p oxivr-testgame --test e2e -- --ignored --test-threads=1 takeover::'
 
       - name: Restore XRMimic
         id: xrmimic
@@ -88,7 +77,7 @@ jobs:
       - run: ./ci/setup-windows.ps1 -Target target/debug -XRMimic xrmimic-dist
 
       # Cargo alone knows where the test program is, so it is asked and the copy gets a fixed name.
-      - name: Collect the programs for the other graphics APIs
+      - name: Collect the programs for the other jobs
         run: |
           $lines = cargo test -p oxivr-testgame --test e2e --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -98,19 +87,19 @@ jobs:
           if ($programs.Count -ne 1) { throw "expected one program of the test e2e, got: $programs" }
           Copy-Item $programs[0] target/debug/e2e.exe
           foreach ($file in 'target/debug/oxivr.dll', 'target/debug/oxivr_testloader.dll',
-              'target/debug/oxivr-launch.exe', 'target/debug/oxivr-testgame.exe', 'target/debug/e2e.exe',
-              'xrmimic-dist/xrmimic_runtime.dll') {
+              'target/debug/oxivr_testopenvr.dll', 'target/debug/oxivr-launch.exe',
+              'target/debug/oxivr-testgame.exe', 'target/debug/e2e.exe', 'xrmimic-dist/xrmimic_runtime.dll') {
             if (-not (Test-Path $file)) { throw "$file is missing" }
           }
-      - name: Programs for the other graphics APIs
+      - name: Programs for the other jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-programs
           if-no-files-found: error
-          # oxivr_testloader.dll is a test tool, so the package above does not have it.
           path: |
             target/debug/oxivr.dll
             target/debug/oxivr_testloader.dll
+            target/debug/oxivr_testopenvr.dll
             target/debug/oxivr-launch.exe
             target/debug/oxivr-testgame.exe
             target/debug/e2e.exe
@@ -129,18 +118,10 @@ jobs:
       #   start    a game without a window that has loaded LibOVR. One with a window has a second
       #            button already; start-with-show is such a game, one step further.
       #   running  a game in the headset  error    a game that ended at once
-      # narrow is the shelf in the narrowest window.
+      # narrow is the shelf in the narrowest window. The names of the move from Revive start with move-.
       - name: Turn the pictures of the window into PNGs
         if: always()
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          New-Item -ItemType Directory -Force pictures | Out-Null
-          foreach ($file in Get-ChildItem target/debug/e2e/runs/window*/*.bmp, target/debug/e2e/runs/runtime*/*.bmp) {
-            $bitmap = [System.Drawing.Bitmap]::new($file.FullName)
-            $bitmap.Save("$PWD/pictures/$($file.BaseName).png", [System.Drawing.Imaging.ImageFormat]::Png)
-            $bitmap.Dispose()
-            Remove-Item $file
-          }
+        run: ./ci/pictures.ps1 -Runs target/debug/e2e/runs -Out pictures
       - name: Pictures of the window
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -162,6 +143,93 @@ jobs:
           name: e2e
           if-no-files-found: ignore
           path: target/debug/e2e/runs
+
+  # Builds the programs that players get, and tests them and their installer. The test program and the
+  # test tools come from the job above.
+  installer:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      OXIVR_TEST_TARGET: ${{ github.workspace }}\target\release
+      OXIVR_TEST_SETUP: ${{ github.workspace }}\setup\OxiVR-Setup.exe
+      OXIVR_TEST_OLDER: ${{ github.workspace }}\setup-older\OxiVR-Setup.exe
+      OXIVR_TEST_PACKAGE: ${{ github.workspace }}\setup-package
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      # The build downloads 172 MB for the window otherwise.
+      - name: Windows App SDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~\AppData\Local\windows-reactor-setup
+          key: windows-app-sdk-${{ hashFiles('ci/windows-app-sdk/files.txt') }}
+      - run: cargo build --release -p oxivr -p oxivr-launch -p oxivr-app -p oxivr-testgame
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-programs
+          path: .
+      - name: Put the test tools beside the release programs
+        run: |
+          Copy-Item target/debug/e2e.exe, target/debug/oxivr_testloader.dll,
+            target/debug/oxivr_testopenvr.dll target/release
+      - name: Leave only the shipped files of the Windows App SDK
+        run: ./ci/app-sdk.ps1 -Target target/release
+      - run: ./ci/setup-windows.ps1 -Target target/release
+      - name: Build the installers
+        run: ./ci/installer.ps1 -Target target/release -Out setup -Older setup-older
+
+      # A run without any test would end with success, so each group is counted first.
+      - name: Library swap tests
+        run: |
+          $tests = ./target/release/e2e.exe --list --ignored swap::
+          if (-not ($tests -match ': test$')) { throw 'e2e.exe has no test in swap::' }
+          ./target/release/e2e.exe --ignored --test-threads=1 swap::
+      - name: Installer tests
+        run: |
+          $tests = ./target/release/e2e.exe --list --ignored install::
+          if (-not ($tests -match ': test$')) { throw 'e2e.exe has no test in install::' }
+          ./target/release/e2e.exe --ignored --test-threads=1 install::
+      # The file itself, without a zip around it.
+      - name: Installer for players
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          if-no-files-found: error
+          archive: false
+          path: setup/OxiVR-Setup.exe
+      - run: ./ci/setup-windows.ps1 -Target target/release -XRMimic xrmimic-dist
+      - name: OpenXR tests
+        run: |
+          $tests = ./target/release/e2e.exe --list --ignored xr::
+          if (-not ($tests -match ': test$')) { throw 'e2e.exe has no test in xr::' }
+          ./target/release/e2e.exe --ignored --test-threads=1 xr::
+
+      # The page of the installer, its box while OxiVR runs, the installed window and the question of
+      # the uninstaller.
+      - name: Turn the pictures of the installer into PNGs
+        if: always()
+        run: ./ci/pictures.ps1 -Runs target/release/e2e/runs -Out pictures
+      - name: Pictures of the installer
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-pictures
+          if-no-files-found: ignore
+          path: pictures
+
+      # Beside the reports, because one artifact cannot hold files of two drives.
+      - name: Collect the logs of OxiVR
+        if: always()
+        run: |
+          $logs = "$env:LOCALAPPDATA/OxiVR/logs"
+          if (Test-Path $logs) { Copy-Item -Recurse $logs (New-Item -ItemType Directory -Force target/release/e2e/runs) }
+      - name: Reports, traces, logs and pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-installer
+          if-no-files-found: ignore
+          path: target/release/e2e/runs
 
   # Each API has a machine of its own, so no Direct3D 11 test meets the opengl32.dll of Mesa.
   graphics:

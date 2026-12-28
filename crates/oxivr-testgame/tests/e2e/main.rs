@@ -1,22 +1,28 @@
 //! End-to-end tests: the launcher, our DLL and the test game in real processes.
 //!
 //! `swap::` needs no OpenXR runtime. Neither do `library::`, which plays with the list of games and a
-//! stand-in for SteamVR, and `window::`, which uses the window like a player. `xr::` runs on the
-//! simulator XRMimic, see `ci/XRMIMIC.md`. So do `runtime::`, which starts its games from the
-//! window, and `graphics::`, with games that do not use Direct3D 11; its OpenGL and Vulkan tests need
-//! the drivers of `-Mesa` too. All need a folder that `ci/setup-windows.ps1` has prepared, so they
-//! are `#[ignore]`. The other tests check the helpers and run everywhere.
+//! stand-in for SteamVR, `window::`, which uses the window like a player, and `takeover::`, which
+//! moves from a made-up Revive. `xr::` runs on the simulator XRMimic, see `ci/XRMIMIC.md`. So do
+//! `runtime::`, which starts its games from the window, and `graphics::`, with games that do not use
+//! Direct3D 11; its OpenGL and Vulkan tests need the drivers of `-Mesa` too. All need a folder that
+//! `ci/setup-windows.ps1` has prepared, so they are `#[ignore]`. `install::` runs the installers that
+//! `ci/installer.ps1` has built. The other tests check the helpers and run everywhere.
 
 // The parts without Windows calls are built on other systems for their unit tests.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod control;
 #[cfg(windows)]
+mod install;
+#[cfg(windows)]
 mod library;
 #[cfg(windows)]
 mod runtime;
 #[cfg(windows)]
 mod screen;
+mod state;
+#[cfg(windows)]
+mod takeover;
 mod trace;
 #[cfg(windows)]
 mod window;

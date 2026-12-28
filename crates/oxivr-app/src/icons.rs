@@ -95,6 +95,11 @@ pub const CROSS: &str = "\u{E711}";
 pub const POWER: &str = "\u{E7E8}";
 pub const WARNING: &str = "\u{E7BA}";
 pub const AWAY: &str = "\u{E8CD}";
+/// The move from the old program, and what it adds and removes.
+pub const IMPORT: &str = "\u{E8B5}";
+pub const BIN: &str = "\u{E74D}";
+/// Windows will ask.
+pub const SHIELD: &str = "\u{EA18}";
 pub const UPDATING: &str = "\u{E895}";
 /// The four steps: the game, OxiVR, OpenXR and the headset.
 /// With sizes that look the same: the monitor is a square, the others are only half as high as wide.

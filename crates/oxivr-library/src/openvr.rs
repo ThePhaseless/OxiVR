@@ -20,6 +20,8 @@ use crate::system::steamvr_folder;
 
 /// `VRApplication_Background`: the connection never starts SteamVR.
 const BACKGROUND: i32 = 3;
+/// `VRApplication_Utility`: meant for installers, and loads no drivers.
+const UTILITY: i32 = 4;
 
 type InitInternal2 = unsafe extern "system" fn(*mut i32, i32, *const c_char) -> u32;
 type ShutdownInternal = unsafe extern "system" fn();
@@ -30,7 +32,8 @@ type GetGenericInterface = unsafe extern "system" fn(*const c_char, *mut i32) ->
 #[repr(C)]
 struct Applications {
     add_manifest: unsafe extern "system" fn(*const c_char, bool) -> i32,
-    _1: [usize; 9],
+    remove_manifest: unsafe extern "system" fn(*const c_char) -> i32,
+    _2: [usize; 8],
     cancel_launch: unsafe extern "system" fn(*const c_char) -> bool,
     _11: [usize; 2],
     error_name: unsafe extern "system" fn(i32) -> *const c_char,
@@ -40,6 +43,7 @@ struct Applications {
 
 const _: () = {
     assert!(offset_of!(Applications, add_manifest) == 0);
+    assert!(offset_of!(Applications, remove_manifest) == size_of::<usize>());
     assert!(offset_of!(Applications, cancel_launch) == 10 * size_of::<usize>());
     assert!(offset_of!(Applications, error_name) == 13 * size_of::<usize>());
     assert!(offset_of!(Applications, set_auto_launch) == 17 * size_of::<usize>());
@@ -60,14 +64,22 @@ pub struct SteamVr {
 
 impl SteamVr {
     pub fn connect() -> Result<Connection, String> {
+        Self::connect_as(BACKGROUND)
+    }
+
+    /// Connects also while SteamVR is off, which may start parts of it for a moment. So only after
+    /// a click of the player.
+    pub fn connect_even_if_off() -> Result<Connection, String> {
+        Self::connect_as(UTILITY)
+    }
+
+    fn connect_as(kind: i32) -> Result<Connection, String> {
         let Some(folder) = steamvr_folder()? else {
             return Ok(Connection::NotYet("SteamVR is not installed".to_owned()));
         };
         // Any program of the player can write the path of this library, so a process that has got
         // administrator rights through UAC must not load it. Without UAC there is no such border.
-        if elevation_type().map_err(|e| format!("cannot read my own rights: {e}"))?
-            == TokenElevationTypeFull
-        {
+        if is_elevated()? {
             return Err("OxiVR runs as administrator; start it as a normal user".to_owned());
         }
         // LOAD_WITH_ALTERED_SEARCH_PATH wants a full path with backslashes.
@@ -99,7 +111,7 @@ impl SteamVr {
         };
 
         let mut error = 0;
-        unsafe { init(&mut error, BACKGROUND, std::ptr::null()) };
+        unsafe { init(&mut error, kind, std::ptr::null()) };
         // 121 means that SteamVR does not run, and one that is just starting gives several others.
         if error != 0 {
             return Ok(Connection::NotYet(format!(
@@ -135,6 +147,20 @@ impl SteamVr {
         let key = c_text(SYNC_KEY)?;
         let set = unsafe { (applications.set_auto_launch)(key.as_ptr(), true) };
         self.check("the start of OxiVR together with it", set)
+    }
+
+    /// Takes a manifest off SteamVR's list. The path is the one that the list has.
+    pub fn remove(&self, manifest: &str) -> Result<(), String> {
+        let path = c_text(manifest)?;
+        let removed = unsafe { (self.applications().remove_manifest)(path.as_ptr()) };
+        self.check(&format!("to forget {manifest}"), removed)
+    }
+
+    /// SteamVR no longer runs our `--sync` at its starts.
+    pub fn no_auto_launch(&self) -> Result<(), String> {
+        let key = c_text(SYNC_KEY)?;
+        let set = unsafe { (self.applications().set_auto_launch)(key.as_ptr(), false) };
+        self.check("to stop starting OxiVR", set)
     }
 
     /// Ends SteamVR's wait for a game that it started and that did not come.
@@ -175,6 +201,13 @@ impl Drop for SteamVr {
 
 fn c_text(text: &str) -> Result<CString, String> {
     CString::new(text).map_err(|_| format!("{text:?} has a zero in it"))
+}
+
+/// Has this process got administrator rights through UAC?
+pub fn is_elevated() -> Result<bool, String> {
+    elevation_type()
+        .map(|kind| kind == TokenElevationTypeFull)
+        .map_err(|e| format!("cannot read my own rights: {e}"))
 }
 
 /// Is this process one half of a UAC pair, and which?

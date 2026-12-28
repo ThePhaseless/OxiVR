@@ -94,6 +94,8 @@ pub struct Player {
     pub runtime: Option<PathBuf>,
     /// The runtimes of single games by their key, for those that differ from `runtime`.
     pub runtimes: BTreeMap<String, Option<PathBuf>>,
+    /// The player has answered the offer to move from Revive.
+    pub move_settled: bool,
 }
 
 impl Player {
@@ -127,11 +129,16 @@ impl Player {
                     .map(|(key, runtime)| Some((key.clone(), path_or_null(runtime)?)))
                     .collect::<Option<_>>()?,
             };
+            let move_settled = match file.get("move_settled") {
+                None => false,
+                Some(settled) => settled.as_bool()?,
+            };
             Some(Self {
                 names,
                 added,
                 runtime,
                 runtimes,
+                move_settled,
             })
         })
     }
@@ -155,6 +162,7 @@ impl Player {
             "added": added,
             "runtime": text(&self.runtime),
             "runtimes": runtimes,
+            "move_settled": self.move_settled,
         });
         save(folder, PLAYER_FILE, &file)
     }
@@ -439,6 +447,7 @@ mod tests {
                 ("oxivr.added.b".to_owned(), None),
                 ("oxivr.game.a".to_owned(), Some("b.json".into())),
             ]),
+            move_settled: true,
         };
         player.save(&folder).unwrap();
         assert_eq!(Player::load(&folder), Ok(player));
@@ -488,6 +497,7 @@ mod tests {
             r#"{"runtime":1}"#,
             r#"{"runtimes":[]}"#,
             r#"{"runtimes":{"a":1}}"#,
+            r#"{"move_settled":1}"#,
             r#"{"names":{"a":"b"#,
         ] {
             folder.write(PLAYER_FILE, text);

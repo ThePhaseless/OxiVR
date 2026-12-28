@@ -1,5 +1,6 @@
-//! The window with the player's games, `--sync`, which enters them into SteamVR's library, and
-//! `--headset`, which asks the OpenXR runtime for a headset.
+//! The window with the player's games, `--sync`, which enters them into SteamVR's library,
+//! `--unregister`, which takes them out again for the uninstaller, `--forget`, which takes entries
+//! of the old program out of it, and `--headset`, which asks the OpenXR runtime for a headset.
 
 #![windows_subsystem = "windows"]
 
@@ -7,6 +8,8 @@
 mod card;
 #[cfg(windows)]
 mod icons;
+#[cfg(windows)]
+mod moving;
 #[cfg(windows)]
 mod pictures;
 #[cfg(windows)]
@@ -42,6 +45,10 @@ fn main() {
         [argument] if argument == "--sync" => {
             delete_old_logs();
             sync::run()
+        }
+        [argument] if argument == "--unregister" => sync::unregister(),
+        [argument, manifests @ ..] if argument == "--forget" && !manifests.is_empty() => {
+            sync::forget(manifests)
         }
         [argument] if argument == "--headset" => headset(),
         _ => {

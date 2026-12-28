@@ -1,6 +1,6 @@
 # OxiVR: opis projektu
 
-Stan: zatwierdzony 26 grudnia 2026, poprawiony 27 grudnia 2026 po zbadaniu bibliotek gier i SteamVR, a potem po zatwierdzeniu nowego okna. To opis tego, co program ma robić. Plan prac powstanie osobno.
+Stan: zatwierdzony 26 grudnia 2026, poprawiony 27 grudnia 2026 po zbadaniu bibliotek gier i SteamVR, a potem po zatwierdzeniu nowego okna i przy pracach nad instalatorem. To opis tego, co program ma robić. Plan prac powstanie osobno.
 
 ## Cel
 
@@ -23,9 +23,21 @@ Powstaje od zera, bo przegląd kodu Revived znalazł 178 błędów, z czego wię
 - Grę spoza biblioteki dodaje się przez wskazanie pliku `.exe`.
 - Jedno uruchomienie daje jedną kopię gry, także po podwójnym kliknięciu. Dotyczy to uruchamiania przez OxiVR: z okna, z biblioteki SteamVR i z wiersza poleceń. Gry włączonej z aplikacji Mety albo z Eksploratora OxiVR nie pilnuje.
 - Gra przeniesiona, usunięta lub zaktualizowana jest zauważana bez pomocy gracza. Okno pokazuje zmianę od razu, a biblioteka SteamVR najpóźniej po jego następnym uruchomieniu.
-- Odinstalowanie cofa wszystkie zmiany w systemie. Gry działają potem tak jak przed instalacją.
+- Odinstalowanie cofa wszystkie zmiany w systemie. Wyjątki: dane gracza, gdy zdecyduje się je zostawić, i jedna ścieżka na liście SteamVR, gdy był wyłączony. SteamVR usunie ją przy następnym starcie. Gry działają potem tak jak przed instalacją.
 
 Własnej zakładki w goglach nie ma, bo tę rolę pełni biblioteka SteamVR.
+
+### Instalacja
+
+Instalator ma jedną stronę z przyciskiem „Instaluj”. Po kliknięciu pokazuje postęp, a potem otwiera okno OxiVR. Instaluje program tylko dla jednego użytkownika Windows, w `%LOCALAPPDATA%\Programs\OxiVR`, i nie prosi o uprawnienia administratora. Język bierze z Windows.
+
+Aktualizacja to uruchomienie nowszego instalatora. Gdy działa okno OxiVR albo gra, instalator prosi o ich zamknięcie i czeka. Sam niczego nie zamyka, a do tego czasu nie zmienia żadnego pliku.
+
+Program usuwa się w „Zainstalowanych aplikacjach” Windows. Dezinstalator pyta, czy skasować też dane gracza: nazwy gier, dodane gry i wybrane środowiska. Domyślna odpowiedź brzmi „Nie”. Resztę swoich plików usuwa bez pytania.
+
+### Przejście z Revive lub Revived
+
+Gdy OxiVR znajdzie ślady Revive albo Revived, przy pierwszym otwarciu okna pokazuje stronę z listą zmian: które gry doda, a które wpisy usunie. Nic się nie zmienia, dopóki gracz nie kliknie „Przenieś”. Po „Nie teraz” do strony można wrócić z listy na pasku tytułu, dopóki jest co przenosić. Szczegóły są w części [Migrator](#migrator).
 
 ### Okno na pulpicie
 
@@ -84,7 +96,8 @@ Gry z biblioteki Oculusa, które nie używają LibOVR, też są na liście i uru
 | Biblioteka | Udaje LibOVR i rozmawia z OpenXR |
 | Program startowy | Uruchamia grę z naszą biblioteką |
 | Okno i lista gier | Znajduje gry, wpisuje je do SteamVR, wybiera środowisko, pokazuje start i błędy |
-| Migrator | Jednorazowo przejmuje dane z Revive lub Revived |
+| Instalator | Instaluje, aktualizuje i usuwa OxiVR |
+| Migrator | Za zgodą gracza przejmuje gry dodane w Revive lub Revived i usuwa stare wpisy |
 | Gra testowa | Sprawdza bibliotekę i mierzy oryginał |
 
 ## Zakres zgodności
@@ -143,16 +156,28 @@ Gra testowa nie zastąpi prób na prawdziwych grach.
 
 ## Migrator
 
-Uruchamia się raz przy instalacji, gdy znajdzie Revive albo Revived. Najpierw pokazuje listę zmian i czeka na zgodę.
+To strona w oknie OxiVR. Otwiera się sama tylko raz, gdy OxiVR znajdzie Revive, Revived albo pozostawione po nich wpisy. Najpierw pokazuje listę zmian i czeka na zgodę.
 
-- Przenosi ręcznie dodane gry i ścieżki.
-- Usuwa wpisy `hook.cmd` i stare pozycje w SteamVR, a dopiero potem proponuje odinstalowanie starej wersji.
-- Usuniętych wpisów Revive nie przywraca przy odinstalowaniu OxiVR. Mówi o tym przed zgodą.
-- Nie przenosi kolorów ani wyboru OpenXR/OpenVR, bo OxiVR nie ma takich ustawień.
+Po zgodzie robi kolejno:
+
+1. Usuwa wpisy `hook.cmd`. Windows pyta wtedy o uprawnienia administratora. To jedyne takie pytanie, a bez wpisów `hook.cmd` nie ma go wcale. Odmowa zostawia wszystko tak, jak było.
+2. Dodaje do listy gry, które mają na pulpicie skrót do Revive. Bierze nazwę ze skrótu. Pomija gry, które są już na liście, nie istnieją na dysku albo są 32-bitowe.
+3. Usuwa pozycje Revive z listy SteamVR. SteamVR może się przy tym na chwilę uruchomić.
+4. Proponuje odinstalowanie Revive albo Revived, jeśli Windows zna jego dezinstalator.
+
+Zasady:
+
+- Zmienia tylko to, co pokazał, i sprawdza to jeszcze raz tuż przed zmianą.
+- Przerwane przejście można ponowić. Druga próba robi tylko to, co zostało.
+- Gra znana wyłącznie z wpisu `hook.cmd` nie ma nigdzie zapisanej ścieżki. Strona pokazuje jej wpis z nazwą, a grę dodaje sam gracz.
+- Gdy OxiVR działa z uprawnieniami administratora, a są pozycje do usunięcia ze SteamVR, przejście się nie zaczyna. Strona prosi wtedy o zwykłe uruchomienie okna.
+- Usuniętych wpisów OxiVR nie przywraca, także przy odinstalowaniu. Mówi o tym przed zgodą.
+- Nie przenosi kolorów, wyboru OpenXR/OpenVR, ustawionych ścieżek ani argumentów ze skrótów. Biblioteki Mety OxiVR znajduje sam.
+- Nie rusza skrótów na pulpicie, ustawień, dzienników ani plików Revive i Revived.
 
 ## Wymagania
 
-- Windows 11, 64 bity.
+- Windows 11, 64 bity. Na starszym albo 32-bitowym systemie instalator odmawia. Odmawia też, gdy uruchomiono go jako administrator. Wszystkie inne braki pokazuje dopiero okno.
 - Środowisko OpenXR z obsługą twoich gogli i kontrolerów. Najwięcej prób robimy na SteamVR, od wersji 2.17. Gry w bibliotece SteamVR wymagają SteamVR.
 - Kupione gry. Aplikacja Mety na PC jest potrzebna, żeby je zainstalować, i grom, które sprawdzają podpis jej pliku albo pytają jej usługę o zakup.
 
@@ -185,7 +210,7 @@ Użytkownik wybrał pisanie od zera, brak wsparcia starego sprzętu i ustawień,
 - Gra testowa przechodzi wszystkie testy automatyczne w każdej obsługiwanej bibliotece graficznej.
 - W wersji 1.0 gry z uzgodnionej listy działają co najmniej tak dobrze jak w Revived przez OpenVR. „Działa” znaczy: startuje, ma poprawny obraz w obu oczach, sterowanie i dźwięk oraz przechodzi 30 minut bez zamknięcia. Gra z nieznaną przyczyną błędu trafia na jawną listę i nie wstrzymuje wydania.
 - W kodzie nie ma warunku zależnego od nazwy gry, a przerwy czasowe wynikają tylko z API.
-- Po odinstalowaniu nie ma śladów OxiVR w systemie.
+- Po odinstalowaniu nie ma śladów OxiVR w systemie. Wyjątki: dane gracza, gdy zdecyduje się je zostawić, i jedna ścieżka na liście SteamVR, gdy był wyłączony. SteamVR usunie ją przy następnym starcie.
 
 ## Ryzyka
 
@@ -202,4 +227,4 @@ Użytkownik wybrał pisanie od zera, brak wsparcia starego sprzętu i ustawień,
 
 ## Zostawione wykonawcy
 
-Podział kodu, biblioteki Rusta, wygląd okna, instalator, format dziennika i raportu, sposób podmiany biblioteki w pamięci, kolejność prac.
+Podział kodu, biblioteki Rusta, wygląd okna, format dziennika i raportu, sposób podmiany biblioteki w pamięci, kolejność prac.

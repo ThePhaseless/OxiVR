@@ -21,9 +21,9 @@ use windows::Win32::System::JobObjects::{
     TerminateJobObject,
 };
 use windows::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+    HKEY, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
 };
-use windows::core::{HSTRING, Owned, w};
+use windows::core::{HSTRING, Owned};
 
 use crate::run::{
     Decoy, assert_passed, folder, is_disposable, library_folder, oculus, read, target,
@@ -84,32 +84,37 @@ pub fn exit_code(program: &mut Child) -> i32 {
 
 /// Runs `reg` on the 64-bit registry.
 #[track_caller]
-fn reg(arguments: &[&str]) {
+pub fn reg(arguments: &[&str]) {
     let mut command = Command::new("reg");
     let done = command.args(arguments).args(["/f", "/reg:64"]).output();
     let done = done.unwrap();
     assert!(done.status.success(), "{arguments:?}: {done:?}");
 }
 
-/// The manifest of the OpenXR runtime that Windows uses.
-fn active_runtime() -> Option<String> {
+/// A text of at most 1023 characters in the 64-bit registry. `None` when there is no such value.
+pub fn registry_text(root: HKEY, key: &str, name: &str) -> Option<String> {
     let mut text = [0u16; 1024];
     let mut size = size_of_val(&text) as u32;
     let result = unsafe {
         RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            w!(r"SOFTWARE\Khronos\OpenXR\1"),
-            w!("ActiveRuntime"),
+            root,
+            &HSTRING::from(key),
+            &HSTRING::from(name),
             RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
             None,
             Some(text.as_mut_ptr().cast()),
             Some(&mut size),
         )
     };
-    // Without a runtime there is no such value.
     result.ok().ok()?;
     let end = text.iter().position(|&c| c == 0).unwrap();
     Some(String::from_utf16(&text[..end]).unwrap())
+}
+
+/// The manifest of the OpenXR runtime that Windows uses.
+fn active_runtime() -> Option<String> {
+    let key = r"SOFTWARE\Khronos\OpenXR\1";
+    registry_text(HKEY_LOCAL_MACHINE, key, "ActiveRuntime")
 }
 
 /// A made-up computer of a player: SteamVR, Meta's libraries, OpenXR runtimes and our data folder.
@@ -168,9 +173,16 @@ impl Sandbox {
         self.big.join("SteamVR")
     }
 
-    /// Writes the file that says where SteamVR is.
+    /// The folder in which SteamVR keeps its settings.
+    pub fn steamvr_config(&self) -> PathBuf {
+        self.big.join("SteamVR-config")
+    }
+
+    /// Makes SteamVR's settings folder and the file that says where SteamVR is.
     fn install_steamvr(&self) {
-        let paths = json!({ "runtime": [self.steamvr()] });
+        let config = self.steamvr_config();
+        fs::create_dir_all(&config).unwrap();
+        let paths = json!({ "runtime": [self.steamvr()], "config": [config] });
         write(&self.steamvr_paths(), paths.to_string());
     }
 
@@ -179,7 +191,7 @@ impl Sandbox {
     }
 
     /// Starts a program with the name of SteamVR's server.
-    fn start_steamvr(&self) {
+    pub fn start_steamvr(&self) {
         let server = self.steamvr().join(r"bin\win64\vrserver.exe");
         copy(&target().join("oxivr-testgame.exe"), &server);
         self.start_beside(self.command(&server).arg("--plain"));
@@ -189,9 +201,9 @@ impl Sandbox {
         self.environment.borrow_mut().push((name, value.to_owned()));
     }
 
-    /// How the stand-in for SteamVR behaves, see `crates/oxivr-testopenvr`.
-    fn set_mode(&self, mode: &str) {
-        self.set("OXIVR_TEST_OPENVR_MODE", mode);
+    /// How the stand-in for SteamVR behaves from now on, see `crates/oxivr-testopenvr`.
+    pub fn set_mode(&self, mode: &str) {
+        write(&self.data.join("openvr.mode"), mode);
     }
 
     /// Makes an empty library and enters it into the registry.
@@ -257,7 +269,7 @@ impl Sandbox {
 
     pub fn command(&self, program: &Path) -> Command {
         let mut command = Command::new(program);
-        for name in [APP_KEY, "OXIVR_TEST_OPENVR_MODE", "XR_RUNTIME_JSON"] {
+        for name in [APP_KEY, "XR_RUNTIME_JSON"] {
             command.env_remove(name);
         }
         command
@@ -305,7 +317,7 @@ impl Sandbox {
         self.start_beside(self.as_user(&launcher).args(["--game", key]));
     }
 
-    fn start_game_with(&self, programs: &Path, key: &str) -> Child {
+    pub fn start_game_with(&self, programs: &Path, key: &str) -> Child {
         let launcher = programs.join("oxivr-launch.exe");
         self.start(self.command(&launcher).args(["--game", key]))
     }
@@ -437,7 +449,7 @@ impl Sandbox {
 
     /// The calls that the stand-in for SteamVR got, each as its name and arguments, and at the end
     /// the app key of the calling program.
-    fn calls(&self) -> Vec<Vec<String>> {
+    pub fn calls(&self) -> Vec<Vec<String>> {
         // Before the first call there is no file.
         let text = fs::read_to_string(self.data.join("openvr.txt")).unwrap_or_default();
         let split = |line: &str| line.split('\t').map(str::to_owned).collect();

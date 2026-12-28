@@ -9,7 +9,7 @@
 param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$Out,
-    [string[]]$Tests = @('swap::', 'library::', 'window::', 'xr::', 'runtime::', 'graphics::d3d12'),
+    [string[]]$Tests = @('swap::', 'library::', 'window::', 'takeover::', 'xr::', 'runtime::', 'graphics::d3d12'),
     [switch]$Inside
 )
 
@@ -108,13 +108,7 @@ try {
         $summary += "$group exit code $code; $($line.Line)"
         if ($code -ne 0) { $summary[-1] += ' FAILED' }
     }
-    Add-Type -AssemblyName System.Drawing
-    foreach ($file in Get-ChildItem "$target\e2e\runs\window*\*.bmp", "$target\e2e\runs\runtime*\*.bmp") {
-        $bitmap = [System.Drawing.Bitmap]::new($file.FullName)
-        $bitmap.Save("$Out\$($file.BaseName).png", [System.Drawing.Imaging.ImageFormat]::Png)
-        $bitmap.Dispose()
-        Remove-Item $file
-    }
+    & "$root\ci\pictures.ps1" -Runs "$target\e2e\runs" -Out $Out
     Copy-Item -Recurse "$target\e2e\runs" "$Out\runs"
 } catch {
     $summary += "error: $_ $($_.ScriptStackTrace)"

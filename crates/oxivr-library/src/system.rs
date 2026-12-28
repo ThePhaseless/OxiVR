@@ -52,7 +52,7 @@ use windows::core::{Error, HSTRING, Owned, PCWSTR, PWSTR, Result as WinResult};
 
 use crate::games::{Library, Program, volume_and_rest};
 use crate::runtimes::{self, Runtime};
-use crate::steamvr::runtime_folder;
+use crate::steamvr::{config_folder, runtime_folder};
 use crate::texts::{Language, Meta};
 
 const LIBRARIES: &str = r"Software\Oculus VR, LLC\Oculus\Libraries";
@@ -138,7 +138,11 @@ fn library_root(id: &str) -> Result<Option<PathBuf>, String> {
 }
 
 /// A key in the 64-bit view. `None`: there is no such key.
-fn open_key(root: HKEY, key: &str, access: REG_SAM_FLAGS) -> WinResult<Option<Owned<HKEY>>> {
+pub(crate) fn open_key(
+    root: HKEY,
+    key: &str,
+    access: REG_SAM_FLAGS,
+) -> WinResult<Option<Owned<HKEY>>> {
     let mut opened = HKEY::default();
     let access = access | KEY_WOW64_64KEY;
     match unsafe { RegOpenKeyExW(root, &HSTRING::from(key), None, access, &mut opened) } {
@@ -188,7 +192,7 @@ fn numbers(root: HKEY, key: &str) -> WinResult<Vec<(String, u32)>> {
     Ok(numbers)
 }
 
-fn subkeys(root: HKEY, key: &str) -> WinResult<Vec<String>> {
+pub(crate) fn subkeys(root: HKEY, key: &str) -> WinResult<Vec<String>> {
     let Some(opened) = open_key(root, key, KEY_ENUMERATE_SUB_KEYS)? else {
         return Ok(Vec::new());
     };
@@ -410,9 +414,19 @@ fn service_runs(name: &str) -> WinResult<bool> {
 
 /// SteamVR's folder. `None` when SteamVR is not installed.
 pub fn steamvr_folder() -> Result<Option<PathBuf>, String> {
+    steamvr_path(runtime_folder)
+}
+
+/// The folder of SteamVR's settings. It belongs to Steam, so it can still be there after SteamVR
+/// was uninstalled. `None` when there is none.
+pub fn steamvr_config() -> Result<Option<PathBuf>, String> {
+    steamvr_path(config_folder)
+}
+
+fn steamvr_path(folder_in: fn(&str) -> Option<PathBuf>) -> Result<Option<PathBuf>, String> {
     let file = local_app_data()?.join(r"openvr\openvrpaths.vrpath");
     match fs::read_to_string(&file) {
-        Ok(text) => Ok(runtime_folder(&text).filter(|folder| folder.is_dir())),
+        Ok(text) => Ok(folder_in(&text).filter(|folder| folder.is_dir())),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("cannot read {}: {e}", file.display())),
     }
@@ -554,12 +568,12 @@ fn local_app_data() -> Result<PathBuf, String> {
         .ok_or_else(|| "the variable LOCALAPPDATA is not set".to_owned())
 }
 
-fn is(error: &Error, code: WIN32_ERROR) -> bool {
+pub(crate) fn is(error: &Error, code: WIN32_ERROR) -> bool {
     error.code() == code.to_hresult()
 }
 
 /// The text before the first zero, or all of it.
-fn until_zero(text: &[u16]) -> String {
+pub(crate) fn until_zero(text: &[u16]) -> String {
     String::from_utf16_lossy(text.split(|&c| c == 0).next().unwrap_or_default())
 }
 

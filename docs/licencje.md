@@ -1,19 +1,19 @@
 # Licencje
 
-Kod OxiVR jest na licencji MIT, opisanej w pliku [LICENSE](https://github.com/ThePhaseless/OxiVR/blob/main/LICENSE). Paczka dla graczy zawiera też cudze pliki i kod. Ten dokument mówi, co to jest i na jakich warunkach wolno tego używać.
+Kod OxiVR jest na licencji MIT, opisanej w pliku [LICENSE](https://github.com/ThePhaseless/OxiVR/blob/main/LICENSE). Instalator zawiera też cudze pliki i kod. Ten dokument mówi, co to jest i na jakich warunkach wolno tego używać.
 
 ## Pliki Windows App SDK
 
-**Te pliki nie są na licencji MIT.** Okno OxiVR używa kontrolek WinUI 3 firmy Microsoft. Ich 34 pliki leżą w paczce obok `oxivr.exe`, bez zmian. Pochodzą z pakietu NuGet `Microsoft.WindowsAppSDK.Runtime` 2.6.4, a ich pełną listę z sumami SHA-256 zawiera [files.txt](https://github.com/ThePhaseless/OxiVR/blob/main/ci/windows-app-sdk/files.txt).
+**Te pliki nie są na licencji MIT.** Okno OxiVR używa kontrolek WinUI 3 firmy Microsoft. Instalator kładzie ich 34 pliki obok `oxivr.exe`, bez zmian. Pochodzą z pakietu NuGet `Microsoft.WindowsAppSDK.Runtime` 2.6.4, a ich pełną listę z sumami SHA-256 zawiera [files.txt](https://github.com/ThePhaseless/OxiVR/blob/main/ci/windows-app-sdk/files.txt).
 
-Obowiązują dla nich warunki Microsoftu. Leżą w paczce w folderze `Windows App SDK`:
+Obowiązują dla nich warunki Microsoftu. Po instalacji leżą obok `oxivr.exe` w folderze `Windows App SDK`:
 
 - `license.txt`: umowa licencyjna Windows App SDK;
 - `NOTICE.txt`: noty o cudzym kodzie w tych plikach.
 
 Oba teksty też należą do Microsoftu i nie są na licencji MIT. W repozytorium są w folderze `ci/windows-app-sdk`.
 
-Kto używa paczki OxiVR albo przekazuje ją dalej, musi przyjąć warunki, które chronią te pliki i Microsoft co najmniej tak jak `license.txt`. Paczkę przekazuj razem z oboma tekstami. OxiVR nie jest produktem Microsoftu i Microsoft go nie poleca.
+Kto używa OxiVR albo przekazuje dalej jego instalator lub zainstalowane pliki, musi przyjąć warunki, które chronią te pliki i Microsoft co najmniej tak jak `license.txt`. Zainstalowane pliki przekazuj razem z oboma tekstami; w instalatorze już są. OxiVR nie jest produktem Microsoftu i Microsoft go nie poleca.
 
 ### Aktualizacja
 
@@ -32,6 +32,13 @@ Nowa wersja Windows App SDK to jedna zmiana w trzech plikach z tego samego pakie
 Zawiera bibliotekę JsonCpp na licencji MIT:
 
 - Copyright (c) 2007-2010 Baptiste Lepilleur and The JsonCpp Authors
+
+## Inno Setup
+
+Instalator `OxiVR-Setup.exe` i dezinstalator `unins000.exe` powstają w programie [Inno Setup](https://jrsoftware.org/isinfo.php) i zawierają jego kod. Wolno go używać do każdego celu, a noty w tych plikach muszą zostać. Całe warunki są w [licencji Inno Setup](https://jrsoftware.org/files/is/license.txt).
+
+- Copyright (C) 1997-2026 Jordan Russell. All rights reserved.
+- Portions Copyright (C) 2000-2026 Martijn Laan. All rights reserved.
 
 ## Biblioteki wbudowane w programy
 

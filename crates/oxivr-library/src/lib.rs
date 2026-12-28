@@ -7,8 +7,11 @@ pub mod headset;
 pub mod layout;
 pub mod manifest;
 #[cfg(windows)]
+pub mod old;
+#[cfg(windows)]
 pub mod openvr;
 pub mod pixels;
+pub mod revive;
 #[cfg(windows)]
 pub mod running;
 pub mod runtimes;

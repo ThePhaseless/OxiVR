@@ -1,13 +1,13 @@
 # Zachowania OxiVR i ich testy
 
-Lista zbiera rodzaje zachowań, które gra widzi przez LibOVR, i testy, które je sprawdzają. Ostatnia tabela robi to samo dla listy gier, ich uruchamiania i biblioteki SteamVR. Co dokładnie robi biblioteka Mety, opisuje [zachowanie-libovr.md](zachowanie-libovr.md), a czym OxiVR się od niej różni, [roznice-oxivr.md](roznice-oxivr.md). Skąd OxiVR zna gry gracza, mówi [biblioteki-gier.md](biblioteki-gier.md).
+Lista zbiera rodzaje zachowań, które gra widzi przez LibOVR, i testy, które je sprawdzają. Dwie ostatnie tabele robią to samo dla listy gier, ich uruchamiania i biblioteki SteamVR oraz dla instalatora i przejścia z Revive. Co dokładnie robi biblioteka Mety, opisuje [zachowanie-libovr.md](zachowanie-libovr.md), a czym OxiVR się od niej różni, [roznice-oxivr.md](roznice-oxivr.md). Skąd OxiVR zna gry gracza, mówi [biblioteki-gier.md](biblioteki-gier.md).
 
 Jak czytać kolumnę „Testy”:
 
 - `core/…` i `picture/…` to grupy testów gry testowej. GitHub Actions uruchamia je na udawanych goglach we wszystkich czterech bibliotekach graficznych. Grupy z nazwą biblioteki działają tylko w niej.
-- `swap::…`, `library::…`, `window::…`, `xr::…`, `runtime::…` i `graphics::…` to testy całości z `crates/oxivr-testgame/tests/e2e`. Testy `library::…` i `window::…` biorą zmyślone biblioteki gier i zmyślony SteamVR. Testy `window::…` i `runtime::…` używają okna tak jak gracz, a `runtime::…` uruchamiają z niego gry na udawanych goglach.
+- `swap::…`, `library::…`, `window::…`, `takeover::…`, `install::…`, `xr::…`, `runtime::…` i `graphics::…` to testy całości z `crates/oxivr-testgame/tests/e2e`. Testy `library::…` i `window::…` biorą zmyślone biblioteki gier i zmyślony SteamVR. Testy `window::…` i `runtime::…` używają okna tak jak gracz, a `runtime::…` uruchamiają z niego gry na udawanych goglach. Testy `takeover::…` sprawdzają w oknie przejście ze zmyślonego Revive. Testy `install::…` uruchamiają prawdziwy instalator i dezinstalator.
 - Pozostałe nazwy to testy pojedynczych reguł. Pierwsza część nazwy to plik.
-- „człowiek” oznacza, że resztę może ocenić tylko osoba w goglach albo z prawdziwą kartą graficzną. Kroki są w [README](../README.md#próba-na-goglach), a dla ostatniej tabeli w [próbie listy gier](../README.md#próba-listy-gier).
+- „człowiek” oznacza, że resztę może ocenić tylko osoba w goglach albo z prawdziwą kartą graficzną. Kroki są w [README](../README.md#próba-na-goglach), a dla dwóch ostatnich tabel w [próbie listy gier](../README.md#próba-listy-gier) i [próbie instalatora](../README.md#próba-instalatora).
 
 Test `every_behaviour_names_its_tests` pilnuje, żeby każda nazwa z listy istniała i żeby żaden wiersz nie był pusty.
 
@@ -300,7 +300,35 @@ Test `every_behaviour_names_its_tests` pilnuje, żeby każda nazwa z listy istni
 | Stare dzienniki znikają, a pięćdziesiąt najnowszych zostaje | `window::old_logs`, `files::old_logs_go` |
 | Teksty po polsku i angielsku według języka Windows | `texts::languages`, `texts::texts_of_the_window`, `texts::problems` |
 
+## Instalator i przejście z Revive
+
+| Zachowanie | Testy |
+|---|---|
+| Instalacja jednym kliknięciem, po polsku i angielsku: pliki, menu Start, wpis w zainstalowanych aplikacjach i otwarte okno | `install::one_click_installs`, człowiek |
+| Aktualizacja wymienia wszystkie pliki, zostawia dane gracza i mówi językiem Windows | `install::an_update_replaces_all` |
+| Aktualizacja nie rusza żadnego pliku, dopóki działa okno albo gra | `install::an_update_waits`, człowiek |
+| Po odinstalowaniu pliki, rejestr i SteamVR są takie jak przed instalacją | `install::uninstall_leaves_nothing`, `steamvr::states_of_our_entries`, człowiek |
+| Odinstalowanie, gdy SteamVR jest wyłączony albo nie odpowiada | `install::uninstall_without_steamvr`, `sync::stuck_work_is_left_alone`, `sync::an_error_does_not_stop_the_rest`, człowiek |
+| Dane gracza znikają tylko za jego zgodą | `install::uninstall_asks_for_the_data` |
+| Odinstalowanie czeka na zamknięcie gry, także włączonej w trakcie pytań | `install::uninstall_waits` |
+| Cicha instalacja i ciche odinstalowanie nie pokazują żadnego komunikatu | `install::an_update_waits`, `install::uninstall_asks_for_the_data`, `install::uninstall_waits` |
+| Porównanie plików i rejestru, na którym stoją te testy, widzi każdą różnicę | `state::every_difference_is_named`, `state::registry_text_is_read` |
+| Przejście z Revived: gry z nazwami, wpisy `hook.cmd`, pozycje w SteamVR, a na końcu propozycja odinstalowania | `takeover::moves_from_revived`, `moving::states_of_the_parts`, człowiek |
+| Zamknięcie strony przejścia niczego nie zmienia, także przy uszkodzonym pliku gracza, a strona sama otwiera się tylko raz | `takeover::closing_the_page_changes_nothing`, `files::player_data_comes_back` |
+| Odmowa uprawnień zostawia wszystko bez zmian, a ponowienie kończy przejście | `takeover::refused_rights_change_nothing` |
+| SteamVR nie odpowiada albo nie usuwa pozycji, a po ponowieniu każda gra jest na liście raz | `takeover::steamvr_does_not_answer` |
+| Pozycja usunięta ze SteamVR nie jest proponowana drugi raz, chyba że Revive doda ją od nowa | `worker::a_forgotten_manifest_can_come_back` |
+| Starszy układ plików Revive | `takeover::the_old_layout_of_revive` |
+| Same wpisy `hook.cmd`, bez programu | `takeover::hooks_without_an_old_program`, `revive::what_can_be_moved` |
+| Bez Revive nie ma strony ani wiersza na pasku tytułu, a cudze wpisy i skróty zostają | `takeover::nothing_without_revive` |
+| Co jest śladem Revive, a co nim nie jest | `revive::injectors`, `revive::hooks`, `revive::games_of_links`, `revive::manifests`, `revive::uninstallers`, `steamvr::listed_manifests`, `old::looking_works`, `old::links`, `old::manifests_need_the_injector_beside_them`, `old::uninstallers_lie_in_the_folder` |
+| Polecenie, które usuwa wpisy `hook.cmd`, obejmuje tylko wpisy, które da się bezpiecznie nazwać | `revive::command_that_removes_hooks`, `revive::only_removable_names_get_into_the_command`, `revive::a_long_command_is_cut_between_entries` |
+
 ## Czego nie sprawdza żaden test
 
 - Utrata sesji dokładnie w chwili tworzenia pierwszej tekstury. Udawane gogle nie potrafią jej wywołać.
 - Ślady po usuniętych teksturach w Vulkanie.
+- Odmowa instalatora na Windows starszym niż 11.
+- Ostrzeżenie SmartScreen przed niepodpisanym instalatorem.
+- Prawdziwe pytanie Windows o uprawnienia administratora. W GitHub Actions jest wyłączone.
+- Przejście z Revive w oknie uruchomionym jako administrator.
