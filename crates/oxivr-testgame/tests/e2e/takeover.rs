@@ -463,6 +463,7 @@ fn closing_the_page_changes_nothing() {
     let player = sandbox.own_file("player.json");
     let settled = json!({
         "names": {}, "added": [], "runtime": null, "runtimes": {}, "move_settled": true,
+        "debug": false,
     });
     let ways: [&dyn Fn(&App); 3] = [
         &|app| app.frame.press(VK_ESCAPE),
