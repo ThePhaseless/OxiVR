@@ -334,9 +334,10 @@ impl Frame {
                 depth,
             });
         }
+        // Five, because the precision also cuts words, and `false` has five letters.
         crate::changed!(
             "layers",
-            "{:.4?}",
+            "{:.5?}",
             frame
                 .layers
                 .iter()

@@ -1441,7 +1441,7 @@ impl Window {
         }
         let debug = view.debug.then_some(Label::DebugOn);
         if let Some(debug) = debug {
-            let icon = named_glyph(icons::BUG, self.text(debug), 14.0, colours.accent);
+            let icon = named_glyph(icons::BUG, self.text(debug), 14.0, colours.text);
             parts.push(icon.into());
         }
         parts.push(glyph(icons::CHEVRON, 12.0).into());
@@ -1528,10 +1528,7 @@ impl Window {
             true => StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
-                .children([icons::CHECK, icons::BUG].map(|part| {
-                    let part: View = icon(part).foreground(self.colours.accent).into();
-                    part
-                }))
+                .children([icons::CHECK, icons::BUG].map(|part| View::from(icon(part))))
                 .into(),
             false => icon(icons::BUG).into(),
         };
