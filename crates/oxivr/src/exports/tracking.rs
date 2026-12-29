@@ -28,11 +28,20 @@ const _: FnGetHmdDesc = ovr_GetHmdDesc;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ovr_GetHmdDesc(session: abi::Session) -> HmdDesc {
     guard(HmdDesc::default(), || {
-        if session.is_null() {
-            Ok(headset_without_session()?.desc)
+        let desc = if session.is_null() {
+            headset_without_session()?.desc
         } else {
-            Ok(find(session)?.info.desc)
-        }
+            find(session)?.info.desc
+        };
+        crate::changed!(
+            "ovr_GetHmdDesc",
+            "type {}, {:?}, {:.4} Hz, {:.4?}",
+            desc.hmd_type,
+            desc.resolution,
+            desc.refresh_rate,
+            desc.default_eye_fov
+        );
+        Ok(desc)
     })
 }
 
@@ -62,6 +71,7 @@ pub unsafe extern "C" fn ovr_GetSessionStatus(
         // A statement of its own: it locks the tracker itself, and `link` stands above that lock.
         let headset = session.headset_there();
         let filled = session.tracker().status(headset);
+        crate::changed!("ovr_GetSessionStatus", "{filled:?}");
         // SAFETY: as above; every field is one byte.
         unsafe {
             status
@@ -111,10 +121,16 @@ const _: FnConfigureTracking = ovr_ConfigureTracking;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ovr_ConfigureTracking(
     session: abi::Session,
-    _requested: u32,
-    _required: u32,
+    requested: u32,
+    required: u32,
 ) -> OvrResult {
-    guard_result(|| find(session).map(|_| SUCCESS))
+    guard_result(|| {
+        crate::changed!(
+            "ovr_ConfigureTracking",
+            "requested {requested:#x}, required {required:#x}"
+        );
+        find(session).map(|_| SUCCESS)
+    })
 }
 
 const _: FnGetEnabledCaps = ovr_GetEnabledCaps;
@@ -129,6 +145,7 @@ const _: FnSetEnabledCaps = ovr_SetEnabledCaps;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ovr_SetEnabledCaps(session: abi::Session, caps: u32) {
     guard((), || {
+        crate::changed!("ovr_SetEnabledCaps", "{caps:#x}");
         find(session)?
             .enabled_caps
             .store(caps & ENABLED_CAPS_MASK, Ordering::Relaxed);
@@ -151,6 +168,7 @@ pub unsafe extern "C" fn ovr_SetTrackingOriginType(
     origin: i32,
 ) -> OvrResult {
     guard_result(|| {
+        crate::changed!("ovr_SetTrackingOriginType", "{origin}");
         let session = find(session)?;
         if !matches!(
             origin,
@@ -172,7 +190,7 @@ pub unsafe extern "C" fn ovr_ClearShouldRecenterFlag(session: abi::Session) {
     guard((), || find(session).map(|_| ()))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Device {
     Head,
     /// 0 is left, 1 is right.
@@ -194,7 +212,13 @@ pub(super) fn pose_state(
         Device::Hand(hand) => link.hand_spaces[hand],
     };
     let location = if there {
-        session.locate(link, space, seconds)
+        let location = session.locate(link, space, seconds);
+        crate::changed!(
+            format!("xrLocateSpace {device:?}"),
+            "flags {:#x}",
+            location.flags
+        );
+        location
     } else {
         Location {
             time: seconds,
@@ -216,6 +240,12 @@ fn tracking_state(session: abi::Session, time: f64) -> Result<TrackingState> {
         let (head, status) = pose_state(&session, link, Device::Head, true, seconds);
         let [left, right] = [0, 1]
             .map(|hand| pose_state(&session, link, Device::Hand(hand), located[hand], seconds));
+        crate::changed!(
+            "ovr_GetTrackingState",
+            "head {status:#x}, left {:#x}, right {:#x}",
+            left.1,
+            right.1
+        );
         TrackingState {
             head,
             status,
@@ -311,6 +341,7 @@ pub unsafe extern "C" fn ovr_GetDevicePoses(
                 SUCCESS
             }))
         })?;
+        crate::changed!(format!("ovr_GetDevicePoses {types:?}"), "{result}");
         if result < 0 {
             return Err(OvrError::new(
                 result,
@@ -327,7 +358,9 @@ pub unsafe extern "C" fn ovr_GetConnectedControllerTypes(session: abi::Session) 
     guard(0, || {
         let session = find(session)?;
         need_runtime()?;
-        session.with_link(|link| controllers(&session, link).state.connected())
+        let types = session.with_link(|link| controllers(&session, link).state.connected())?;
+        crate::changed!("ovr_GetConnectedControllerTypes", "{types:#x}");
+        Ok(types)
     })
 }
 
@@ -335,26 +368,33 @@ const _: FnGetFovTextureSize = ovr_GetFovTextureSize;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ovr_GetFovTextureSize(
     session: abi::Session,
-    _eye: i32,
+    eye: i32,
     fov: FovPort,
     scale: f32,
 ) -> Sizei {
     guard(Sizei::default(), || {
         let pixels_per_tan = find(session)?.info.pixels_per_tan;
-        Ok(optics::texture_size(pixels_per_tan, fov, scale))
+        let size = optics::texture_size(pixels_per_tan, fov, scale);
+        crate::changed!(
+            format!("ovr_GetFovTextureSize {eye}"),
+            "{fov:.4?}, scale {scale:.4}: {size:?}"
+        );
+        Ok(size)
     })
 }
 
 fn render_desc(session: abi::Session, eye: i32, fov: FovPort) -> Result<EyeRenderDesc> {
     let session = find(session)?;
-    Ok(EyeRenderDesc {
+    let desc = EyeRenderDesc {
         eye,
         fov,
         viewport: optics::viewport(eye, session.info.recommended),
         pixels_per_tan: session.info.pixels_per_tan,
         // Like in the original, every number except 0 is the right eye.
         hmd_to_eye_pose: session.eye_poses()[usize::from(eye != 0)],
-    })
+    };
+    crate::changed!(format!("ovr_GetRenderDesc {eye}"), "{desc:.4?}");
+    Ok(desc)
 }
 
 const _: FnGetRenderDesc = ovr_GetRenderDesc;

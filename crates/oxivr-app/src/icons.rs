@@ -85,6 +85,8 @@ pub const PLUS: &str = "\u{E710}";
 pub const MORE: &str = "\u{E712}";
 pub const CHEVRON: &str = "\u{E70D}";
 pub const LOG: &str = "\u{E9F9}";
+/// The debug mode.
+pub const BUG: &str = "\u{EBE8}";
 pub const FOLDER: &str = "\u{E838}";
 pub const COPY: &str = "\u{E8C8}";
 pub const SHOW: &str = "\u{E8A7}";

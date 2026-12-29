@@ -7,6 +7,8 @@ use windows::Win32::UI::Input::XboxController::{
     XINPUT_GAMEPAD, XINPUT_STATE, XINPUT_VIBRATION, XInputGetState, XInputSetState, XUSER_MAX_COUNT,
 };
 
+use crate::debug;
+
 /// Seconds between two questions for a new pad. XInput is slow for an empty slot.
 const SEARCH_INTERVAL: f64 = 0.25;
 
@@ -61,7 +63,11 @@ impl Pads {
                 wRightMotorSpeed: right,
             };
             // It fails only for a pad that is gone, and the next `read` sees that.
-            unsafe { XInputSetState(slot, &vibration) };
+            debug::outside(
+                "XInputSetState",
+                |code: &u32| *code as i32,
+                || unsafe { XInputSetState(slot, &vibration) },
+            );
         }
     }
 
@@ -72,7 +78,12 @@ impl Pads {
 
 fn ask(slot: u32) -> Option<Pad> {
     let mut state = XINPUT_STATE::default();
-    if unsafe { XInputGetState(slot, &mut state) } != ERROR_SUCCESS.0 {
+    let code = debug::outside(
+        "XInputGetState",
+        |code: &u32| *code as i32,
+        || unsafe { XInputGetState(slot, &mut state) },
+    );
+    if code != ERROR_SUCCESS.0 {
         return None;
     }
     let XINPUT_GAMEPAD {

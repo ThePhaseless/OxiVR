@@ -1,5 +1,6 @@
 //! Keeps mistakes of the game and our own panics inside a call, and remembers the last error.
 
+use std::any::type_name_of_val;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -9,7 +10,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use oxivr_core::abi::{ERROR_RUNTIME_EXCEPTION, ErrorInfo, LOG_ERROR, OvrResult, SUCCESS};
 
-use crate::log;
+use crate::{debug, log};
 
 /// `ovr_TraceMessage` accepts only shorter texts.
 const MAX_TEXT: usize = 1024;
@@ -85,8 +86,12 @@ pub fn logged(text: &str) -> usize {
 }
 
 /// Runs the body of an export. Gives `default` when the body fails, and always after a panic in
-/// any export of this process.
+/// any export of this process. The debug mode measures it under the name of the export.
 pub fn guard<T>(default: T, body: impl FnOnce() -> Result<T>) -> T {
+    debug::game_call(type_name_of_val(&body), |_| None, || protect(default, body))
+}
+
+fn protect<T>(default: T, body: impl FnOnce() -> Result<T>) -> T {
     if FATAL.get().is_some() {
         return default;
     }
@@ -107,9 +112,15 @@ pub fn guard<T>(default: T, body: impl FnOnce() -> Result<T>) -> T {
 
 /// `guard` for exports that return an `ovrResult`.
 pub fn guard_result(body: impl FnOnce() -> Result<OvrResult>) -> OvrResult {
-    guard(ERROR_RUNTIME_EXCEPTION, || {
-        Ok(body().unwrap_or_else(|error| error.code))
-    })
+    debug::game_call(
+        type_name_of_val(&body),
+        |code| Some(*code),
+        || {
+            protect(ERROR_RUNTIME_EXCEPTION, || {
+                Ok(body().unwrap_or_else(|error| error.code))
+            })
+        },
+    )
 }
 
 /// Writes the place of every panic to the log.
@@ -215,6 +226,10 @@ mod tests {
         let failed = guard_result(|| Err(OvrError::new(ERROR_INVALID_SESSION, "bad session")));
         assert_eq!(failed, ERROR_INVALID_SESSION);
         assert_eq!(guard_result(|| Ok(SUCCESS)), SUCCESS);
+        // The answer passes the measurement unchanged.
+        let measured = || Ok(debug::outside("x", |_| 0, || 7));
+        assert_eq!(guard_result(measured), 7);
+        assert_eq!(guard(0, measured), 7);
         assert_eq!(last(), (ERROR_INVALID_SESSION, "bad session".into()));
         thread::spawn(|| {
             OvrError::new(ERROR_INVALID_PARAMETER, "other thread");

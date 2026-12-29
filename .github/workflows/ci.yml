@@ -113,6 +113,7 @@ jobs:
       # The states of the window, each in the light and in the dark theme as long as the shelf shows:
       #   shelf    all games              menu     runtimes in the menu of a game
       #   list     runtimes in the title  once     runtimes for one start
+      #   debug    the list in the title with the debug mode on, only in the light theme
       #   adding   the band over the skeleton, the only picture with animations
       # An open game is always dark:
       #   start    a game without a window that has loaded LibOVR. One with a window has a second

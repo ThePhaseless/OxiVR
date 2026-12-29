@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 
 use oxivr_core::abi::*;
 
+use crate::debug;
 use crate::guard::{self, OvrError, guard, guard_result};
 use crate::log;
 use crate::session::{Runtime, not_initialized, requested_minor, runtime};
-use crate::xr::{Xr, instance_lost};
+use crate::xr::{Xr, instance_lost, now};
 
 /// The version of Meta's runtime that we stand for.
 const NEWEST_MINOR: u32 = 210;
@@ -27,6 +28,12 @@ const _: FnInitialize = ovr_Initialize;
 pub unsafe extern "C" fn ovr_Initialize(params: *const InitParams) -> OvrResult {
     guard_result(|| {
         guard::log_panics();
+        crate::changed!(
+            "OxiVR",
+            "{}, ovr_GetTimeInSeconds is {}",
+            env!("CARGO_PKG_VERSION"),
+            now()
+        );
         let mut runtime = runtime();
         // SAFETY: see the contract in `exports`.
         let params = unsafe { params.as_ref() };
@@ -107,7 +114,9 @@ pub unsafe extern "C" fn ovr_Shutdown() {
             end_callback(slot);
         }
         Ok(())
-    })
+    });
+    // Behind `guard`, so the summary has this call too.
+    debug::finish();
 }
 
 const _: FnGetVersionString = ovr_GetVersionString;
@@ -154,8 +163,18 @@ pub unsafe extern "C" fn ovr_TraceMessage(level: i32, message: *const c_char) ->
 
 const _: FnIdentifyClient = ovr_IdentifyClient;
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ovr_IdentifyClient(_identity: *const c_char) -> OvrResult {
-    guard_result(|| Ok(SUCCESS))
+pub unsafe extern "C" fn ovr_IdentifyClient(identity: *const c_char) -> OvrResult {
+    guard_result(|| {
+        if debug::is_on()
+            // SAFETY: see the contract in `exports`.
+            && let Some(text) = unsafe { guard::short_text(identity) }
+        {
+            // Not with `{:?}`, which doubles the backslashes of a path.
+            let text = String::from_utf8_lossy(text).replace(['\r', '\n'], " ");
+            debug::changed("ovr_IdentifyClient", text);
+        }
+        Ok(SUCCESS)
+    })
 }
 
 const _: FnReportClientInfo = ovr_ReportClientInfo;
@@ -180,7 +199,7 @@ pub unsafe extern "C" fn ovr_ReportCompilerInfo(_: u32) -> OvrResult {
 const _: FnDetect = ovr_Detect;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ovr_Detect(timeout_ms: i32) -> DetectResult {
-    guard(DetectResult::default(), || {
+    let answer = guard(DetectResult::default(), || {
         let start = Instant::now();
         // A negative number has no limit.
         let limit = u64::try_from(timeout_ms).ok().map(Duration::from_millis);
@@ -194,7 +213,10 @@ pub unsafe extern "C" fn ovr_Detect(timeout_ms: i32) -> DetectResult {
             }
             thread::sleep(left.map_or(DETECT_PAUSE, |left| left.min(DETECT_PAUSE)));
         }
-    })
+    });
+    // Behind `guard`, because an error is an ordinary answer here.
+    crate::changed!("ovr_Detect", "limit {timeout_ms} ms, {answer:?}");
+    answer
 }
 
 /// Asks OpenXR once whether there is a headset. An error means that no runtime answers.

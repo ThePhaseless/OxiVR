@@ -59,6 +59,8 @@ pub enum Command {
     Show(String),
     /// Stores the OpenXR runtime of this game, or of all without a key. `None`: the one of Windows.
     Choose(Option<String>, Option<PathBuf>),
+    /// Switches the debug mode of all games on or off.
+    Debug(bool),
     /// The game whose cover fills the window.
     Open(Option<String>),
     /// A start has come further, or a question about the headset has ended.
@@ -187,6 +189,8 @@ pub struct View {
     pub moving: Move,
     /// The page does not open by itself.
     pub is_move_settled: bool,
+    /// The debug mode is on.
+    pub debug: bool,
     /// This view is the first one after an `Add`.
     pub answered: bool,
     /// What the player must know, each only once.
@@ -406,6 +410,7 @@ impl Worker {
                     self.errors.push(text.to_owned());
                 }
             }
+            Command::Debug(is_on) => _ = self.change(|player| player.debug = is_on),
             Command::Open(key) => self.open = key.map(|key| (key, None)),
             // The next pass looks.
             Command::Look | Command::Quit => {}
@@ -1007,6 +1012,7 @@ impl Worker {
             moving: self.moving.clone(),
             // The page must not open again and again while nobody can store the answer.
             is_move_settled: self.player.move_settled || self.broken,
+            debug: self.player.debug,
             ..View::default()
         };
         let must_send = take(&mut self.must_send) | self.answered | !self.errors.is_empty();

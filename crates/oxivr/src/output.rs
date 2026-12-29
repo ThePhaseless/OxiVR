@@ -19,12 +19,13 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::core::{BOOL, Interface};
 
+use crate::changed;
 use crate::compose::{Compositor, depth_view};
 use crate::d3d11::{Mirror, create};
 use crate::guard::{OvrError, Result};
 use crate::session::{Link, Session};
 use crate::shared::{Bring, Share};
-use crate::xr::{Xr, check, enumerate};
+use crate::xr::{Xr, call, enumerate};
 
 /// The picture is linear light, so a format must be sRGB or float.
 const FORMATS: [u32; 3] = [
@@ -170,10 +171,9 @@ impl Outputs {
                     next: ptr::null(),
                 };
                 let mut index = 0;
-                let result = unsafe {
+                session.watch(call("xrAcquireSwapchainImage", || unsafe {
                     (functions.acquire_swapchain_image)(output.handle, &info, &mut index)
-                };
-                session.watch(check("xrAcquireSwapchainImage", result))?;
+                }))?;
                 *output.acquired.insert(Acquired {
                     index,
                     waited: false,
@@ -229,6 +229,11 @@ impl Outputs {
             Some(output) => Ok(output),
             None => {
                 let new = Output::new(&session.xr, link, self.format, size)?;
+                changed!(
+                    format!("swapchain of eye {eye}"),
+                    "{size:?}, DXGI format {}",
+                    self.format,
+                );
                 Ok(current.insert(new))
             }
         }
@@ -243,9 +248,9 @@ impl Outputs {
             ty: sys::SwapchainImageReleaseInfo::TYPE,
             next: ptr::null(),
         };
-        let result =
-            unsafe { (session.xr.functions.release_swapchain_image)(output.handle, &info) };
-        session.watch(check("xrReleaseSwapchainImage", result))?;
+        session.watch(call("xrReleaseSwapchainImage", || unsafe {
+            (session.xr.functions.release_swapchain_image)(output.handle, &info)
+        }))?;
         output.acquired = None;
         Ok(())
     }
@@ -267,7 +272,7 @@ impl Output {
             mip_count: 1,
         };
         let mut handle = sys::Swapchain::NULL;
-        check("xrCreateSwapchain", unsafe {
+        call("xrCreateSwapchain", || unsafe {
             (xr.functions.create_swapchain)(link.session, &info, &mut handle)
         })?;
         let images = render_targets(xr, &link.device, handle, format)
@@ -283,9 +288,10 @@ impl Output {
 }
 
 fn destroy(xr: &Xr, handle: sys::Swapchain) {
-    let result = unsafe { (xr.functions.destroy_swapchain)(handle) };
     // The error is in the log; the handle is gone in any case.
-    let _ = check("xrDestroySwapchain", result);
+    let _ = call("xrDestroySwapchain", || unsafe {
+        (xr.functions.destroy_swapchain)(handle)
+    });
 }
 
 fn render_targets(
@@ -336,8 +342,9 @@ fn wait(session: &Session, handle: sys::Swapchain) -> Result<()> {
         next: ptr::null(),
         timeout: sys::Duration::from_nanos(STALL_LIMIT.as_nanos() as i64),
     };
-    let result = unsafe { (session.xr.functions.wait_swapchain_image)(handle, &info) };
-    session.watch(check("xrWaitSwapchainImage", result))?;
+    let result = session.watch(call("xrWaitSwapchainImage", || unsafe {
+        (session.xr.functions.wait_swapchain_image)(handle, &info)
+    }))?;
     match image_wait(result.into_raw()) {
         ImageWait::Ready => Ok(()),
         ImageWait::Stalled => {

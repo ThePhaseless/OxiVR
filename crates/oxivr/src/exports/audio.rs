@@ -56,12 +56,8 @@ fn device(flow: EDataFlow) -> Result<Device> {
 
     static LOGGED: [Once; 2] = [const { Once::new() }; 2];
     LOGGED[usize::from(flow == eCapture)].call_once(|| {
-        let text = format!(
-            "{}: {}, {:?}",
-            direction(flow),
-            device.name.display(),
-            device.guid
-        );
+        // Without its name, which can hold the one of a person.
+        let text = format!("{}: {:?}", direction(flow), device.guid);
         log::write(LOG_INFO, &text);
     });
     Ok(device)

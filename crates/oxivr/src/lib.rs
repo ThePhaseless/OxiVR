@@ -1,6 +1,7 @@
 pub mod compose;
 pub mod d3d11;
 pub mod d3d12;
+pub mod debug;
 pub mod exports;
 pub mod frame_loop;
 pub mod guard;

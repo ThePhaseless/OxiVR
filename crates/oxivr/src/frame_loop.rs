@@ -217,6 +217,8 @@ pub unsafe fn end(
     // Like in the original, only after the mistakes of the game.
     session.alive()?;
     need_queue(session, &frame)?;
+    crate::changed!("view scale", "{view_scale:.4?}");
+    crate::changed!("frame", "in the OpenXR session: {}", time.in_session);
 
     // Without a session the picture is dropped and its commit stays for the next frame.
     if time.in_session {
@@ -332,6 +334,18 @@ impl Frame {
                 depth,
             });
         }
+        crate::changed!(
+            "layers",
+            "{:.4?}",
+            frame
+                .layers
+                .iter()
+                .map(|placed| Placed {
+                    layer: placed.layer.without_poses(),
+                    ..*placed
+                })
+                .collect::<Vec<_>>()
+        );
         Ok(frame)
     }
 
@@ -436,6 +450,13 @@ fn show(
     let mut acquire = |eye| {
         let view = compose::output_view(layers, eye, &eyes);
         let draws = compose::draws(layers, eye, &view, &eyes);
+        crate::changed!(
+            format!("picture of eye {eye}"),
+            "{:?}, {:.4?}, {} draws",
+            view.size,
+            view.fov,
+            draws.len()
+        );
         let needs_depth = compose::depth_test(layers) && draws.len() >= 2;
         let image = outputs.acquire(session, link, eye, view.size, needs_depth)?;
         Ok((view, draws, image, frame.sources(eye)))
@@ -467,6 +488,11 @@ fn show(
         if let Some(mirror) = &mirror {
             painter.clear(&mirror.target(Recti::default()));
             for (eye, part, view) in compose::mirror_views(mirror.size, mirror.options, &eyes) {
+                crate::changed!(
+                    format!("mirror of eye {eye}"),
+                    "{part:?} shows {:.4?}",
+                    view.fov
+                );
                 let draws = compose::draws(layers, eye, &view, &eyes);
                 painter.draw(&mirror.target(part), &view, &draws, &pictures[eye].3);
             }

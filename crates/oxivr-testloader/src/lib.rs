@@ -88,6 +88,7 @@ wrappers! {
     xrLocateSpace,
     xrLocateViews,
     xrStringToPath,
+    xrPathToString,
     xrCreateActionSet,
     xrCreateAction,
     xrSuggestInteractionProfileBindings,
@@ -98,6 +99,7 @@ wrappers! {
     xrGetActionStateFloat,
     xrGetActionStateVector2f,
     xrGetActionStatePose,
+    xrGetCurrentInteractionProfile,
     xrApplyHapticFeedback,
     xrStopHapticFeedback,
     xrEnumerateSwapchainFormats,
@@ -111,11 +113,12 @@ wrappers! {
 }
 
 /// These work on after the loss of a session, because they belong to the instance.
-const OF_THE_INSTANCE: [&str; 13] = [
+const OF_THE_INSTANCE: [&str; 14] = [
     "xrCreateInstance",
     "xrGetSystem",
     "xrPollEvent",
     "xrStringToPath",
+    "xrPathToString",
     "xrConvertTimeToWin32PerformanceCounterKHR",
     "xrConvertWin32PerformanceCounterToTimeKHR",
     "xrGetD3D11GraphicsRequirementsKHR",

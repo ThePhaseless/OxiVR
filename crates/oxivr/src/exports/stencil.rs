@@ -30,6 +30,7 @@ unsafe fn fov_stencil<T>(
         return Err(invalid_parameter("the description of a stencil is NULL"));
     }
     let desc = read(desc);
+    crate::changed!(format!("stencil of eye {}", desc.eye), "{desc:.4?}");
     if !matches!(desc.eye, 0 | 1) {
         return Err(invalid_parameter("a stencil is for eye 0 or 1"));
     }

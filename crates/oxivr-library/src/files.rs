@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use oxivr_core::log::DEBUG_LOG;
 use serde_json::{Map, Value, json};
 
 use crate::games::Game;
@@ -96,6 +97,8 @@ pub struct Player {
     pub runtimes: BTreeMap<String, Option<PathBuf>>,
     /// The player has answered the offer to move from Revive.
     pub move_settled: bool,
+    /// The debug mode for all games.
+    pub debug: bool,
 }
 
 impl Player {
@@ -133,12 +136,17 @@ impl Player {
                 None => false,
                 Some(settled) => settled.as_bool()?,
             };
+            let debug = match file.get("debug") {
+                None => false,
+                Some(debug) => debug.as_bool()?,
+            };
             Some(Self {
                 names,
                 added,
                 runtime,
                 runtimes,
                 move_settled,
+                debug,
             })
         })
     }
@@ -163,6 +171,7 @@ impl Player {
             "runtime": text(&self.runtime),
             "runtimes": runtimes,
             "move_settled": self.move_settled,
+            "debug": self.debug,
         });
         save(folder, PLAYER_FILE, &file)
     }
@@ -296,13 +305,22 @@ pub fn program_of(log: &str) -> Option<&str> {
 /// How many logs of single processes stay.
 const KEPT_LOGS: usize = 50;
 
-/// The logs to delete: all of single processes but the newest. `logs` are names with their times,
-/// in any order.
+/// The logs to delete: all of single processes but the newest, and the logs of the debug mode without
+/// a log beside them. `logs` are names with their times, in any order.
 pub fn old_logs(mut logs: Vec<(String, SystemTime)>) -> Vec<String> {
+    let beside = |name: &str| Some(format!("{}.log", name.strip_suffix(DEBUG_LOG)?));
+    let debug = logs
+        .iter()
+        .filter_map(|(name, _)| Some((name.clone(), beside(name)?)));
+    let mut debug: Vec<_> = debug.collect();
     logs.retain(|(name, _)| program_of(name).is_some());
     logs.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
-    let old = logs.into_iter().skip(KEPT_LOGS);
-    old.map(|(name, _)| name).collect()
+    let old = logs.split_off(logs.len().min(KEPT_LOGS));
+    debug.retain(|(_, log)| program_of(log).is_some() && logs.iter().all(|kept| kept.0 != *log));
+    old.into_iter()
+        .map(|(name, _)| name)
+        .chain(debug.into_iter().map(|(name, _)| name))
+        .collect()
 }
 
 /// How much of a log is ever read. A game may write a log of any size.
@@ -448,6 +466,7 @@ mod tests {
                 ("oxivr.game.a".to_owned(), Some("b.json".into())),
             ]),
             move_settled: true,
+            debug: true,
         };
         player.save(&folder).unwrap();
         assert_eq!(Player::load(&folder), Ok(player));
@@ -498,6 +517,7 @@ mod tests {
             r#"{"runtimes":[]}"#,
             r#"{"runtimes":{"a":1}}"#,
             r#"{"move_settled":1}"#,
+            r#"{"debug":1}"#,
             r#"{"names":{"a":"b"#,
         ] {
             folder.write(PLAYER_FILE, text);
@@ -559,6 +579,7 @@ mod tests {
             "a-.log",
             "-1.log",
             "a-1.txt",
+            "a-1.debug.log",
         ] {
             assert_eq!(program_of(name), None, "{name}");
         }
@@ -579,7 +600,20 @@ mod tests {
         for name in [SYNC_LOG, HEADSET_LOG, "game.log", "game-x.log", "notes.txt"] {
             logs.push((name.to_owned(), at(0)));
         }
-        assert_eq!(old_logs(logs), ["game-2.log", "game-1.log"]);
+        // Those of the debug mode go with the log beside them, and do not count.
+        for name in ["game-1", "game-2", "game-3", "game-52", "game-99", "notes"] {
+            logs.push((format!("{name}.debug.log"), at(99)));
+        }
+        assert_eq!(
+            old_logs(logs),
+            [
+                "game-2.log",
+                "game-1.log",
+                "game-1.debug.log",
+                "game-2.debug.log",
+                "game-99.debug.log",
+            ]
+        );
     }
 
     #[test]

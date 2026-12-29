@@ -85,7 +85,9 @@ The headset icon in the title bar says whether the headset is connected. Plain m
 
 ### Logs
 
-Every program that is started has its own log. OxiVR keeps the 50 newest and deletes the older ones. The questions about the headset share one file, `oxivr-headset.log`, which each question writes anew. The window's log records the answer only when it changes.
+Every program that is started has its own log. OxiVR keeps the 50 newest and deletes the older ones. The questions about the headset share one file, `oxivr-headset.log`, which each question writes anew. The window's log records the answer only when it changes. In no log does the path of the user folder appear, nor does OxiVR write the names of sound devices there, because both can hold a person's name.
+
+The debug mode is off by default, and the player switches it on in the window for all games. The library then also writes down what the game and the OpenXR runtime were asked and answered, and how long each call took. It covers only the library, not the performance of the game or the load of the computer. These lines go into a file of their own beside the game's normal log, and a thread of its own writes them, so the game never waits for the disk because of them. Nothing leaves the computer.
 
 ### SteamVR library
 

@@ -127,14 +127,12 @@ unsafe fn number(
     chain: SwapChain,
     out: *mut i32,
     get: impl FnOnce(&Chain) -> usize,
-) -> OvrResult {
-    guard_result(|| {
-        // SAFETY: the caller vouches for it.
-        let out = unsafe { out.as_mut() }.ok_or_else(null_output)?;
-        *out = 0;
-        *out = with_chain(session, chain, |chain| Ok(get(chain)))? as i32;
-        Ok(SUCCESS)
-    })
+) -> Result<OvrResult> {
+    // SAFETY: the caller vouches for it.
+    let out = unsafe { out.as_mut() }.ok_or_else(null_output)?;
+    *out = 0;
+    *out = with_chain(session, chain, |chain| Ok(get(chain)))? as i32;
+    Ok(SUCCESS)
 }
 
 const _: FnGetTextureSwapChainLength = ovr_GetTextureSwapChainLength;
@@ -144,7 +142,8 @@ pub unsafe extern "C" fn ovr_GetTextureSwapChainLength(
     chain: SwapChain,
     length: *mut i32,
 ) -> OvrResult {
-    unsafe { number(session, chain, length, |chain| chain.ring.len) }
+    // SAFETY: see the contract in `exports`.
+    guard_result(|| unsafe { number(session, chain, length, |chain| chain.ring.len) })
 }
 
 const _: FnGetTextureSwapChainCurrentIndex = ovr_GetTextureSwapChainCurrentIndex;
@@ -154,7 +153,8 @@ pub unsafe extern "C" fn ovr_GetTextureSwapChainCurrentIndex(
     chain: SwapChain,
     index: *mut i32,
 ) -> OvrResult {
-    unsafe { number(session, chain, index, |chain| chain.ring.current) }
+    // SAFETY: see the contract in `exports`.
+    guard_result(|| unsafe { number(session, chain, index, |chain| chain.ring.current) })
 }
 
 const _: FnGetTextureSwapChainDesc = ovr_GetTextureSwapChainDesc;

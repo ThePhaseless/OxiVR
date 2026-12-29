@@ -70,6 +70,10 @@ pub fn stage_event(job: &str, stage: Stage) -> String {
 /// when it knows the library.
 pub const RUNTIME_LIBRARY: &str = "OXIVR_RUNTIME_LIBRARY";
 
+/// The variable that switches the debug mode of the library on (`1`). The launcher sets it for the
+/// game or removes it.
+pub const DEBUG: &str = "OXIVR_DEBUG";
+
 /// Does this program belong to the game in this folder? Two spellings of one path are equal.
 pub fn in_folder(exe: &Path, folder: &Path) -> bool {
     resolve(exe).starts_with(resolve(folder))

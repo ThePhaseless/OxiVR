@@ -7,6 +7,7 @@ use oxivr_core::abi::{self, *};
 use oxivr_core::controls::state_size;
 use oxivr_core::haptics;
 
+use crate::debug;
 use crate::guard::{OvrError, Result, guard, guard_result};
 use crate::input::{Controllers, controllers};
 use crate::session::{self, find, need_runtime, requested_minor};
@@ -56,6 +57,9 @@ pub unsafe extern "C" fn ovr_GetInputState(
         );
         write(&filled);
         let (result, _) = answer?;
+        if debug::is_on() {
+            note_state(controller, result, &filled);
+        }
         if result < 0 {
             return Err(OvrError::new(
                 result,
@@ -64,6 +68,31 @@ pub unsafe extern "C" fn ovr_GetInputState(
         }
         Ok(result)
     })
+}
+
+/// What `ovr_GetInputState` gave, for the debug mode.
+fn note_state(controller: i32, result: OvrResult, state: &InputState) {
+    let name = format!("ovr_GetInputState {controller:#x}");
+    crate::changed!(
+        name,
+        "result {result}, type {:#x}, buttons {:#x}, touches {:#x}",
+        state.controller_type,
+        state.buttons,
+        state.touches
+    );
+    if result < 0 {
+        return;
+    }
+    for (hand, side) in ["left", "right"].into_iter().enumerate() {
+        for (what, number) in [
+            ("index_trigger", state.index_trigger[hand]),
+            ("hand_trigger", state.hand_trigger[hand]),
+            ("thumbstick x", state.thumbstick[hand].x),
+            ("thumbstick y", state.thumbstick[hand].y),
+        ] {
+            debug::value(format!("{name} {side} {what}"), number);
+        }
+    }
 }
 
 const _: FnSetControllerVibration = ovr_SetControllerVibration;
@@ -76,6 +105,12 @@ pub unsafe extern "C" fn ovr_SetControllerVibration(
 ) -> OvrResult {
     guard_result(|| {
         let session = find(session)?;
+        if debug::is_on() {
+            // Numbers, because a game may call this in every frame.
+            let name = format!("ovr_SetControllerVibration {controller:#x}");
+            debug::value(format!("{name} frequency"), frequency);
+            debug::value(format!("{name} amplitude"), amplitude);
+        }
         let asked = controller as u32;
         if asked & CONTROLLER_TOUCH == CONTROLLER_TOUCH {
             return Err(invalid_parameter(
@@ -145,14 +180,24 @@ pub unsafe extern "C" fn ovr_SubmitControllerVibration(
                 "ovr_SubmitControllerVibration: more than 256 samples",
             ));
         }
+        let count = buffer.count.max(0) as usize;
+        // SAFETY: the game vouches for the count, and each sample is one byte.
+        let samples: &[u8] = unsafe { slice::from_raw_parts(buffer.samples.cast(), count) };
+        if debug::is_on() {
+            let name = |what| format!("ovr_SubmitControllerVibration {controller:#x} {what}");
+            debug::value(name("samples"), count as f32);
+            for strength in [samples.iter().min(), samples.iter().max()]
+                .into_iter()
+                .flatten()
+            {
+                debug::value(name("strength"), f32::from(*strength));
+            }
+        }
         need_runtime()?;
         with_haptics(&session, hand, |controllers| {
-            if buffer.count <= 0 {
+            if samples.is_empty() {
                 return SUCCESS_DEVICE_UNAVAILABLE;
             }
-            // SAFETY: the game vouches for the count, and each sample is one byte.
-            let samples =
-                unsafe { slice::from_raw_parts(buffer.samples.cast(), buffer.count as usize) };
             if controllers.hands[hand].submit(samples, now()) {
                 SUCCESS
             } else {

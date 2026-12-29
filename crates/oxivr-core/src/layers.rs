@@ -24,6 +24,20 @@ pub struct Layer {
     pub pose_replaced: bool,
 }
 
+impl Layer {
+    /// For a text that changes only with the setup of the game, because a pose changes in every
+    /// frame.
+    pub fn without_poses(mut self) -> Self {
+        match &mut self.shape {
+            Shape::Eye { pose, .. } | Shape::Matrix { pose, .. } => *pose = [Posef::IDENTITY; 2],
+            Shape::Quad { pose, .. } | Shape::Cylinder { pose, .. } => *pose = Posef::IDENTITY,
+            Shape::Cube { orientation } => *orientation = Quatf::IDENTITY,
+            Shape::Direct { .. } => {}
+        }
+        self
+    }
+}
+
 /// Where a layer is and which part of its texture it shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
@@ -374,6 +388,23 @@ mod tests {
             projection: TimewarpProjectionDesc::default(),
             octilinear: None,
         }
+    }
+
+    #[test]
+    fn a_layer_without_its_poses() {
+        let of = |body: EyeFovBody| {
+            let bytes = layer(LAYER_EYE_FOV, 0, body, 64);
+            item(&bytes, 64).unwrap().unwrap()
+        };
+        let first = of(eye_fov());
+        let mut body = eye_fov();
+        body.render_pose[1].position.x = 9.0;
+        let moved = of(body);
+        assert_ne!(first, moved);
+        assert_eq!(first.without_poses(), moved.without_poses());
+
+        body.viewport[1].size.w = 31;
+        assert_ne!(first.without_poses(), of(body).without_poses());
     }
 
     fn multires(layout: i32) -> MultiresBody {

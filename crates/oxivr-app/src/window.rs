@@ -203,6 +203,8 @@ pub enum Message {
     Chosen(Result<Option<PathBuf>, String>),
     Band,
     CloseError,
+    /// Switches the debug mode on or off.
+    Debug(bool),
     Logs,
     Copy,
     /// Opens the page of the move.
@@ -615,6 +617,7 @@ impl Component for Window {
                     self.closed_errors += 1;
                 }
             }
+            Message::Debug(is_on) => self.send(Command::Debug(is_on)),
             Message::Logs => self.open_logs(),
             Message::Copy => self.copy_log(),
             Message::MovePage => {
@@ -1436,12 +1439,19 @@ impl Window {
             let icon = named_glyph(icons::WARNING, self.text(warning), 14.0, colours.warning);
             parts.push(icon.into());
         }
+        let debug = view.debug.then_some(Label::DebugOn);
+        if let Some(debug) = debug {
+            let icon = named_glyph(icons::BUG, self.text(debug), 14.0, colours.accent);
+            parts.push(icon.into());
+        }
         parts.push(glyph(icons::CHEVRON, 12.0).into());
 
-        let state = warning.or(headset).map(|label| self.text(label));
-        let full_name = match state {
-            Some(state) => format!("{name}, {state}"),
-            None => name,
+        let states = [warning.or(headset), debug].into_iter().flatten();
+        let states: Vec<&str> = states.map(|label| self.text(label)).collect();
+        let state = states.join(", ");
+        let full_name = match states.is_empty() {
+            true => name,
+            false => format!("{name}, {state}"),
         };
         let button = Button::new()
             .element_ref(&self.common_list)
@@ -1459,13 +1469,13 @@ impl Window {
                     .children(parts),
             )
             .flyout_with(self.common_flyout(view, context));
-        match state {
-            Some(state) => button.tooltip(state),
-            None => button,
+        match states.is_empty() {
+            true => button,
+            false => button.tooltip(state),
         }
     }
 
-    /// The common runtime, Meta's software, the move and the logs.
+    /// The common runtime, Meta's software, the move, the debug mode and the logs.
     fn common_flyout(&self, view: &worker::View, context: &mut ViewContext<Self>) -> Flyout {
         let line = || {
             Border::new()
@@ -1501,7 +1511,7 @@ impl Window {
             .background(Color::transparent())
             .content(in_row(name, icon.into()))
             .tooltip(meta);
-        let button = |id, name: &str, icon, message| {
+        let button = |id, name: &str, right: View, message| {
             Button::new()
                 .style(ButtonStyle::Subtle)
                 .height(36.0)
@@ -1511,13 +1521,41 @@ impl Window {
                 .automation_id(id)
                 .automation_name(name)
                 .on_click(context.message(message))
-                .content(in_row(text(name), glyph(icon, 16.0).into()))
+                .content(in_row(text(name), right))
         };
-        let logs = button("logs", self.text(Label::Log), icons::LOG, Message::Logs);
+        let icon = |icon| glyph(icon, 16.0);
+        let bug: View = match view.debug {
+            true => StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children([icons::CHECK, icons::BUG].map(|part| {
+                    let part: View = icon(part).foreground(self.colours.accent).into();
+                    part
+                }))
+                .into(),
+            false => icon(icons::BUG).into(),
+        };
+        let debug = button(
+            "debug",
+            self.text(Label::DebugMode),
+            bug,
+            Message::Debug(!view.debug),
+        )
+        .automation_name(self.text(match view.debug {
+            true => Label::DebugOn,
+            false => Label::DebugMode,
+        }));
+        let logs = icon(icons::LOG).into();
+        let logs = button("logs", self.text(Label::Log), logs, Message::Logs);
         let old = view.old.as_ref().filter(|_| self.open.is_none());
         let to_move = old.map(|old| {
             let name = move_title(&old.name, self.language);
-            button("move-row", &name, icons::IMPORT, Message::MovePage)
+            button(
+                "move-row",
+                &name,
+                icon(icons::IMPORT).into(),
+                Message::MovePage,
+            )
         });
         let runtimes = self.runtime_list(view.common.as_deref(), 212.0, &List::Common, context);
         let mut parts = vec![
@@ -1527,6 +1565,7 @@ impl Window {
             keyed("line below", line()),
         ];
         parts.extend(to_move.map(|row| keyed("move", row)));
+        parts.push(keyed("debug", debug));
         parts.push(keyed("logs", logs));
         flyout(212.0, StackPanel::new().keyed_children(parts))
             .placement(FlyoutPlacement::BottomEdgeAlignedRight)

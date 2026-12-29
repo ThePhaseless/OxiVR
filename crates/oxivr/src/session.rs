@@ -24,6 +24,8 @@
 //!     `vulkan` and `LIVE`: field access. `memory` is locked only after `xrLocateSpace` has
 //!     returned.
 //!
+//! The locks of `log` and `debug` are below all of these.
+//!
 //! `xrGetSystem` is called with `RUNTIME` or the read lock of `link` and no lock below them, so the
 //! instance cannot go away.
 //!
@@ -78,9 +80,10 @@ use crate::shared::{GameDevice, Share};
 use crate::swap::{reached, runtime_call};
 use crate::vulkan;
 use crate::xr::{
-    Luid, Xr, check, enumerate, instance_lost, now, pose_from_xr, pose_to_xr, set_instance_lost,
+    Luid, Xr, call, enumerate, instance_lost, now, pose_from_xr, pose_to_xr, set_instance_lost,
     vector_from_xr,
 };
+use crate::{changed, debug};
 
 /// LibOVR's default eye height in metres, for a runtime that does not know the floor.
 const DEFAULT_EYE_HEIGHT: f32 = 1.675;
@@ -583,7 +586,7 @@ impl Session {
         let mut session = sys::Session::NULL;
         let _poll = self.poll_lock.lock().unwrap();
         let _mark = runtime_call();
-        let result = check("xrCreateSession", unsafe {
+        let result = call("xrCreateSession", || unsafe {
             (self.xr.functions.create_session)(self.xr.instance, &info, &mut session)
         });
         self.watch(result)?;
@@ -599,7 +602,7 @@ impl Session {
             primary_view_configuration_type: crate::xr::VIEWS,
         };
         let _poll = self.poll_lock.lock().unwrap();
-        let result = check("xrBeginSession", unsafe {
+        let result = call("xrBeginSession", || unsafe {
             (self.xr.functions.begin_session)(session, &info)
         });
         self.watch(result)?;
@@ -612,11 +615,11 @@ impl Session {
     pub fn end_session(&self, session: sys::Session) -> Result<()> {
         self.frames.lock().unwrap().detach();
         let _poll = self.poll_lock.lock().unwrap();
-        let result = check("xrEndSession", unsafe {
+        let result = call("xrEndSession", || unsafe {
             (self.xr.functions.end_session)(session)
         });
         self.tracker().ended();
-        self.watch(result)
+        self.watch(result).map(drop)
     }
 
     /// Destroys the OpenXR session, if there is one, with its spaces and swapchains.
@@ -629,9 +632,10 @@ impl Session {
         let _poll = self.poll_lock.lock().unwrap();
         // The link goes away at the end of this block, so the device outlives the session.
         if let Some(link) = link.take() {
-            let result = unsafe { (self.xr.functions.destroy_session)(link.session) };
             // The error is in the log; the handle is gone in any case.
-            let _ = check("xrDestroySession", result);
+            let _ = call("xrDestroySession", || unsafe {
+                (self.xr.functions.destroy_session)(link.session)
+            });
             self.tracker().replace_session(0);
             self.controllers.lock().unwrap().state.release_hands();
         }
@@ -658,6 +662,7 @@ impl Session {
             stage_space: sys::Space::NULL,
             hand_spaces: [sys::Space::NULL; 2],
         });
+        changed!("OpenXR session", "on our own device: {}", new.own);
         let result = self.watch(self.make_spaces(new));
         if result.is_err() {
             self.close_link(link);
@@ -679,6 +684,7 @@ impl Session {
                 )
             },
         )?;
+        changed!("reference spaces", "{known:?}");
         let create = |kind| self.reference_space(link.session, kind, Posef::IDENTITY);
         link.view_space = create(sys::ReferenceSpaceType::VIEW)?;
         if known.contains(&sys::ReferenceSpaceType::STAGE) {
@@ -705,16 +711,17 @@ impl Session {
             pose_in_reference_space: pose_to_xr(pose),
         };
         let mut space = sys::Space::NULL;
-        check("xrCreateReferenceSpace", unsafe {
+        call("xrCreateReferenceSpace", || unsafe {
             (self.xr.functions.create_reference_space)(session, &info, &mut space)
         })?;
         Ok(space)
     }
 
     fn destroy_space(&self, space: sys::Space) {
-        let result = unsafe { (self.xr.functions.destroy_space)(space) };
         // The error is in the log; the handle is not used any more in any case.
-        let _ = check("xrDestroySpace", result);
+        let _ = call("xrDestroySpace", || unsafe {
+            (self.xr.functions.destroy_space)(space)
+        });
     }
 
     /// New spaces for both origins. None is left behind on an error.
@@ -741,6 +748,12 @@ impl Session {
         self.destroy_space(mem::replace(&mut link.eye_level_space, spaces[EYE]));
         self.destroy_space(mem::replace(&mut link.floor_space, spaces[FLOOR]));
         let old = mem::replace(&mut *self.origins.lock().unwrap(), new);
+        changed!(
+            "tracking origins",
+            "app {:.4?}, floor base {:.4?}",
+            new.app,
+            new.floor_base,
+        );
 
         let has_stage = link.stage_space != sys::Space::NULL;
         let current = self.current_origin();
@@ -853,15 +866,15 @@ impl Session {
         }
         let time = self.xr_time(now())?;
         let mut size = sys::Extent2Df::default();
-        let result = unsafe {
+        let result = call("xrGetReferenceSpaceBoundsRect", || unsafe {
             (self.xr.functions.get_reference_space_bounds_rect)(
                 link.session,
                 sys::ReferenceSpaceType::STAGE,
                 &mut size,
             )
-        };
-        self.watch(check("xrGetReferenceSpaceBoundsRect", result))
-            .ok()?;
+        });
+        let result = self.watch(result).ok()?;
+        changed!("play area", "{size:.4?}");
         let has_area = result != sys::Result::SPACE_BOUNDS_UNAVAILABLE
             && size.width > 0.0
             && size.height > 0.0;
@@ -1095,11 +1108,12 @@ impl Session {
                 next: ptr::null(),
                 varying: [0; 4000],
             };
-            let result = unsafe { (self.xr.functions.poll_event)(self.xr.instance, &mut event) };
-            if self.watch(check("xrPollEvent", result)).is_err()
-                || result == sys::Result::EVENT_UNAVAILABLE
-            {
-                return;
+            let result = call("xrPollEvent", || unsafe {
+                (self.xr.functions.poll_event)(self.xr.instance, &mut event)
+            });
+            match self.watch(result) {
+                Err(_) | Ok(sys::Result::EVENT_UNAVAILABLE) => return,
+                Ok(_) => {}
             }
             match event.ty {
                 sys::StructureType::EVENT_DATA_SESSION_STATE_CHANGED => {
@@ -1146,7 +1160,20 @@ impl Session {
                     set_instance_lost();
                     self.lose();
                 }
-                _ => {}
+                sys::StructureType::EVENT_DATA_INTERACTION_PROFILE_CHANGED if debug::is_on() => {
+                    // SAFETY: the type says which struct the runtime wrote into the buffer.
+                    let event = unsafe {
+                        (&raw const event)
+                            .cast::<sys::EventDataInteractionProfileChanged>()
+                            .read()
+                    };
+                    // `poll_lock` keeps the current session alive.
+                    if self.tracker().is_current(event.session.into_raw()) {
+                        let [left, right] = self.input.profiles(&self.xr, event.session);
+                        changed!("interaction profile", "left {left}, right {right}");
+                    }
+                }
+                _ => changed!("xrPollEvent", "{:?}", event.ty),
             }
             if had_focus && !self.tracker().has_focus() {
                 self.controllers.lock().unwrap().focus_lost();
@@ -1240,7 +1267,7 @@ impl Session {
             location_flags: sys::SpaceLocationFlags::EMPTY,
             pose: sys::Posef::IDENTITY,
         };
-        let result = check("xrLocateSpace", unsafe {
+        let result = call("xrLocateSpace", || unsafe {
             (self.xr.functions.locate_space)(space, base, time, &mut location)
         });
         if self.watch(result).is_err() {

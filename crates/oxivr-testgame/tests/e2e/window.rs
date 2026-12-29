@@ -1570,6 +1570,54 @@ fn closes_with_an_open_list() {
 
 #[test]
 #[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
+fn debug_mode() {
+    const ON: &str = "Debug mode is on";
+    let sandbox = Sandbox::new("window-debug-mode");
+    let runtime = sandbox.empty_runtime("One");
+    sandbox.default_runtime(&runtime);
+    let wait_for_row = |app: &App, name: &str| {
+        wait_for("the row of the debug mode", &name.to_owned(), || {
+            let row = app.first(&[By::Id("debug")]);
+            row.map(|row| row.name()).unwrap_or_default()
+        });
+    };
+    let wait_for_choice = |is_on: bool| {
+        wait_for("the stored debug mode", &json!(is_on), || {
+            sandbox.player()["debug"].take()
+        });
+    };
+    let close_list = |app: &App| {
+        app.frame.press(VK_ESCAPE);
+        app.wait_until_gone("debug");
+    };
+
+    let app = App::open(&sandbox);
+    app.wait_for_runtime("One");
+    app.press("runtime");
+    wait_for_row(&app, "Debug mode");
+    app.press("debug");
+    // The list stays open.
+    wait_for_row(&app, ON);
+    wait_for_choice(true);
+    app.picture("debug-light");
+    close_list(&app);
+    app.wait_for_runtime(&format!("One, {ON}"));
+    app.close();
+
+    let app = App::open(&sandbox);
+    app.wait_for_runtime(&format!("One, {ON}"));
+    app.press("runtime");
+    wait_for_row(&app, ON);
+    app.press("debug");
+    wait_for_row(&app, "Debug mode");
+    wait_for_choice(false);
+    close_list(&app);
+    app.wait_for_runtime("One");
+    app.close();
+}
+
+#[test]
+#[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
 fn old_logs() {
     let sandbox = Sandbox::new("window-old-logs");
     let logs = sandbox.own_file("logs");
@@ -1589,6 +1637,10 @@ fn old_logs() {
         let others = ["oxivr-sync.log", "oxivr-headset.log", "notes.log"];
         others.iter().for_each(|name| make(name, 0));
         (0..60).for_each(|n| make(&format!("Game-{n:02}.log"), n % 60));
+        // Those of the debug mode go with the log beside them.
+        let [old, new] = ["Game-05.debug.log", "Game-30.debug.log"];
+        make(old, 5);
+        make(new, 30);
         // Windows does not delete a file that a game still writes.
         let in_use = File::open(logs.join("Game-00.log")).unwrap();
         run();
@@ -1599,6 +1651,8 @@ fn old_logs() {
         assert!((1..10).all(|n| !has(n)), "{way}: {left:?}");
         // The programs of this run have a log of their own.
         assert!((15..60).all(has), "{way}: {left:?}");
+        let stays = |name: &str| left.iter().any(|log| log == name);
+        assert!(!stays(old) && stays(new), "{way}: {left:?}");
         drop(in_use);
     }
 }

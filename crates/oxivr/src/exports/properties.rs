@@ -2,6 +2,7 @@
 #![cfg(windows)]
 
 use std::ffi::{CStr, c_char};
+use std::fmt::Debug;
 use std::slice;
 use std::sync::{Mutex, MutexGuard};
 
@@ -40,34 +41,44 @@ unsafe fn read_name<'a>(name: *const c_char) -> Result<&'a str> {
 /// # Safety
 ///
 /// See the contract in `exports`.
-unsafe fn get<T>(name: *const c_char, read: impl FnOnce(&str) -> Answer<T>) -> Result<Option<T>> {
+unsafe fn get<T: Debug>(
+    name: *const c_char,
+    read: impl FnOnce(&str) -> Answer<T>,
+) -> Result<Option<T>> {
     // Like the original, without an error.
     if name.is_null() {
         return Ok(None);
     }
     // SAFETY: the caller vouches for it.
     let name = unsafe { read_name(name) }?;
-    match read(name) {
-        Answer::Value(value) => Ok(Some(value)),
-        Answer::Default => Ok(None),
-        Answer::Unknown => Err(unknown(name)),
-    }
+    let value = match read(name) {
+        Answer::Value(value) => Some(value),
+        Answer::Default => None,
+        Answer::Unknown => return Err(unknown(name)),
+    };
+    crate::changed!(format!("property {name} read"), "{value:?}");
+    Ok(value)
 }
 
+/// `value` is only for the debug mode.
+///
 /// # Safety
 ///
 /// See the contract in `exports`.
 unsafe fn set(
     name: *const c_char,
+    value: &dyn Debug,
     write: impl FnOnce(&mut Properties, &str) -> bool,
 ) -> Result<Bool> {
     // SAFETY: the caller vouches for it.
     let name = unsafe { read_name(name) }?;
-    if write(&mut properties(), name) {
-        Ok(1)
-    } else {
-        Err(unknown(name))
-    }
+    // A statement of its own, so its lock ends before the next one.
+    let accepted = write(&mut properties(), name);
+    crate::changed!(
+        format!("property {name} written"),
+        "{value:?}, accepted {accepted}"
+    );
+    if accepted { Ok(1) } else { Err(unknown(name)) }
 }
 
 fn facts(session: Session) -> Option<Facts> {
@@ -123,7 +134,9 @@ unsafe fn set_floats(name: *const c_char, values: *const f32, count: u32) -> Res
     // SAFETY: the caller vouches for both.
     unsafe {
         let values = slice::from_raw_parts(values, count as usize);
-        set(name, |properties, name| properties.set_floats(name, values))
+        set(name, &values, |properties, name| {
+            properties.set_floats(name, values)
+        })
     }
 }
 
@@ -142,7 +155,7 @@ const _: FnSetBool = ovr_SetBool;
 pub unsafe extern "C" fn ovr_SetBool(_: Session, name: *const c_char, value: Bool) -> Bool {
     // SAFETY: see the contract in `exports`.
     guard(0, || unsafe {
-        set(name, |properties, name| {
+        set(name, &(value != 0), |properties, name| {
             properties.set_bool(name, value != 0)
         })
     })
@@ -163,7 +176,9 @@ const _: FnSetInt = ovr_SetInt;
 pub unsafe extern "C" fn ovr_SetInt(_: Session, name: *const c_char, value: i32) -> Bool {
     // SAFETY: see the contract in `exports`.
     guard(0, || unsafe {
-        set(name, |properties, name| properties.set_int(name, value))
+        set(name, &value, |properties, name| {
+            properties.set_int(name, value)
+        })
     })
 }
 
@@ -182,7 +197,9 @@ const _: FnSetFloat = ovr_SetFloat;
 pub unsafe extern "C" fn ovr_SetFloat(_: Session, name: *const c_char, value: f32) -> Bool {
     // SAFETY: see the contract in `exports`.
     guard(0, || unsafe {
-        set(name, |properties, name| properties.set_float(name, value))
+        set(name, &value, |properties, name| {
+            properties.set_float(name, value)
+        })
     })
 }
 
@@ -231,9 +248,9 @@ pub unsafe extern "C" fn ovr_SetString(
     name: *const c_char,
     _value: *const c_char,
 ) -> Bool {
-    // No text is writable.
+    // No text is writable. The debug mode does not show it, because it could hold a path.
     // SAFETY: see the contract in `exports`.
-    guard(0, || unsafe { set(name, |_, _| false) })
+    guard(0, || unsafe { set(name, &"a text", |_, _| false) })
 }
 
 // Not through the exports: the panic test of `guard` stops all of them in this process.
@@ -269,7 +286,7 @@ mod tests {
         let name = c"PerfHudMode".as_ptr();
         // SAFETY: the name is a text.
         unsafe {
-            assert_eq!(set(name, |p, name| p.set_int(name, 1)).unwrap(), 1);
+            assert_eq!(set(name, &1, |p, name| p.set_int(name, 1)).unwrap(), 1);
             let read = get(name, |name| properties().get_int(name));
             assert_eq!(read.unwrap(), Some(1));
         }
@@ -286,7 +303,7 @@ mod tests {
                 assert_eq!(code(int(name)), BAD);
             }
             for name in [ptr::null(), c"Nothing".as_ptr(), c"EyeReliefDial".as_ptr()] {
-                assert_eq!(code(set(name, |p, name| p.set_int(name, 1))), BAD);
+                assert_eq!(code(set(name, &1, |p, name| p.set_int(name, 1))), BAD);
             }
         }
     }

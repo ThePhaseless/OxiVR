@@ -17,7 +17,8 @@ use crate::guard::{OvrError, Result};
 use crate::log;
 use crate::pad::Pads;
 use crate::session::{Link, Session};
-use crate::xr::{Xr, check, fixed_name, now};
+use crate::xr::{Xr, call, fixed_name, now, raw_call};
+use crate::{changed, debug};
 
 /// `aim` is the point that the controller points from. LibOVR's hand lies this far behind it,
 /// in metres.
@@ -59,6 +60,8 @@ const fn action(
 }
 
 const NONE: [&str; 2] = [""; 2];
+
+const SIDES: [&str; 2] = ["left", "right"];
 
 const HAND_POSE: usize = 0;
 const HAPTIC: usize = 1;
@@ -120,7 +123,7 @@ impl Input {
             priority: 0,
         };
         let mut action_set = sys::ActionSet::NULL;
-        check("xrCreateActionSet", unsafe {
+        call("xrCreateActionSet", || unsafe {
             (xr.functions.create_action_set)(xr.instance, &info, &mut action_set)
         })?;
 
@@ -141,7 +144,7 @@ impl Input {
                 subaction_paths: hands.as_ptr(),
                 localized_action_name: fixed_name(action.label),
             };
-            check("xrCreateAction", unsafe {
+            call("xrCreateAction", || unsafe {
                 (xr.functions.create_action)(action_set, &info, out)
             })?;
         }
@@ -158,7 +161,7 @@ impl Input {
         ] {
             let mut bindings = Vec::new();
             for (&action, paths) in actions.iter().zip(paths) {
-                for (hand, path) in ["left", "right"].into_iter().zip(paths) {
+                for (hand, path) in SIDES.into_iter().zip(paths) {
                     if path.is_empty() {
                         continue;
                     }
@@ -177,7 +180,7 @@ impl Input {
                 count_suggested_bindings: bindings.len() as u32,
                 suggested_bindings: bindings.as_ptr(),
             };
-            check("xrSuggestInteractionProfileBindings", unsafe {
+            call("xrSuggestInteractionProfileBindings", || unsafe {
                 (xr.functions.suggest_interaction_profile_bindings)(xr.instance, &info)
             })?;
         }
@@ -196,7 +199,7 @@ impl Input {
             count_action_sets: 1,
             action_sets: &self.action_set,
         };
-        check("xrAttachSessionActionSets", unsafe {
+        call("xrAttachSessionActionSets", || unsafe {
             (xr.functions.attach_session_action_sets)(session, &info)
         })?;
         // OpenXR then also gives the velocity of the moved point.
@@ -211,7 +214,7 @@ impl Input {
                 subaction_path: hand,
                 pose_in_action_space: hand_in_aim,
             };
-            check("xrCreateActionSpace", unsafe {
+            call("xrCreateActionSpace", || unsafe {
                 (xr.functions.create_action_space)(session, &info, space)
             })?;
         }
@@ -230,8 +233,9 @@ impl Input {
             count_active_action_sets: 1,
             active_action_sets: &active,
         };
-        let result = unsafe { (xr.functions.sync_actions)(session, &info) };
-        check("xrSyncActions", result)?;
+        let result = call("xrSyncActions", || unsafe {
+            (xr.functions.sync_actions)(session, &info)
+        })?;
         Ok(result == sys::Result::SUCCESS)
     }
 
@@ -260,7 +264,7 @@ impl Input {
                     next: ptr::null_mut(),
                     is_active: sys::FALSE,
                 };
-                check("xrGetActionStatePose", unsafe {
+                call("xrGetActionStatePose", || unsafe {
                     (xr.functions.get_action_state_pose)(session, &info, &mut state)
                 })?;
                 state.is_active
@@ -274,7 +278,7 @@ impl Input {
                     last_change_time: zero,
                     is_active: sys::FALSE,
                 };
-                check("xrGetActionStateBoolean", unsafe {
+                call("xrGetActionStateBoolean", || unsafe {
                     (xr.functions.get_action_state_boolean)(session, &info, &mut state)
                 })?;
                 *field(hand) = state.current_state == sys::TRUE;
@@ -289,7 +293,7 @@ impl Input {
                     last_change_time: zero,
                     is_active: sys::FALSE,
                 };
-                check("xrGetActionStateFloat", unsafe {
+                call("xrGetActionStateFloat", || unsafe {
                     (xr.functions.get_action_state_float)(session, &info, &mut state)
                 })?;
                 *field(hand) = state.current_state;
@@ -304,7 +308,7 @@ impl Input {
                     last_change_time: zero,
                     is_active: sys::FALSE,
                 };
-                check("xrGetActionStateVector2f", unsafe {
+                call("xrGetActionStateVector2f", || unsafe {
                     (xr.functions.get_action_state_vector2f)(session, &info, &mut state)
                 })?;
                 hand.stick = Vector2f {
@@ -325,14 +329,19 @@ impl Input {
             subaction_path: self.hands[side],
         };
         match pulse {
-            Pulse::Stop => check("xrStopHapticFeedback", unsafe {
+            Pulse::Stop => call("xrStopHapticFeedback", || unsafe {
                 (xr.functions.stop_haptic_feedback)(session, &info)
-            }),
+            })
+            .map(drop),
             Pulse::Play {
                 amplitude,
                 frequency,
                 seconds,
             } => {
+                if debug::is_on() {
+                    let side = SIDES[side];
+                    debug::value(format!("xrApplyHapticFeedback {side} amplitude"), amplitude);
+                }
                 let vibration = sys::HapticVibration {
                     ty: sys::HapticVibration::TYPE,
                     next: ptr::null(),
@@ -340,15 +349,61 @@ impl Input {
                     frequency,
                     amplitude,
                 };
-                check("xrApplyHapticFeedback", unsafe {
+                call("xrApplyHapticFeedback", || unsafe {
                     (xr.functions.apply_haptic_feedback)(
                         session,
                         &info,
                         (&raw const vibration).cast(),
                     )
                 })
+                .map(drop)
             }
         }
+    }
+
+    /// The interaction profiles of both hands, for the debug mode. An error is only a text, because
+    /// the game must not hear of a question that is not its own.
+    pub fn profiles(&self, xr: &Xr, session: sys::Session) -> [String; 2] {
+        self.hands.map(|hand| {
+            let mut state = sys::InteractionProfileState {
+                ty: sys::InteractionProfileState::TYPE,
+                next: ptr::null_mut(),
+                interaction_profile: sys::Path::NULL,
+            };
+            let result = raw_call("xrGetCurrentInteractionProfile", || unsafe {
+                (xr.functions.get_current_interaction_profile)(session, hand, &mut state)
+            });
+            if result.into_raw() < 0 {
+                return format!("{result:?}");
+            }
+            xr.path_text(state.interaction_profile)
+        })
+    }
+}
+
+/// What the runtime says about one hand, for the debug mode.
+fn note_hand(side: &str, hand: &Hand, active: &[bool; ACTIONS.len()]) {
+    let names: Vec<_> = ACTIONS
+        .iter()
+        .zip(active)
+        .filter_map(|(action, &active)| active.then_some(action.name))
+        .collect();
+    // These may change in every frame.
+    let digital = Hand {
+        index_trigger: 0.0,
+        hand_trigger: 0.0,
+        stick: Vector2f::default(),
+        ..*hand
+    };
+    let name = format!("xrGetActionState {side}");
+    changed!(name, "active {names:?}, {digital:?}");
+    for (what, value) in [
+        ("index_trigger", hand.index_trigger),
+        ("hand_trigger", hand.hand_trigger),
+        ("thumbstick x", hand.stick.x),
+        ("thumbstick y", hand.stick.y),
+    ] {
+        debug::value(format!("{name} {what}"), value);
     }
 }
 
@@ -405,6 +460,7 @@ impl Controllers {
             && session
                 .watch(session.input.sync(&session.xr, link.session))
                 .unwrap_or(false);
+        changed!("xrSyncActions", "focus {focus}, synced {synced}");
         if synced {
             for (side, out) in self.state.hands.iter_mut().enumerate() {
                 let mut hand = Hand {
@@ -422,6 +478,9 @@ impl Controllers {
                 hand.located = active[HAND_POSE];
                 hand.connected = active[HAND_POSE] || active[INDEX_TRIGGER];
                 *out = hand;
+                if debug::is_on() {
+                    note_hand(SIDES[side], &hand, &active);
+                }
             }
         } else {
             self.state.release_hands();

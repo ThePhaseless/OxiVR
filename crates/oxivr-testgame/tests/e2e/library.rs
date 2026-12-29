@@ -7,10 +7,12 @@ use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use oxivr_core::names::DEBUG;
 use serde_json::{Value, json};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeNameForVolumeMountPointW};
@@ -422,6 +424,17 @@ impl Sandbox {
         let text = message.message();
         assert!(text.contains(words), "{text}");
         message
+    }
+
+    /// Runs a launcher and its game to their end. Returns the log of the launcher.
+    #[track_caller]
+    fn log_of_a_start(&self, command: &mut Command) -> String {
+        let before = self.log_names("oxivr-launch-");
+        assert_eq!(exit_code(&mut self.start(command)), 0);
+        let mut logs = self.log_names("oxivr-launch-");
+        logs.retain(|name| !before.contains(name));
+        let [log] = &logs[..] else { panic!("{logs:?}") };
+        self.logs(log)
     }
 
     /// Starts the game, sees its window and closes it. Returns the exe that ran.
@@ -1174,13 +1187,8 @@ fn runtime_of_a_start() {
 
     // Runs the game to its end. Returns the log of the launcher.
     let run = |command: &mut Command| {
-        let before = sandbox.log_names("oxivr-launch-");
         let _ = fs::remove_file(&variables);
-        assert_eq!(exit_code(&mut sandbox.start(command)), 0);
-        let mut logs = sandbox.log_names("oxivr-launch-");
-        logs.retain(|name| !before.contains(name));
-        let [log] = &logs[..] else { panic!("{logs:?}") };
-        sandbox.logs(log)
+        sandbox.log_of_a_start(command)
     };
     let assert_uses = |log: &str, manifest: &Path, library: &Path| {
         let line = format!("the OpenXR runtime is {}\n", manifest.display());
@@ -1228,6 +1236,76 @@ fn runtime_of_a_start() {
         own.display()
     );
     assert!(log.contains(&line), "{log}");
+}
+
+/// When the game gets the debug mode, from its variables and the log of the launcher.
+#[test]
+#[ignore = "needs the folder that ci/setup-windows.ps1 prepares"]
+fn debug_mode_of_a_start() {
+    #[derive(Clone, Copy, Debug)]
+    enum Way {
+        Key,
+        SteamVr,
+        Path,
+    }
+    const KEY: &str = "oxivr.game.a-game";
+    let sandbox = Sandbox::new("debug_mode_of_a_start");
+    let library = sandbox.library("first", &sandbox.big.join("first"));
+    // Windows' own command line is a game that writes its variables into a file.
+    let variables = sandbox.data.join("variables.txt");
+    let parameters = format!(r#"/c set > "{}""#, variables.display());
+    let game = sandbox.install(&library, "a-game", "Game.exe", &parameters);
+    copy(Path::new(r"C:\Windows\System32\cmd.exe"), &game);
+    let launcher = target().join("oxivr-launch.exe");
+    let command = |way| {
+        let mut command = sandbox.command(&launcher);
+        command.env_remove(DEBUG);
+        match way {
+            Way::Key => command.args(["--game", KEY]),
+            Way::SteamVr => command.args(["--game", KEY]).env(APP_KEY, KEY),
+            Way::Path => command.arg(&game).raw_arg(&parameters),
+        };
+        command
+    };
+
+    for (stored, given, way, is_on) in [
+        (false, None, Way::Key, false),
+        (true, None, Way::Key, true),
+        (true, None, Way::SteamVr, true),
+        (true, None, Way::Path, true),
+        // The variable of the caller can be an old one, unless the player types the path.
+        (false, Some("1"), Way::SteamVr, false),
+        (false, Some("1"), Way::Key, false),
+        (true, Some("0"), Way::SteamVr, true),
+        (false, Some("1"), Way::Path, true),
+        (true, Some("0"), Way::Path, false),
+    ] {
+        let case = format!("stored {stored}, given {given:?}, {way:?}");
+        let player = if stored {
+            json!({ "debug": true })
+        } else {
+            json!({})
+        };
+        write(&sandbox.own_file("player.json"), player.to_string());
+        let _ = fs::remove_file(&variables);
+        let mut command = command(way);
+        command.envs(given.map(|given| (DEBUG, given)));
+        let log = sandbox.log_of_a_start(&mut command);
+        assert_eq!(log.contains("the debug mode is on"), is_on, "{case}: {log}");
+        let variables = String::from_utf8_lossy(&fs::read(&variables).unwrap()).into_owned();
+        let name = format!("{DEBUG}=");
+        let mut found = variables
+            .lines()
+            .filter_map(|line| line.strip_prefix(&name));
+        assert_eq!(found.next(), is_on.then_some("1"), "{case}: {variables}");
+    }
+
+    // The folder of the user, which has their name in it, stays out of the log.
+    let user = &sandbox.big;
+    let log = sandbox.log_of_a_start(command(Way::Path).env("USERPROFILE", user));
+    let line = r"the game is %USERPROFILE%\first\Software\a-game\Game.exe";
+    assert!(log.contains(line), "{log}");
+    assert!(!log.contains(user.to_str().unwrap()), "{log}");
 }
 
 #[test]

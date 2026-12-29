@@ -204,6 +204,11 @@ pub fn create_chain(
         if session.is_closing() {
             return Err(display_lost());
         }
+        crate::changed!(
+            "texture chain",
+            "{handle:#x} is {desc:?}, {} textures",
+            chain.ring.len
+        );
         session.chains.lock().unwrap().insert(handle, chain);
         Ok(ptr::without_provenance_mut(handle))
     })
@@ -480,7 +485,13 @@ fn destroy_foreign(session: &Session, handle: usize) {
 /// has references of its own, so this does not wait for it.
 pub fn destroy_chain(session: &Session, handle: SwapChain) {
     let handle = handle.addr();
-    let take = || session.chains.lock().unwrap().remove(&handle);
+    let take = || {
+        let chain = session.chains.lock().unwrap().remove(&handle);
+        if chain.is_some() {
+            crate::changed!("texture chain", "{handle:#x} destroyed");
+        }
+        chain
+    };
     let is_foreign = |chain: &Chain| chain.buffers.are_foreign();
     // A statement of its own, so its lock ends before the next one.
     let foreign = session
@@ -668,6 +679,7 @@ pub fn create_mirror(
         if slot.is_some() {
             return Err(second());
         }
+        crate::changed!("mirror texture", "{:#x} is {desc:?}", mirror.handle);
         Ok(ptr::without_provenance_mut(slot.insert(mirror).handle))
     })
 }
@@ -677,8 +689,15 @@ pub fn destroy_mirror(session: &Session, handle: abi::Mirror) {
     let handle = handle.addr();
     let is_it = |mirror: &Mirror| mirror.handle == handle;
     let take = || {
-        let mut slot = session.mirror.lock().unwrap();
-        slot.take_if(|mirror| is_it(mirror))
+        let mirror = session
+            .mirror
+            .lock()
+            .unwrap()
+            .take_if(|mirror| is_it(mirror));
+        if mirror.is_some() {
+            crate::changed!("mirror texture", "{handle:#x} destroyed");
+        }
+        mirror
     };
     // A statement of its own, so its lock ends before the next one.
     let foreign = session

@@ -1111,6 +1111,7 @@ mod run {
     use std::sync::LazyLock;
     use std::time::{Duration, Instant, SystemTime};
 
+    use oxivr_core::log::DEBUG_LOG;
     use serde_json::Value;
 
     use crate::trace::{self, Call};
@@ -1144,6 +1145,7 @@ mod run {
         way: None,
     };
 
+    pub const SIGNAL_LIMIT: Duration = Duration::from_secs(60);
     const RUN_LIMIT: Duration = Duration::from_secs(180);
     const LOOK_PERIOD: Duration = Duration::from_millis(20);
 
@@ -1277,7 +1279,7 @@ mod run {
         child: Child,
         started: Instant,
         /// On the clock of the files
-        started_at: SystemTime,
+        pub started_at: SystemTime,
         pub graphics: Graphics,
         pub folder: PathBuf,
         pub decoy: Decoy,
@@ -1399,23 +1401,24 @@ mod run {
             }
         }
 
-        /// What the DLL has logged in this run. The file name holds the process id of the game,
-        /// which only the launcher knows, so the time of the file tells.
+        /// What the DLL has logged in this run, without the log of the debug mode.
         pub fn log(&self) -> String {
-            let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
-            let folder = folder.join(r"OxiVR\logs");
-            fs::read_dir(&folder)
-                .unwrap_or_else(|e| panic!("{}: {e}", folder.display()))
-                .map(|entry| entry.unwrap())
-                .filter(|entry| {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    let changed = entry.path().metadata().and_then(|data| data.modified());
-                    name.starts_with("oxivr-testgame-")
-                        && name.ends_with(".log")
-                        && changed.unwrap() >= self.started_at
-                })
-                .map(|entry| read(&folder, &entry.file_name().to_string_lossy()))
-                .collect()
+            logs(self.started_at, false)
+        }
+
+        /// What the debug mode has logged in this run.
+        pub fn debug_log(&self) -> String {
+            logs(self.started_at, true)
+        }
+
+        /// Waits until the log of the debug mode has all these words.
+        pub fn wait_for_debug_log(&mut self, words: &[&str]) {
+            let started_at = self.started_at;
+            for words in words {
+                self.wait(&format!("{words:?} in the debug log"), SIGNAL_LIMIT, || {
+                    Ok(logs(started_at, true).contains(words).then_some(()))
+                });
+            }
         }
 
         /// Fails the test with the output of the program.
@@ -1436,6 +1439,27 @@ mod run {
                 let _ = self.child.wait();
             }
         }
+    }
+
+    /// What the DLL has logged since this time, in the logs of the debug mode or in the others. The
+    /// file name holds the process id of the game, which only the launcher knows, so the time of the
+    /// file tells.
+    pub fn logs(started_at: SystemTime, is_debug: bool) -> String {
+        let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let folder = folder.join(r"OxiVR\logs");
+        fs::read_dir(&folder)
+            .unwrap_or_else(|e| panic!("{}: {e}", folder.display()))
+            .map(|entry| entry.unwrap())
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let changed = entry.path().metadata().and_then(|data| data.modified());
+                name.starts_with("oxivr-testgame-")
+                    && name.ends_with(".log")
+                    && name.ends_with(DEBUG_LOG) == is_debug
+                    && changed.unwrap() >= started_at
+            })
+            .map(|entry| read(&folder, &entry.file_name().to_string_lossy()))
+            .collect()
     }
 
     pub fn read(folder: &Path, file: &str) -> String {
@@ -1586,6 +1610,7 @@ mod xr {
     use std::time::{Duration, Instant};
 
     use oxivr_core::abi::{self, CONTROLLER_RTOUCH, CONTROLLER_TOUCH, FovPort, Quatf};
+    use oxivr_core::names::DEBUG;
     use oxivr_core::optics;
     use serde_json::Value;
 
@@ -1594,9 +1619,10 @@ mod xr {
         self, Hand, IDENTITY, compose, list, near, pose, same_pose, seen_from, tangents,
     };
     use crate::run::{
-        D3D11, Graphics, Program, arguments, assert_passed, assert_valid, calls, copied_programs,
-        folder, read, target, with_stand_in,
+        D3D11, Graphics, Program, SIGNAL_LIMIT, arguments, assert_passed, assert_valid, calls,
+        copied_programs, folder, logs, read, target, with_stand_in,
     };
+    use crate::screen;
     use crate::trace::{self, Call};
 
     /// The angles are the tangents 1.20, 0.95, 1.10 and 1.15 for the left eye; the right eye is
@@ -1620,8 +1646,6 @@ extensions=
 
     /// The one of `DEVICE`
     pub const PLAY_AREA: Option<[f64; 2]> = Some([3.0, 2.5]);
-
-    const SIGNAL_LIMIT: Duration = Duration::from_secs(60);
 
     /// How long a hidden or stopped time lasts, so that the status poll of the game must see it.
     const HOLD: Duration = Duration::from_secs(1);
@@ -2590,13 +2614,64 @@ extensions=
         let line = driver.wait_for_line("a touched left hand", |line| active(line) == Some(1));
         assert_inputs(&line, [Some(press(0, TRIGGER | THUMB_UP)), Some(RESTING)]);
 
+        // Nobody has switched the debug mode on.
+        assert_eq!(driver.program.debug_log(), "");
         driver.close();
+    }
+
+    /// The harness starts the game by its path, so this variable counts.
+    const D3D11_DEBUG: Graphics = Graphics {
+        environment: &[(DEBUG, "1")],
+        ..D3D11
+    };
+
+    #[test]
+    #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
+    fn debug_mode() {
+        let mut driver = Driver::start("debug_mode", "follow", 64, D3D11_DEBUG, DEVICE);
+        driver.script("controller(\"right\", #{trigger: 0.5, thumbrest_touch: true}); frames(3);");
+        let version = concat!(" debug: OxiVR: ", env!("CARGO_PKG_VERSION"), ", ");
+        driver.program.wait_for_debug_log(&[
+            version,
+            "interaction profile: left /interaction_profiles/",
+            "rest_touch: true",
+            "ovr_GetInputState 0x",
+            "texture chain: 0x",
+            " layers: ",
+            "picture of eye 1: ",
+            "xrLocateViews: ",
+            "xrLocateSpace Head: flags ",
+            "xrWaitFrame: should render true, period ",
+            "xrWaitFrame = 0: ",
+            "ovr_WaitToBeginFrame = 0: ",
+            "ovr_BeginFrame = 0: ",
+            "ovr_EndFrame = 0: ",
+            // A whole second with the held trigger, so also one of the same scene.
+            "xrGetActionState right index_trigger: 0.500 to 0.500",
+        ]);
+        // No text of ours changes in every frame. Many long calls are the noise of the computer.
+        let log = driver.program.debug_log();
+        let mut rows = log.lines().filter(|row| !row.starts_with("  long "));
+        let flood = rows.find(|row| row.contains("more changes, now"));
+        assert_eq!(flood, None);
+        let log = driver.program.log();
+        assert!(log.contains("the debug mode is on"), "{log}");
+        assert!(!log.contains(" debug: OxiVR"), "{log}");
+
+        let started_at = driver.program.started_at;
+        driver.close();
+        // The last summary is only queued when the game ends.
+        for row in ["\n  ovr_Shutdown: 1x, ", "\n  xrDestroyInstance = 0: 1x, "] {
+            screen::wait(&format!("{row:?} in the debug log"), || {
+                logs(started_at, true).contains(row).then_some(())
+            });
+        }
     }
 
     #[test]
     #[ignore = "needs the folder that ci/setup-windows.ps1 prepares, with XRMimic"]
     fn vibration() {
-        let mut driver = Driver::start("vibration", "vibrate", 64, D3D11, DEVICE);
+        let mut driver = Driver::start("vibration", "vibrate", 64, D3D11_DEBUG, DEVICE);
         driver.wait_for_session("the end of the clip", |session| {
             let right = &session["haptics"][1];
             let last = right["history"].as_array().and_then(|list| list.last());
@@ -2609,11 +2684,18 @@ extensions=
         let shown = frames_shown(&driver.control.session().unwrap());
         driver.wait_for_frames(shown + 30);
         let haptics = driver.control.session().unwrap()["haptics"].take();
+        let started_at = driver.program.started_at;
         let (report, _) = driver.close();
         let phases = &report["samples"]["vibration"];
         let [left, right] = [0, 1].map(|hand| judge::history(&haptics[hand]).unwrap());
         judge::constant_vibration(&left, phases).unwrap();
         judge::sample_vibration(&right, phases).unwrap();
+        let log = logs(started_at, true);
+        for (what, highest) in [("samples", " to 256.000"), ("strength", " to 255.000")] {
+            let name = format!("  ovr_SubmitControllerVibration 0x2 {what}: ");
+            let mut rows = log.lines().filter(|row| row.starts_with(&name));
+            assert!(rows.any(|row| row.ends_with(highest)), "{name}{highest}");
+        }
     }
 
     /// The player recenters in the system menu while the game uses the floor origin.

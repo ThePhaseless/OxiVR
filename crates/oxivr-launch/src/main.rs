@@ -21,7 +21,8 @@ mod launch {
     use oxivr_core::abi::{LOG_ERROR, LOG_INFO};
     use oxivr_core::log;
     use oxivr_core::names::{
-        GAME_FOLDER, GAME_JOB, RUNTIME_LIBRARY, STALL_LIMIT, Stage, after_first_argument, game_job,
+        DEBUG, GAME_FOLDER, GAME_JOB, RUNTIME_LIBRARY, STALL_LIMIT, Stage, after_first_argument,
+        game_job,
     };
     use oxivr_inject::inject;
     use oxivr_library::files::{Known, Player};
@@ -299,6 +300,7 @@ mod launch {
         }
         set_runtime(caller, target.runtime.as_deref());
         set_libovr_folder(&dll);
+        set_debug(caller);
 
         let new = create_suspended(&target)?;
         // SAFETY: the new handles belong only to us.
@@ -416,6 +418,36 @@ mod launch {
             folder.display()
         );
         log::write_file(LOG_INFO, &text);
+    }
+
+    /// Switches the debug mode of OxiVR in the game on or off. The variable of our caller counts only
+    /// for a start by path. For the others it can be an old one: a SteamVR that a game has started
+    /// passes on the one of that game. The window shows what `player.json` says.
+    fn set_debug(caller: &Caller) {
+        let given = std::env::var_os(DEBUG).filter(|_| caller.key.is_none());
+        let is_on = match given {
+            Some(value) => value == "1",
+            None => {
+                system::data_folder()
+                    .and_then(|folder| Player::load(&folder))
+                    .unwrap_or_else(|text| {
+                        log::write_file(LOG_INFO, &text);
+                        Player::default()
+                    })
+                    .debug
+            }
+        };
+        if is_on {
+            log::write_file(LOG_INFO, "the debug mode is on");
+        }
+        // SAFETY: this process has only one thread until the message of `Watch::tell`.
+        unsafe {
+            if is_on {
+                std::env::set_var(DEBUG, "1");
+            } else {
+                std::env::remove_var(DEBUG);
+            }
+        }
     }
 
     /// Finds the game anew, so an old entry in SteamVR still works after a move or an update.

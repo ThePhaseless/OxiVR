@@ -303,6 +303,12 @@ The test `every_behaviour_names_its_tests` makes sure that every name in the lis
 | Windows does not allow the game to be ended | `window::kill_that_windows_refuses` |
 | Question about the headset: when it is asked, what the answer means and when it goes to the log | `runtime::headset`, `window::headset_question_that_fails`, `worker::when_we_ask_for_the_headset`, `worker::answers_about_the_headset`, `runtimes::folder_of_a_client` |
 | Old logs go away, and the fifty newest stay | `window::old_logs`, `files::old_logs_go` |
+| Logs without the name of the user | `log::the_name_of_the_user_stays_out`, `library::debug_mode_of_a_start` |
+| Debug mode: what the game and the runtime were asked and answered, also vibration | `xr::debug_mode`, `xr::vibration`, `debug::only_changes_are_written`, `debug::calls_of_a_second`, `debug::a_closure_names_its_export`, `layers::a_layer_without_its_poses`, person |
+| Each unusually long call has a line with its time | `debug::unusually_long_calls`, `debug::a_call_that_hangs_for_seconds`, `log::time_of_day` |
+| The debug mode does not flood its log and is silent when it is off | `debug::a_text_that_changes_in_every_frame`, `xr::debug_mode`, `xr::controls` |
+| Switching the debug mode on in the window, from SteamVR, by path and by variable; an old variable of SteamVR does not count | `window::debug_mode`, `library::debug_mode_of_a_start`, `files::player_data_comes_back` |
+| The card shows no lines of the debug mode, and its log goes with the normal one | `files::logs_of_single_processes`, `files::old_logs_go`, `window::old_logs` |
 | Texts in Polish and English, by the language of Windows | `texts::languages`, `texts::texts_of_the_window`, `texts::problems` |
 
 ## Installer and the move from Revive

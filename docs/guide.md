@@ -96,6 +96,48 @@ OxiVR bypasses neither of these checks. The row below the list of runtimes in th
 
 The button **Log** below the list of runtimes opens the folder `%LOCALAPPDATA%\OxiVR\logs`. Every program that was started has its own file there. OxiVR keeps the 50 newest of these files and deletes older ones when the window opens and when the SteamVR library is refreshed. Uninstalling OxiVR deletes them too. If you want to keep a log, copy it elsewhere. `oxivr-sync.log` and `oxivr-headset.log` exist only once each and tell about the last entry into SteamVR and the last question about the headset.
 
+In all logs `%USERPROFILE%` stands for your user folder, because its path often has your name in it.
+
+## Debug mode
+
+The debug mode helps to find out why a game does not work as it should. OxiVR then records what the game asked LibOVR for and what the OpenXR runtime answered, and how long these calls took. It does not measure how well the game runs or how busy the computer is.
+
+Click the name of the runtime in the title bar and then **Debug mode**, above **Log**. A small bug in the title bar shows that it is on. The choice holds for all games until you change it, and it counts from the next start of a game: from the window, from the SteamVR library or by path.
+
+The game then has a second file in the folder of the logs, `<game>-<number>.debug.log`, beside its normal log `<game>-<number>.log`. It grows to 32 MB at most, which is enough for about three hours in one run. OxiVR deletes it together with the normal log. OxiVR sends the logs nowhere.
+
+OxiVR writes no names of speakers or microphones into the logs. A game can write texts of its own into them, though, and OxiVR changes nothing in those but the user folder. Look through a log before you give it to somebody.
+
+### Reading the debug log
+
+- A line such as `ovr_GetHmdDesc: …` appears when the value is new or has changed. One name gets at most 20 lines per second. The summary counts the rest as `more changes`.
+- `summary` comes once per second in which something happened. Each row has a function, its result code, the number of calls, their time together, and the longest call with the time when it began: `ovr_GetInputState = 0: 240x, 1.046 ms, longest 0.316 ms at 14:03:22.481`.
+- `long` marks a call that took at least 1 ms and more than twice the average of the last second that had such calls: `long xrEndFrame: 10.000 ms at 14:03:22.731`.
+- Names with `ovr_` are calls of the game to OxiVR. Their time is that of OxiVR alone, without its calls to the runtime and to XInput. Those have rows of their own, with `xr` or `XInput` in front.
+- Triggers, sticks and vibration have their lowest and highest value of the second in the summary. A number that stayed 0 has no row.
+- A result code of 0 is a success. In the rows with `ovr_` and `xr` a negative one is an error. `XInputGetState = 1167` means that no gamepad is connected in that place.
+- All times are in UTC. SteamVR's own logs use local time.
+
+If the game crashes, normally only the calls since the last summary are missing, less than a second.
+
+### Without the window
+
+Close the window and put `"debug": true` into `%LOCALAPPDATA%\OxiVR\player.json`, for example `{"debug": true}` if the file does not exist yet. This is the same choice as in the window and holds for all starts.
+
+For [starts by path](#starting-a-game-from-the-command-line) there is also the variable `OXIVR_DEBUG`. `1` switches the debug mode on and any other value switches it off, whatever you chose in the window. In PowerShell:
+
+```powershell
+$env:OXIVR_DEBUG = '1'
+```
+
+This holds for every start by path from that PowerShell window, until you close it or remove the variable:
+
+```powershell
+Remove-Item Env:OXIVR_DEBUG
+```
+
+Starts from the window, from SteamVR and with `--game` ignore the variable.
+
 ## Starting a game from the command line
 
 You need Windows 11, an OpenXR runtime set as the default in Windows, and a 64-bit game. Open PowerShell and go to the OxiVR folder. By default it is here; if you chose another one during the installation, use its path:

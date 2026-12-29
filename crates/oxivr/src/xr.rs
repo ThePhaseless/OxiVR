@@ -28,6 +28,7 @@ use windows::core::{HSTRING, PCWSTR, s};
 
 use crate::guard::{OvrError, Result, log_once};
 use crate::swap::runtime_call;
+use crate::{changed, debug};
 
 pub const VIEWS: sys::ViewConfigurationType = sys::ViewConfigurationType::PRIMARY_STEREO;
 
@@ -78,6 +79,7 @@ functions! {
     locate_space: LocateSpace,
     locate_views: LocateViews,
     string_to_path: StringToPath,
+    path_to_string: PathToString,
     create_action_set: CreateActionSet,
     create_action: CreateAction,
     suggest_interaction_profile_bindings: SuggestInteractionProfileBindings,
@@ -88,6 +90,7 @@ functions! {
     get_action_state_float: GetActionStateFloat,
     get_action_state_vector2f: GetActionStateVector2f,
     get_action_state_pose: GetActionStatePose,
+    get_current_interaction_profile: GetCurrentInteractionProfile,
     apply_haptic_feedback: ApplyHapticFeedback,
     stop_haptic_feedback: StopHapticFeedback,
     enumerate_swapchain_formats: EnumerateSwapchainFormats,
@@ -128,8 +131,19 @@ pub fn set_instance_lost() {
     INSTANCE_LOST.store(true, Ordering::SeqCst);
 }
 
+/// Makes an OpenXR call without judging its result. The debug mode measures it.
+pub fn raw_call(name: &'static str, run: impl FnOnce() -> sys::Result) -> sys::Result {
+    debug::outside(name, |result: &sys::Result| result.into_raw(), run)
+}
+
+/// `raw_call`, where only a negative result is a failure.
+pub fn call(name: &'static str, run: impl FnOnce() -> sys::Result) -> Result<sys::Result> {
+    let result = raw_call(name, run);
+    check(name, result).map(|()| result)
+}
+
 /// Only a negative result is a failure; OpenXR has several success codes.
-pub fn check(call: &str, result: sys::Result) -> Result<()> {
+fn check(call: &str, result: sys::Result) -> Result<()> {
     if result.into_raw() >= 0 {
         return Ok(());
     }
@@ -152,14 +166,14 @@ pub fn check(call: &str, result: sys::Result) -> Result<()> {
 /// Calls an OpenXR function that fills a list: once for the length, once for the content.
 /// `empty` is an unused entry.
 pub fn enumerate<T: Copy>(
-    call: &str,
+    name: &'static str,
     empty: T,
     function: impl Fn(u32, *mut u32, *mut T) -> sys::Result,
 ) -> Result<Vec<T>> {
     let mut count = 0;
-    check(call, function(0, &mut count, ptr::null_mut()))?;
+    call(name, || function(0, &mut count, ptr::null_mut()))?;
     let mut list = vec![empty; count as usize];
-    check(call, function(count, &mut count, list.as_mut_ptr()))?;
+    call(name, || function(count, &mut count, list.as_mut_ptr()))?;
     list.truncate(count as usize);
     Ok(list)
 }
@@ -273,7 +287,9 @@ impl Xr {
             enabled_extension_names: extensions.as_ptr(),
         };
         let mut instance = sys::Instance::NULL;
-        let result = unsafe { create(&info, &mut instance) };
+        let result = raw_call("xrCreateInstance", || unsafe {
+            create(&info, &mut instance)
+        });
         if result.into_raw() < 0 {
             // For a game, a runtime that does not start is a service that does not answer.
             return Err(OvrError::new(
@@ -311,9 +327,10 @@ impl Xr {
 
     /// Destroys the instance and everything that was made from it. Nothing may call it again.
     pub fn destroy(&self) {
-        let result = unsafe { (self.functions.destroy_instance)(self.instance) };
         // The error is in the log; there is nothing left to do with it.
-        let _ = check("xrDestroyInstance", result);
+        let _ = call("xrDestroyInstance", || unsafe {
+            (self.functions.destroy_instance)(self.instance)
+        });
     }
 
     /// The headset. Without one the error is `ERROR_NO_HMD`.
@@ -351,7 +368,9 @@ impl Xr {
         };
         let mut system = sys::SystemId::NULL;
         let _mark = runtime_call();
-        let result = unsafe { (self.functions.get_system)(self.instance, &info, &mut system) };
+        let result = raw_call("xrGetSystem", || unsafe {
+            (self.functions.get_system)(self.instance, &info, &mut system)
+        });
         (result, system)
     }
 
@@ -366,7 +385,7 @@ impl Xr {
             },
             min_feature_level: 0,
         };
-        check("xrGetD3D11GraphicsRequirementsKHR", unsafe {
+        call("xrGetD3D11GraphicsRequirementsKHR", || unsafe {
             (self.functions.get_d3d11_graphics_requirements)(
                 self.instance,
                 system,
@@ -444,10 +463,33 @@ impl Xr {
 
     pub fn path(&self, text: &CStr) -> Result<sys::Path> {
         let mut path = sys::Path::NULL;
-        check("xrStringToPath", unsafe {
+        call("xrStringToPath", || unsafe {
             (self.functions.string_to_path)(self.instance, text.as_ptr(), &mut path)
         })?;
         Ok(path)
+    }
+
+    /// The text of a path for the debug mode. An error is a text too, see `Input::profiles`.
+    pub fn path_text(&self, path: sys::Path) -> String {
+        if path == sys::Path::NULL {
+            return "none".to_owned();
+        }
+        let mut text = [0; sys::MAX_PATH_LENGTH];
+        let mut count = 0;
+        let result = raw_call("xrPathToString", || unsafe {
+            (self.functions.path_to_string)(
+                self.instance,
+                path,
+                text.len() as u32,
+                &mut count,
+                text.as_mut_ptr(),
+            )
+        });
+        if result.into_raw() < 0 {
+            return format!("{result:?}");
+        }
+        let letters = text.iter().take_while(|&&letter| letter != 0);
+        letters.map(|&letter| letter as u8 as char).collect()
     }
 
     // LibOVR seconds are the performance counter divided by its frequency. The next two functions
@@ -457,7 +499,7 @@ impl Xr {
     pub fn to_xr_time(&self, seconds: f64) -> Result<sys::Time> {
         let counter = (seconds * frequency()).round() as i64;
         let mut time = sys::Time::from_nanos(0);
-        check("xrConvertWin32PerformanceCounterToTimeKHR", unsafe {
+        call("xrConvertWin32PerformanceCounterToTimeKHR", || unsafe {
             (self.functions.counter_to_time)(self.instance, &counter, &mut time)
         })?;
         Ok(time)
@@ -465,7 +507,7 @@ impl Xr {
 
     pub fn from_xr_time(&self, time: sys::Time) -> Result<f64> {
         let mut counter = 0;
-        check("xrConvertTimeToWin32PerformanceCounterKHR", unsafe {
+        call("xrConvertTimeToWin32PerformanceCounterKHR", || unsafe {
             (self.functions.time_to_counter)(self.instance, time, &mut counter)
         })?;
         Ok(counter as f64 / frequency())
@@ -483,9 +525,16 @@ impl Xr {
             predicted_display_period: sys::Duration::from_nanos(0),
             should_render: sys::FALSE,
         };
-        check("xrWaitFrame", unsafe {
+        call("xrWaitFrame", || unsafe {
             (self.functions.wait_frame)(session, &info, &mut state)
         })?;
+        // One decimal, so a period that trembles makes no new text.
+        changed!(
+            "xrWaitFrame",
+            "should render {}, period {:.1} ms",
+            state.should_render == sys::TRUE,
+            state.predicted_display_period.as_nanos() as f64 / 1e6,
+        );
         Ok(FrameTime {
             display: self.from_xr_time(state.predicted_display_time)?,
             period: state.predicted_display_period.as_nanos() as f64 / 1e9,
@@ -499,9 +548,10 @@ impl Xr {
             ty: sys::FrameBeginInfo::TYPE,
             next: ptr::null(),
         };
-        check("xrBeginFrame", unsafe {
+        call("xrBeginFrame", || unsafe {
             (self.functions.begin_frame)(session, &info)
         })
+        .map(drop)
     }
 
     /// The layers must be alive during the call.
@@ -520,9 +570,10 @@ impl Xr {
             layer_count: layers.len() as u32,
             layers: layers.as_ptr(),
         };
-        check("xrEndFrame", unsafe {
+        call("xrEndFrame", || unsafe {
             (self.functions.end_frame)(session, &info)
         })
+        .map(drop)
     }
 
     pub fn locate_views(
@@ -550,7 +601,7 @@ impl Xr {
             fov: sys::Fovf::default(),
         }; 2];
         let mut count = 0;
-        check("xrLocateViews", unsafe {
+        call("xrLocateViews", || unsafe {
             (self.functions.locate_views)(
                 session,
                 &info,
@@ -563,6 +614,12 @@ impl Xr {
         if count as usize != views.len() {
             return Err(two_views(count as usize));
         }
+        changed!(
+            "xrLocateViews",
+            "{:?}, {:.4?}",
+            state.view_state_flags,
+            views.map(|view| view.fov),
+        );
         let valid = sys::ViewStateFlags::ORIENTATION_VALID | sys::ViewStateFlags::POSITION_VALID;
         Ok(EyeViews {
             fov: views.map(|view| {
@@ -602,7 +659,7 @@ impl Xr {
             index_count_output: 0,
             indices: ptr::null_mut(),
         };
-        check("xrGetVisibilityMaskKHR", unsafe {
+        call("xrGetVisibilityMaskKHR", || unsafe {
             get(session, VIEWS, eye, mask_type, &mut data)
         })?;
         let mut vertices = vec![sys::Vector2f::default(); data.vertex_count_output as usize];
@@ -611,7 +668,7 @@ impl Xr {
         data.vertices = vertices.as_mut_ptr();
         data.index_capacity_input = data.index_count_output;
         data.indices = indices.as_mut_ptr();
-        check("xrGetVisibilityMaskKHR", unsafe {
+        call("xrGetVisibilityMaskKHR", || unsafe {
             get(session, VIEWS, eye, mask_type, &mut data)
         })?;
         vertices.truncate(data.vertex_count_output as usize);
